@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{Promise, Tasks};
+use oxia_db::INVALID_TERM;
 use oxia_db::{DatabaseReader, DbReader, feature};
 use oxia_proto::replication::Feature;
 use oxia_stream::{Replies, Requests};
@@ -28,13 +29,11 @@ use super::session::Sessions;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
 use crate::state::apply_committed::ApplyWorker;
-use crate::state::delete;
 use crate::state::fenced::{fence, truncate};
 use crate::state::follower::follow;
-use crate::state::state::{check_delete, check_new_term, check_stream_term, check_term};
 use crate::state::storage::Storage;
+use crate::traits::ShardLifecycle;
 use crate::{
     FencedHead, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardReplication,
     ShardStatus, SplitRange,
@@ -158,7 +157,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Le
 }
 
 /// Of the coordinator's calls, those that only a leader takes don't wait for a change of the shard, which ends
-/// them with the term.
+/// them with the term. The shard [checked](Shard::leader) theirs.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<F, R> {
     /// It is fenced for the others from the moment it closes.
     fn role(&self) -> Role {
@@ -175,8 +174,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.inner.shard, self.inner.term, term, config.as_ref())?;
-        if term == self.inner.term {
+        if term == Some(self.inner.term) {
             let role = Role::Leader;
             return Err(ShardError::RoleInvalid { role });
         }
@@ -208,11 +206,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
 
     async fn remove_observer(
         &self,
-        term: i64,
+        _: i64,
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        check_term(term, self.inner.term)?;
         self.inner
             .quorum
             .remove_observer(follower, target_shard)
@@ -220,7 +217,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        check_term(term, self.inner.term)?;
         if frozen {
             self.inner.is_frozen.set(true);
         }
@@ -256,17 +252,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
             stats: Some(db.stats().await),
         })
     }
-
-    async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        check_delete(&self.inner.shard, self.inner.term, term)?;
-        delete(&self.inner.shard, self.close().await?).await
-    }
 }
 
 /// It steps down for what another leader of its term asks.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Leader<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        check_term(term, self.inner.term)?;
+        if term != self.inner.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.inner.term,
+            });
+        }
         truncate(&self.inner.shard, self.close().await?, None, head_offset).await
     }
 
@@ -277,7 +273,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Lea
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        check_stream_term(term, self.inner.term)?;
+        if term != INVALID_TERM && term != self.inner.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.inner.term,
+            });
+        }
         let storage = self.close().await?;
         Ok(follow(
             &self.inner.shard,

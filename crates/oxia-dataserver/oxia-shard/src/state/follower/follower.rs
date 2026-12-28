@@ -25,13 +25,12 @@ use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
+use crate::state::CommitOffset;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::fenced::{fence, truncate};
 use crate::state::leader::become_leader;
-use crate::state::state::{check_delete, check_new_term, check_stream_term, check_term};
 use crate::state::storage::Storage;
-use crate::state::{CommitOffset, delete};
+use crate::traits::ShardLifecycle;
 use crate::{
     FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardReplication,
     ShardStatus, SplitRange,
@@ -164,7 +163,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
         fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
@@ -173,17 +171,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Followe
         ctx: &CancellationToken,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        check_term(leadership.term, self.term)?;
+        if leadership.term != self.term {
+            return Err(ShardError::TermInvalid {
+                term: leadership.term,
+                current: self.term,
+            });
+        }
         become_leader(ctx, &self.shard, self.close().await?, &leadership).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         Ok(ShardStatus::of_member(self.role(), self.term, &self.log))
-    }
-
-    async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        check_delete(&self.shard, self.term, term)?;
-        delete(&self.shard, self.close().await?).await
     }
 }
 
@@ -197,7 +195,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
             let role = Role::Follower;
             return Err(ShardError::RoleInvalid { role });
         }
-        check_term(term, self.term)?;
+        if term != self.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.term,
+            });
+        }
         let storage = self.close().await?;
         truncate(&self.shard, storage, self.split.clone(), head_offset).await
     }
@@ -211,12 +214,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        if self.is_streaming() {
-            if term == INVALID_TERM {
-                // It may be of an earlier leader than the one whose stream is open
-                return Err(ShardError::StreamAlreadyOpen);
-            }
-            check_term(term, self.term)?;
+        let is_streaming = self.is_streaming();
+        if is_streaming && term == INVALID_TERM {
+            // It may be of an earlier leader than the one whose stream is open
+            return Err(ShardError::StreamAlreadyOpen);
+        }
+        if term != INVALID_TERM && term != self.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.term,
+            });
+        }
+        if is_streaming {
             tracing::warn!(
                 namespace = self.shard.inner.namespace,
                 shard = self.shard.inner.id,
@@ -224,7 +233,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
                 "Replacing the replication stream of the leader"
             );
         }
-        check_stream_term(term, self.term)?;
         let storage = self.close().await?;
         let split = split.or_else(|| self.split.clone());
         // Once its stream has ended, whose first entry makes it a follower

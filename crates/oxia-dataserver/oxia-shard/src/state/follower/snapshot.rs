@@ -16,7 +16,7 @@
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
-use oxia_db::{Database, DatabaseReader, DbError, SnapshotLoader};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
@@ -24,10 +24,9 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
-use crate::state::state::check_stream_term;
 use crate::state::storage::Storage;
 use crate::state::{ShardState, now_millis};
+use crate::traits::ShardLifecycle;
 use crate::{Shard, SplitRange};
 
 /// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
@@ -85,7 +84,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     let chunk = SnapshotChunkView::decode_view(&first).map_err(ShardError::MessageInvalid)?;
     let chunk_term = chunk.term;
-    check_stream_term(chunk_term, came.term())?;
+    check_leader(&came, chunk_term)?;
     let databases = &shard.inner.config.databases;
     let loader = databases
         .load_snapshot(&shard.inner.namespace, shard.inner.id)
@@ -189,13 +188,17 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ShardState::Follower(follower) => follower.split.as_ref(),
         _ => None,
     };
-    check_stream_term(term, state.term())?;
+    // A member without a term takes any
+    let current = state.term();
+    if ![term, current].contains(&INVALID_TERM) && term != current {
+        return Err(ShardError::TermInvalid { term, current });
+    }
     Ok(split)
 }
 
 /// Checks that the shard, which is in `state`, and has the range of `split`, if any, loses nothing by the
-/// snapshot that is `loaded`, which can be late: its leader gave up on it, and sent another since, or entries, which the member acknowledged. So the
-/// term alone doesn't tell.
+/// snapshot that is `loaded`, which can be late: its leader gave up on it, and sent another since, or entries,
+/// which the member acknowledged. So the term alone doesn't tell.
 ///
 /// The member may have entries of an earlier term past the snapshot, which its leader doesn't have. It has none
 /// of the term of the leader, and applied nothing past it: the leader has counted on those.

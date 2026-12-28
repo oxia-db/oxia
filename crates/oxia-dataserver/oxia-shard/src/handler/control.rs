@@ -17,17 +17,19 @@
 use std::rc::Rc;
 
 use oxia_async::CancellationToken;
+use oxia_db::feature;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::traits::ShardLifecycle;
 use crate::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardStatus,
 };
 
 /// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It
 /// has the control of the shard first, one after the other, in the order in which they came, and calls the state
-/// that the shard is in then. Those that only a leader takes go to it at once.
+/// that the shard is in then. What is the same in every state is here. Those that only a leader takes go to it at once.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     fn role(&self) -> Role {
         let state = self.inner.state.borrow();
@@ -43,7 +45,33 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let fenced = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
             let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-            shard.state(key_sorting).await?.new_term(term, config).await
+            let state = shard.state(key_sorting).await?;
+            let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
+            // After the last term, it is one that the shard refuses
+            let term = term.unwrap_or(current.wrapping_add(1));
+            if term < current {
+                tracing::warn!(
+                    namespace,
+                    shard = id,
+                    current_term = current,
+                    new_term = term,
+                    "Failed to fence with invalid term"
+                );
+                return Err(ShardError::TermInvalid { term, current });
+            }
+            let pinned = config.iter().flat_map(|config| &config.features);
+            let features = feature::unsupported(pinned.copied());
+            if !features.is_empty() {
+                tracing::error!(
+                    namespace,
+                    shard = id,
+                    new_term = term,
+                    unsupported = ?features,
+                    "Rejecting new term: it pins features not supported by this binary"
+                );
+                return Err(ShardError::TermFeaturesUnsupported { term, features });
+            }
+            state.new_term(Some(term), config).await
         });
         fenced.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -110,7 +138,29 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let shard = self.clone();
         let deleted = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
-            shard.state(None).await?.delete(term).await
+            let state = shard.state(None).await?;
+            let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
+            if term < current {
+                tracing::warn!(
+                    namespace,
+                    shard = id,
+                    term = current,
+                    new_term = term,
+                    "Invalid term when deleting shard"
+                );
+                return Err(ShardError::TermInvalid { term, current });
+            }
+            tracing::info!(namespace, shard = id, term = current, "Deleting shard");
+            let storage = state.close().await?;
+            // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
+            // it adds this member again, would take them for the new one, caught up
+            shard.become_closed();
+            // The snapshots that load write nothing where the next shard of this id has its files
+            shard.close_loads().await;
+            let deleted = storage.delete().await;
+            deleted.map_err(|error| error.change_failed("delete shard failed"))?;
+            shard.inner.tasks.ctx().cancel();
+            Ok(())
         });
         deleted.await.unwrap_or(Err(ShardError::Closed))
     }

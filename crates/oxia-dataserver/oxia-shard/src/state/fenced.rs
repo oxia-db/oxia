@@ -24,6 +24,7 @@ use std::cell::Cell;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
+use oxia_db::INVALID_TERM;
 use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, Term, TermConfig};
 use oxia_proto::replication::{EntryId, Feature};
 use oxia_stream::{Replies, Requests};
@@ -32,13 +33,12 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::{Follower, follow};
 use crate::state::leader::become_leader;
-use crate::state::state::{check_delete, check_new_term, check_stream_term, check_term};
 use crate::state::storage::Storage;
-use crate::state::{CommitOffset, delete, now_millis};
+use crate::state::{CommitOffset, now_millis};
+use crate::traits::ShardLifecycle;
 use crate::{
     Leadership, NewTermConfig, Role, Shard, ShardControl, ShardReplication, ShardStatus, SplitRange,
 };
@@ -113,7 +113,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
         fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
@@ -122,24 +121,29 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<
         ctx: &CancellationToken,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        check_term(leadership.term, self.term)?;
+        if leadership.term != self.term {
+            return Err(ShardError::TermInvalid {
+                term: leadership.term,
+                current: self.term,
+            });
+        }
         become_leader(ctx, &self.shard, self.close().await?, &leadership).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         Ok(ShardStatus::of_member(self.role(), self.term, &self.log))
     }
-
-    async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        check_delete(&self.shard, self.term, term)?;
-        delete(&self.shard, self.close().await?).await
-    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fenced<F, R> {
     /// It then follows the leader that asked.
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        check_term(term, self.term)?;
+        if term != self.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.term,
+            });
+        }
         truncate(&self.shard, self.close().await?, None, head_offset).await
     }
 
@@ -151,7 +155,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fen
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        check_stream_term(term, self.term)?;
+        if term != INVALID_TERM && term != self.term {
+            return Err(ShardError::TermInvalid {
+                term,
+                current: self.term,
+            });
+        }
         let storage = self.close().await?;
         Ok(follow(
             &self.shard,
@@ -196,8 +205,8 @@ async fn head<F: Fs + 'static, R: ReplicationProvider + 'static>(
     })
 }
 
-/// Fences the shard of `storage`, whose state has closed, in `term`, with `config`, once they
-/// are [checked](check_new_term).
+/// Fences the shard of `storage`, whose state has closed, in `term`, or in the next one without it, with
+/// `config`: the call of the [`Shard`] checked both.
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
@@ -205,7 +214,7 @@ async fn head<F: Fs + 'static, R: ReplicationProvider + 'static>(
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     mut storage: Storage<F>,
-    term: i64,
+    term: Option<i64>,
     config: Option<&NewTermConfig>,
 ) -> Result<FencedHead, ShardError> {
     let current = storage.db.reader().key_sorting();
@@ -227,8 +236,9 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         // The member still knows what its leaders told it
         storage.commit.hear(heard);
     }
+    let next = storage.db.reader().term().number + 1;
     let recorded = Term {
-        number: term,
+        number: term.unwrap_or(next),
         config: TermConfig::of_new_term(config),
     };
     if let Err(error) = storage.db.set_term(&recorded, now_millis()).await {

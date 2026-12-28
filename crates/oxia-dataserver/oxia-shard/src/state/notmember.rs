@@ -23,10 +23,9 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
-use crate::state::state::{check_delete, check_new_term};
+use crate::state::fence;
 use crate::state::storage::Storage;
-use crate::state::{delete, fence};
+use crate::traits::ShardLifecycle;
 use crate::{
     FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardReplication, ShardStatus, SplitRange,
 };
@@ -74,17 +73,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMemb
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
         fence(&self.shard, self.close().await?, term, config.as_ref()).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         Ok(ShardStatus::of_member(self.role(), INVALID_TERM, &self.log))
-    }
-
-    async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        check_delete(&self.shard, INVALID_TERM, term)?;
-        delete(&self.shard, self.close().await?).await
     }
 }
 

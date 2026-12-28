@@ -17,10 +17,12 @@
 use std::pin::pin;
 use std::task::Poll;
 
-use crate::{NewTermConfig, Role, ShardControl, ShardSession, ShardWriter};
-use oxia_proto::io::oxia::proto::v1::Status;
-
+use buffa::EnumValue;
 use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
+use oxia_db::{DbError, INVALID_OFFSET};
+use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_proto::replication::Feature;
+use oxia_rt::yield_now;
 
 use super::fixtures::simulate;
 use super::requests::{
@@ -28,10 +30,7 @@ use super::requests::{
     read_value, write,
 };
 use crate::error::ShardError;
-use buffa::EnumValue;
-use oxia_db::{DbError, INVALID_OFFSET};
-use oxia_proto::replication::Feature;
-use oxia_rt::yield_now;
+use crate::{NewTermConfig, Role, ShardControl, ShardSession, ShardWriter};
 
 #[compio::test]
 async fn test_leader_controller_is_feature_enabled() {
@@ -198,7 +197,7 @@ async fn test_leader_controller_logs() {
         [
             "INFO oxia_shard::shard: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
-            "ERROR oxia_shard::state::state: Rejecting new term: it pins features not supported \
+            "ERROR oxia_shard::handler::control: Rejecting new term: it pins features not supported \
              by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
             "INFO oxia_shard::state::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=1 head_term=-1 head_offset=0 commit_offset=0",
@@ -209,14 +208,14 @@ async fn test_leader_controller_logs() {
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::state::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
-            "WARN oxia_shard::state::state: Invalid term when deleting shard \
+            "WARN oxia_shard::handler::control: Invalid term when deleting shard \
              namespace=\"default\" shard=1 term=1 new_term=0",
             "INFO oxia_shard::state::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=2 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::state::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_shard::state::state: Deleting shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::handler::control: Deleting shard namespace=\"default\" shard=1 \
              term=2",
         ]
     );

@@ -32,13 +32,13 @@ use crate::log::tests::{
 };
 use crate::replication::ReplicationProvider;
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::ShardLifecycle;
 use crate::state::Storage;
 use crate::state::apply_committed::Applying;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
+use crate::traits::ShardLifecycle;
 use crate::{DirectorConfig, LogConfig, Shard};
 
 /// The log, the database and what is committed, which a test takes apart.

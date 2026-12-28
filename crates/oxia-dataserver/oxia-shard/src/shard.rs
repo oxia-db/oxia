@@ -35,7 +35,7 @@ use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
+use crate::traits::ShardLifecycle;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;

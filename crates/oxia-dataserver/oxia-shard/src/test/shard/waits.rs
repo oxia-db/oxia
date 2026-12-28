@@ -32,8 +32,7 @@ use oxia_stream::LocalClient;
 
 use super::changes::{commit, elect, uncommitted};
 
-/// A later term has its turn once the call of the election before it ends, as in Go: the coordinator gives up
-/// on that call.
+/// A later term has its turn once the election before it ends, at the latest as the caller of that goes away.
 #[compio::test]
 async fn a_later_term_waits_for_an_election_until_its_caller_is_gone() {
     simulate(async |env| {
@@ -67,8 +66,8 @@ async fn a_later_term_waits_for_an_election_until_its_caller_is_gone() {
     .await;
 }
 
-/// A new term ends the wait for a follower that joins, which is no change of the shard. Until then, the clients of the leader
-/// go on.
+/// A new term ends the wait for a follower that joins, which is no change of the shard. Until then, the clients
+/// of the leader go on.
 #[compio::test]
 async fn a_later_term_ends_the_wait_for_a_new_follower() {
     simulate(async |env| {

@@ -360,7 +360,7 @@ async fn test_follower_controller_rejects_truncate_and_snapshot_while_replicatin
 }
 
 /// A leader that is gone once its last chunk is there gets no answer. The shard has the snapshot, and
-/// follows, as in Go: the leader sends another, or a stream.
+/// follows: it takes another one, or a stream.
 #[compio::test]
 async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
     simulate(async |env| {

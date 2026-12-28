@@ -39,14 +39,12 @@ const INSTALL_MARK: &str = "temporary.000000.dbtmp";
 /// database of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
 /// of the leader's, which roble and Pebble both open.
 ///
-/// It writes the files in a directory of its own under `snapshots`, beside the
-/// database, which can be open meanwhile, and beside those of the other loaders, and [`complete`](Self::complete) replaces the database with them,
-/// once it is closed: a crash at any point leaves one of the two
-/// whole, which the next open of the shard finds (D22,
-/// `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is
-/// durable: the leader doesn't send it again once the follower acknowledged
-/// it. [`close`](Self::close) removes what a loader that didn't complete
-/// wrote.
+/// It writes the files in a directory of its own under `snapshots`, beside the database, which can be open
+/// meanwhile, and beside those of the other loaders, and [`complete`](Self::complete) replaces the database
+/// with them, once it is closed: a crash at any point leaves one of the two whole, which the next open of the
+/// shard finds (D22, `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is durable: the
+/// leader doesn't send it again once the follower acknowledged it. [`close`](Self::close) removes what a loader
+/// that didn't complete wrote.
 ///
 /// The log of the shard isn't the snapshot's: it goes once the snapshot is in its
 /// place, before the shard opens it

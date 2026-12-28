@@ -14,6 +14,7 @@
 //! The log and the database of a shard, which one state after the other works on: its [`Storage`].
 
 use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_db::{Database, DatabaseReader, Db};
 use oxia_key::compare::Encoder;
@@ -115,4 +116,10 @@ impl<F: Fs + 'static> Storage<F> {
         self.db.delete().await?;
         log
     }
+}
+
+/// The time that is written into the entries and the records, in milliseconds.
+pub(crate) fn now_millis() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as u64)
 }
