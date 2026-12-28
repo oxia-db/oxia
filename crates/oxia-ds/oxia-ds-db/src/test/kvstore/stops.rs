@@ -128,8 +128,8 @@ async fn test_store_whose_deletion_stopped_is_deleted_again() {
     }
 }
 
-/// oxia#2551: a power loss keeps a store that was opened, with what it flushed: the names of its directory and of the one
-/// of the namespace are durable. Also of one that is there already, as who made it may have died before.
+/// oxia#2551: a power loss keeps a store that was opened, with what it flushed: the names of its directory and of the
+/// one of the namespace are durable. Also of one that is there already, as who made it may have died before.
 #[compio::test]
 async fn test_store_survives_a_crash_once_it_opened() {
     for is_there in [false, true] {
