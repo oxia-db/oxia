@@ -60,7 +60,7 @@ const HEALTH_WATCH: &str = "/grpc.health.v1.Health/Watch";
 /// The calls to the data servers over gRPC, as Go's `defaultControllerRPCProvider`: on one connection
 /// to each server, whatever the server says of its health, which is the coordinator's to judge.
 ///
-/// The future of a call of grpc-compio is about 22 KB, and an election, a split or a task that awaits a
+/// The future of a call of grpc-compio is 4 to 5.5 KB, and an election, a split or a task that awaits a
 /// call would hold it inline, then double it at each layer that takes a future and awaits it: so the
 /// calls are on the heap, and the futures above them stay small enough for the stack that moves them.
 #[derive(Debug)]
