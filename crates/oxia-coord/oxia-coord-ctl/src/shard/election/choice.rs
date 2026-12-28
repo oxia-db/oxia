@@ -53,10 +53,14 @@ pub(super) struct Choice {
 /// snapshot, and only one that is behind have entries since. Go's election would choose that one, but its split
 /// chooses the first leader of a child by itself.
 ///
-/// Go picks any by the order of a map. Here `id`, that of the shard, picks it, which spreads the leaders of
-/// the shards that one failure leaves without: the rebalancing evens them out later.
+/// Go picks any by the order of a map, often another one the next time. Here `pick` does, so that a run replays: the id
+/// of the shard, and one more for each leader in a row that was chosen and didn't get to lead.
+///
+/// - The id spreads the leaders of the shards that one failure leaves without: the rebalancing evens them out later.
+/// - A leader has to cut the log of a member that has other entries before it leads. The next one may reach a member that
+///   the last one didn't.
 pub(super) fn choose_leader(
-    id: i64,
+    pick: usize,
     shard: &ShardMetadata,
     fenced: &[FencedMember],
     preferred: Option<&str>,
@@ -96,7 +100,7 @@ pub(super) fn choose_leader(
             |member: &&&FencedMember| Some(member.server.name_or_default()) == preferred;
         // The fence has a majority of the ensemble, and the last one without a term is complete: there is one, unless
         // that is `from`, which leads then
-        let any = id.unsigned_abs() as usize % ties.len();
+        let any = pick % ties.len();
         ties.iter().find(is_preferred).unwrap_or(&ties[any])
     };
     let is_follower = |member: &&&FencedMember| {

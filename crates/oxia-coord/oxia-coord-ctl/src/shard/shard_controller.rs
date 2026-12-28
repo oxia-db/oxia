@@ -109,6 +109,8 @@ pub(super) struct Turn {
     pub(super) term: Option<ElectedTerm>,
     /// Whether an election failed, which a worker tries again.
     pub(super) is_election_due: bool,
+    /// How many leaders in a row were chosen and didn't get to lead. An election that chose none doesn't count.
+    pub(super) failed_leaders: usize,
     /// The features that the elections that failed found enabled on the shard, which the next one pins.
     pub(super) required_features: Features,
     /// Whether the members may support features that the term doesn't pin.

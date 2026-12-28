@@ -348,7 +348,7 @@ async fn hold_start(
 }
 
 /// The leading coordinator loses sight of the leader of a shard, which all the others reach, and is paused as it stores
-/// the next term. The store arrives once the next coordinator leads, which has nothing to change: it must not go
+/// the next term. The store arrives once the next coordinator has taken over, which has nothing to change: it must not go
 /// through. The status would have no leader for the shard from then on, and the next coordinator gives the clients what
 /// the status says as soon as it has changed anything.
 #[test]
@@ -376,9 +376,12 @@ fn test_late_store_leaves_no_shard_without_a_leader() {
                 let unseen = cluster.machine(coordinators.number(&stored.leader));
                 net::partition(coordinators.machine(leader), unseen);
                 hold.reached(LIMIT).await?;
-                let lease = coordinators.leases();
+                // The next one takes over by a store of its own. One of the last that comes before is in time
+                let next = (leader + 1) % COORDINATORS;
+                let taken_over = coordinators.hold(next, |step| matches!(step, Step::Stored(_)));
                 coordinators.pause(leader);
-                coordinators.wait_leader(lease, LIMIT).await?;
+                taken_over.reached(LIMIT).await?;
+                drop(taken_over);
                 // Less than the time to its next round
                 sleep_up_to(Duration::from_secs(20)).await;
                 drop(hold);
