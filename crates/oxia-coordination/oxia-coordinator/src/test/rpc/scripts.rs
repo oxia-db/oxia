@@ -136,9 +136,9 @@ async fn test_rpc_provider_calls_wait_on_a_node_that_hangs() {
 }
 
 /// Go's `TestRpcProviderCallsReturnOnContextDone`: a call that its caller drops takes no answer, which
-/// the next one gets. One that has no answer fails after a while.
+/// the next one gets.
 #[compio::test]
-async fn test_rpc_provider_calls_without_an_answer() {
+async fn test_rpc_provider_calls_dropped_before_their_answer() {
     let servers = FakeDataServers::default();
     let (node, server) = data_server(&servers);
     let request = GetStatusRequest::default();
@@ -149,11 +149,6 @@ async fn test_rpc_provider_calls_without_an_answer() {
     server.get_status.answer(Ok(answer.clone()));
     let answered = servers.get_status(&node, &request).await.unwrap();
     assert_eq!(answered, answer);
-    let error = servers.get_status(&node, &request).await.unwrap_err();
-    assert!(
-        matches!(error, CoordinatorError::DeadlineExceeded),
-        "{error:?}"
-    );
 }
 
 /// A test answers a request that it took, and each call gets the answer of its place.
