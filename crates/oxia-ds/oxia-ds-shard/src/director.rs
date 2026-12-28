@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use oxia_async::{CancellationToken, Tasks};
 use oxia_ds_key::validation::validate_namespace;
@@ -45,14 +45,19 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
 /// How many shards of a data slot lead now. The clones share the count, which any thread can read, as the ctl
 /// slot does to place a new shard: the metrics only go out.
 #[derive(Debug, Clone, Default)]
-pub struct LeaderCount(pub(crate) Arc<AtomicUsize>);
+pub struct LeaderCount(Arc<AtomicI64>);
 
 impl LeaderCount {
     /// The number of shards that lead.
     #[must_use]
     pub fn get(&self) -> usize {
         // Relaxed: it guards no other data
-        self.0.load(Ordering::Relaxed)
+        usize::try_from(self.0.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    /// Adds `change`, which may be negative.
+    pub(crate) fn add(&self, change: i64) {
+        self.0.fetch_add(change, Ordering::Relaxed);
     }
 }
 

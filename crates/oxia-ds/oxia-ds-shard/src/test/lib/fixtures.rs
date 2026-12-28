@@ -15,7 +15,6 @@
 //! What the tests ask a shard, and the reads and the writes of a client.
 
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
 
 use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
@@ -260,10 +259,10 @@ pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
 
     impl Drop for Leads {
         fn drop(&mut self) {
-            self.0.0.fetch_sub(1, Ordering::Relaxed);
+            self.0.add(-1);
         }
     }
 
-    leaders.0.fetch_add(1, Ordering::Relaxed);
+    leaders.add(1);
     Leads(leaders.clone())
 }

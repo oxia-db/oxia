@@ -18,7 +18,6 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
 
 use oxia_async::{CancellationToken, Tasks};
 #[cfg(any(test, feature = "test-util"))]
@@ -92,7 +91,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) checksum: SyncGauge,
     /// The CRC of the record of that request in the log.
     pub(crate) wal_checksum: SyncGauge,
-    /// The shards of the server that lead, where each [counts](Shard::show) itself, as Go's director counts
+    /// The shards of the server that lead, where each [counts](Shard::change_state) itself, as Go's director counts
     /// them.
     leaders_count: UpDownCounter,
     /// Those that are open and don't lead: followers, as Go's controllers count them.
@@ -239,20 +238,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         } else {
             Fenced::new(self, storage).into()
         };
-        self.show(Some(next));
+        self.change_state(Some(next));
     }
 
     pub(crate) fn become_follower(&self, follower: Follower<F, R>) {
-        self.show(Some(follower.into()));
+        self.change_state(Some(follower.into()));
     }
 
     pub(crate) fn become_leading(&self, leader: Leader<F, R>) {
-        self.show(Some(leader.into()));
+        self.change_state(Some(leader.into()));
     }
 
     /// The shard has no files open: the next change opens them, unless the shard is closed, or deleted.
     pub(crate) fn become_closed(&self) {
-        self.show(None);
+        self.change_state(None);
     }
 
     /// The shard goes on, fenced, with what is on disk, after a failure closed its files, and still
@@ -278,25 +277,21 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// Shows `next` to everyone, in the place of the state before, and counts the shard by it.
-    fn show(&self, next: Option<ShardState<F, R>>) {
+    /// Puts `next` in the place of the state that the shard has, and counts the shard by it.
+    fn change_state(&self, next: Option<ShardState<F, R>>) {
         let shard = &*self.inner;
-        match &next {
-            Some(ShardState::Leader(_)) => {
-                shard.leaders_count.inc();
-                shard.config.leaders.0.fetch_add(1, Ordering::Relaxed);
+        let next = next.map(Rc::new);
+        let before = shard.state.replace(next.clone());
+        // The next one first: the ctl slot reads the leaders from its thread, and would see one too few
+        for (state, change) in [(next, 1), (before, -1)] {
+            match state.as_deref() {
+                Some(ShardState::Leader(_)) => {
+                    shard.leaders_count.add(change);
+                    shard.config.leaders.add(change);
+                }
+                Some(_) => shard.followers_count.add(change),
+                None => {}
             }
-            Some(_) => shard.followers_count.inc(),
-            None => {}
-        }
-        let before = shard.state.replace(next.map(Rc::new));
-        match before.as_deref() {
-            Some(ShardState::Leader(_)) => {
-                shard.leaders_count.dec();
-                shard.config.leaders.0.fetch_sub(1, Ordering::Relaxed);
-            }
-            Some(_) => shard.followers_count.dec(),
-            None => {}
         }
     }
 
