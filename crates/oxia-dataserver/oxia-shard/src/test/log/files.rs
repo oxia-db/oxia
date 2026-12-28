@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -63,11 +64,59 @@ impl TempDir {
         } else {
             std::env::temp_dir()
         };
+        static LEFT: Once = Once::new();
+        LEFT.call_once(|| remove_left(&base, Duration::from_secs(24 * 60 * 60)));
         let dir = base.join(format!("oxia-shard-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
+}
+
+/// Removes from `base` the directories of the tests of processes that are gone, which were killed or panicked twice.
+/// Only those older than `age`: a process that isn't here can run in another container, which shares `base`.
+fn remove_left(base: &Path, age: Duration) {
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        // Its last two parts are the process and a number
+        let Some(rest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("oxia-shard-"))
+        else {
+            continue;
+        };
+        let Some(Ok(pid)) = rest.rsplit('-').nth(1).map(str::parse::<u32>) else {
+            continue;
+        };
+        let modified = entry.metadata().and_then(|metadata| metadata.modified());
+        let is_old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|since| since >= age));
+        if is_old && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The directories of a process that is gone go, once they are old, and those of one that runs stay.
+#[test]
+fn test_the_directories_that_tests_left_are_removed() {
+    let base = TempDir::new("left");
+    // No process has this number: Linux gives none above 2^22
+    let names = [
+        "oxia-shard-a-name-4294967295-3".to_owned(),
+        format!("oxia-shard-a-name-{}-3", std::process::id()),
+        "another-4294967295-3".to_owned(),
+    ];
+    for name in &names {
+        fs::create_dir(base.0.join(name)).unwrap();
+    }
+    let are_there = || names.each_ref().map(|name| base.0.join(name).exists());
+    remove_left(&base.0, Duration::from_secs(60));
+    assert_eq!(are_there(), [true, true, true]);
+    remove_left(&base.0, Duration::ZERO);
+    assert_eq!(are_there(), [false, true, true]);
 }
 
 impl Drop for TempDir {
