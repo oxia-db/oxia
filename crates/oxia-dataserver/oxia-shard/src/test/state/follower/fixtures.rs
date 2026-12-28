@@ -43,7 +43,7 @@ use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 pub(super) use oxia_db::tests::log_to_nowhere;
 use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_stream::{LocalClient, Replies, Requests};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -209,9 +209,13 @@ impl<F: Fs + 'static> Env<F> {
         chunks: &[SnapshotChunk],
     ) -> Result<(), ShardError> {
         let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
+        let term = match chunks.first() {
+            Some(chunk) => chunk.term,
+            None => fc.term().await,
+        };
         let handler = {
             let fc = fc.clone();
-            spawn(async move { install(&fc, split, requests, replies).await })
+            spawn(async move { install(&fc, term, split, requests, replies).await })
         };
         let result = handler.await.unwrap();
         drop(sender);
@@ -475,14 +479,15 @@ pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
     matches!(refused, Err(ShardError::StreamAlreadyOpen))
 }
 
-/// Installs the snapshot of `requests`, of a leader that doesn't say its term.
+/// Installs the snapshot of `requests`, of the leader of `term`.
 pub(super) async fn install<F: Fs + 'static>(
     fc: &Fc<F>,
+    term: i64,
     split: Option<SplitRange>,
     requests: Requests,
     replies: Replies,
 ) -> Result<(), ShardError> {
-    let installed = fc.install_snapshot(INVALID_TERM, split, requests, replies);
+    let installed = fc.install_snapshot(term, split, requests, replies);
     installed.await
 }
 

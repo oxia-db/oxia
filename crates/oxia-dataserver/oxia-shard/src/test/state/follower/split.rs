@@ -22,7 +22,7 @@ use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
     write_entry,
 };
-use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, TermConfig};
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };
@@ -281,7 +281,7 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
             requests,
             replies,
         };
-        let install = state.install_snapshot(&shard, INVALID_TERM, split_test_range(), stream);
+        let install = state.install_snapshot(&shard, 1, split_test_range(), stream);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         let completed = installed.is_some();

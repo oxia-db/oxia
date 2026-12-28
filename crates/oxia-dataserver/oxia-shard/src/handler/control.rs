@@ -32,7 +32,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         self.ensure_open(key_sorting).await?;
         let pinned = config.iter().flat_map(|config| &config.features).copied();
         // The election needs this member. A term that the shard would refuse ends nothing
-        if feature::unsupported(pinned).is_empty() && term > self.shown().0 {
+        if feature::unsupported(pinned).is_empty() && term > self.shown_term() {
             self.end_waits();
         }
         let turn = self.turn().await?;
@@ -109,7 +109,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         self.ensure_open(None).await?;
         // A split that starts over deletes members that may still be installing a snapshot
-        if Some(term) >= self.shown().0 {
+        if Some(term) >= self.shown_term() {
             self.end_waits();
         }
         let turn = self.turn().await?;

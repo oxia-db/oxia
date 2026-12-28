@@ -143,7 +143,8 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   between the two shows there.
 
 **Maelstrom with both** needs a launcher that Maelstrom runs for every node, and that
-starts the Go node or the Rust node by the node's id.
+starts the Go node or the Rust node by the node's id. Go's adapter of Maelstrom sends its
+streams without the term of the leader, so no Go node can lead a Rust one there until it does.
 
 ## 4. Failpoints
 

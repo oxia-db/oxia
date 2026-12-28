@@ -436,10 +436,9 @@ impl<F: Fs + 'static, R: 'static> Shard<F, R> {
         }
     }
 
-    /// The term that the shard shows, or None if its files aren't open, and whether it leads.
-    pub(crate) fn shown(&self) -> (Option<i64>, bool) {
-        let term = self.status().ok().map(|status| status.term);
-        (term, self.role() == Role::Leader)
+    /// The term that the shard shows, or None if its files aren't open.
+    pub(crate) fn shown_term(&self) -> Option<i64> {
+        self.status().ok().map(|status| status.term)
     }
 
     /// What the leader of the shard serves its clients with. A read goes on with it while the shard
