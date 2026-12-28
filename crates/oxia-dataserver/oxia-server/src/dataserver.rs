@@ -77,6 +77,8 @@ where
     initial_shards: Option<InitialShards>,
     /// None until the slots start. Dropped, they close by themselves.
     data: Option<SlotsHandle<DataSlot<Director<F, R>>>>,
+    /// Cancelled as soon as one of the data slots stops. They have it once they start.
+    data_stopping: CancellationToken,
     /// Starts with the data slots.
     ctl: Option<SlotHandle<CtlSlot<Director<F, R>>>>,
     /// None until the slots are ready, and if they are disabled.
@@ -119,6 +121,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataServer<F, R>
             replication_provider_factory: replication,
             initial_shards: None,
             data: None,
+            data_stopping: CancellationToken::new(),
             ctl: None,
             metrics: None,
         }
@@ -175,8 +178,9 @@ where
     /// # Panics
     ///
     /// If a slot of a server that has started ends before anyone closes it: a slot never does by
-    /// itself, so it panicked, or a port broke, such as one that can accept no more. The panic says
-    /// which, once the other slots of its set have stopped too, which takes a few seconds at most.
+    /// itself, so it panicked, or a port broke, such as one that can accept no more. For a data slot, the
+    /// panic comes at once, and the log says which one failed, and why: the others would go on for
+    /// seconds, on files that nobody closes in order any more. The ctl slot has no port that breaks.
     ///
     /// It is a bug, which may leave a shard half-updated: nothing is closed in order. What the shards
     /// acknowledged is in their logs. A binary should end on it, wherever it comes, as `oxia-rs` does
@@ -186,8 +190,8 @@ where
     /// that isn't a slot's own goes unnoticed without such a hook, and its slot goes on.
     async fn bootstrap(&mut self) -> Result<(), DataServerError> {
         let (ctx, initial_shards) = (&self.ctx, self.initial_shards);
-        if let (Some(data), Some(ctl)) = (&mut self.data, &mut self.ctl) {
-            wait_for_cancel(ctx, data, ctl).await;
+        if let Some(ctl) = &mut self.ctl {
+            wait_for_cancel(ctx, &self.data_stopping, ctl).await;
             return Ok(());
         }
         if ctx.is_cancelled() {
@@ -260,7 +264,8 @@ where
             health,
             ctl_member,
         );
-        let (data, ctl) = (data.bootstrap(), ctl.bootstrap());
+        let ((data, stopping), ctl) = (data.bootstrap(), ctl.bootstrap());
+        self.data_stopping = stopping;
         let (data, ctl) = (self.data.insert(data), self.ctl.insert(ctl));
 
         let mut started = tokio::select! {
@@ -275,8 +280,7 @@ where
                         // The end of its set says why a slot stopped. Not the wait for the slots to be
                         // ready: they may have been, or may wait for one that is gone
                         Ok(Err(SlotError::SlotStopped | SlotError::ServerClosing)) | Err(_) => {
-                            let (_, error) = first_end(data, ctl).await;
-                            return Err(error.into());
+                            return Err(first_end(data, ctl).await.into());
                         }
                         Ok(led) => led?,
                     }
@@ -306,8 +310,8 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        // A slot that failed since it was ready ends its set too, whenever it did
-        wait_for_cancel(ctx, data, ctl).await;
+        // Also for a slot that failed since it was ready
+        wait_for_cancel(ctx, &self.data_stopping, ctl).await;
         Ok(())
     }
 
@@ -355,34 +359,36 @@ where
 ///
 /// # Panics
 ///
-/// If one of its sets of slots ends first: nobody closed it, so a slot failed.
-async fn wait_for_cancel<D, C>(
+/// If a slot stops first: nobody closed it, so it failed. For a data slot, of which `stopping` tells, it
+/// doesn't wait until the others have ended: in a process that goes on meanwhile, their threads end in the middle
+/// of their I/O.
+async fn wait_for_cancel<C>(
     ctx: &CancellationToken,
-    data: &mut SlotsHandle<D>,
+    stopping: &CancellationToken,
     ctl: &mut SlotHandle<C>,
 ) {
     tokio::select! {
         biased;
         () = ctx.cancelled() => {}
-        (slots, error) = first_end(data, ctl) => {
-            panic!("the {slots} of the data server failed: {error}")
+        () = stopping.cancelled() => {
+            panic!("a data slot of the data server failed: the log says which, and why")
+        }
+        ended = ctl => {
+            let error = ended.map_or_else(SlotError::from, |()| SlotError::SlotStopped);
+            panic!("the ctl slot of the data server failed: {error}")
         }
     }
 }
 
-/// Which of the two sets of slots ends first, which none does before it is told to unless a slot
-/// failed, and why. It ends once all of its slots have.
-async fn first_end<D, C>(
-    data: &mut SlotsHandle<D>,
-    ctl: &mut SlotHandle<C>,
-) -> (&'static str, SlotError) {
-    let (slots, ended) = tokio::select! {
+/// Why the first of the two sets of slots ends, which none does before it is told to unless a slot
+/// failed. It ends once all of its slots have.
+async fn first_end<D, C>(data: &mut SlotsHandle<D>, ctl: &mut SlotHandle<C>) -> SlotError {
+    let ended = tokio::select! {
         biased;
-        ended = data => ("data slots", ended),
-        ended = ctl => ("ctl slot", ended),
+        ended = data => ended,
+        ended = ctl => ended,
     };
-    let error = ended.err();
-    (slots, error.map_or(SlotError::SlotStopped, SlotError::from))
+    ended.map_or_else(SlotError::from, |()| SlotError::SlotStopped)
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> fmt::Debug for DataServer<F, R> {

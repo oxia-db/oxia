@@ -23,15 +23,19 @@
 //! and a deadline that passes resets the call with `CANCEL`.
 
 use std::fmt;
+use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
+use futures_util::stream;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
-    HandlerPanics, Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
+    Accepted, HandlerPanics, Listener, Routes, Server, ServerBridge, SlotContext, Slots,
+    SlotsHandle,
 };
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_async::CancellationToken;
@@ -176,7 +180,10 @@ where
 
     /// Starts the threads, and all that they serve. Their handle comes at once: they are ready once
     /// it says so, which they may need the ctl slot for.
-    pub fn bootstrap(self) -> SlotsHandle<DataSlot<Director<F, R>>> {
+    ///
+    /// The token is cancelled as soon as one of them stops, once they are ready. The handle ends only once
+    /// all of them have ended, seconds after one that fails.
+    pub fn bootstrap(self) -> (SlotsHandle<DataSlot<Director<F, R>>>, CancellationToken) {
         let DataSlots {
             ctx,
             config,
@@ -186,6 +193,8 @@ where
             internal,
         } = self;
         let has_initial_shards = internal.is_none();
+        let stopping = CancellationToken::new();
+        let stops = stopping.clone();
         let validate_authority = config.validate_authority;
         let mut slots = Slots::new("data", config.data_slots.get())
             .mailbox(move |slot_ctx: SlotContext| {
@@ -195,12 +204,18 @@ where
             .bridge(bridge)
             // A server without a port, ahead of the others: grpc-compio gives a slot as long to close its
             // shards as the calls of its first server get to end: for ever for this one, and not the 5 s of
-            // the ports. The acceptor is dropped: nothing can hand it a connection.
+            // the ports. No connection ever comes to it. It is the first to stop too, without any call to
+            // wait for, and drops its listener then: so it tells of a slot that fails.
             // TODO: remove it once grpc-compio has a time limit for the close of a slot apart from that of
-            // its servers.
-            .add_server(|_| {
+            // its servers, and its handle says that a slot failed before all have ended.
+            .add_server(move |_| {
+                let stops = stops.clone().drop_guard();
+                let no_connection = stream::poll_fn(move |_| {
+                    let _dropped_with_the_listener = &stops;
+                    Poll::<Option<io::Result<Accepted>>>::Pending
+                });
                 Server::builder()
-                    .listener(Listener::external().0)
+                    .listener(Listener::from_incoming(no_connection))
                     .add_routes(Routes::default())
             })
             // They close in this order, as Go's
@@ -328,6 +343,6 @@ where
                 }
             });
         }
-        slots.serve()
+        (slots.serve(), stopping)
     }
 }

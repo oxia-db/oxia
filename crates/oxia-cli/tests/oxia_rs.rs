@@ -401,6 +401,45 @@ async fn test_standalone_names_the_client_of_a_call() {
     assert_names_the_client(&server.stop("TERM"), &lines);
 }
 
+/// A server whose port breaks ends its process as a panic does, without waiting for its other slots, which
+/// give their calls 5 s to end: here one that watches the health. The log says why.
+#[cfg(target_os = "linux")]
+#[compio::test]
+async fn test_servers_exit_as_soon_as_a_port_breaks() {
+    use std::time::{Duration, Instant};
+
+    for command in ["server", "standalone"] {
+        let dir = TempDir::new(&format!("{command}-port"));
+        let (wal, data) = (dir.path("wal"), dir.path("db"));
+        let mut args = vec![command, "-p", "127.0.0.1:0", "-m", "127.0.0.1:0"];
+        args.extend(["--wal-dir", &wal, "--data-dir", &data]);
+        if command == "server" {
+            args.extend(["-i", "127.0.0.1:0"]);
+        }
+        let mut server = RunningServer::start(&args);
+        server.wait_for(PUBLIC_PORT);
+        let port = server.public_port();
+        let watch = oxia_rt::timeout(Duration::from_secs(60), watch_health(port)).await;
+        let _watch = watch.expect("the server answers the watch");
+
+        stop_listening(&server.child, port);
+        let broken = Instant::now();
+        let status = loop {
+            if let Some(status) = server.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                broken.elapsed() < Duration::from_secs(4),
+                "{command} goes on"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(1), "{command}");
+        server.wait_for("a slot failed: every slot stops slot=\"data-");
+        server.wait_for("a data slot of the data server failed");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn test_standalone_returns_its_errors() {
@@ -581,6 +620,50 @@ async fn call(port: u16, method: &str, message: &'static [u8]) {
     let _ = client.invoke(method, message.into(), headers, None).await;
 }
 
+/// Watches the health of the server on `port`, in a call that goes on once it has its first answer.
+#[cfg(target_os = "linux")]
+async fn watch_health(port: u16) -> oxia_rpc::client::ClientStream {
+    use oxia_rpc::client::{Client, build_endpoint};
+
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    let client = Client::new(endpoint.connect_lazy());
+    let path = "/grpc.health.v1.Health/Watch";
+    let stream = client.open(path, http::HeaderMap::new(), None);
+    let stream = stream.await.unwrap();
+    stream.send_message(bytes::Bytes::new()).await.unwrap();
+    stream.close_send();
+    assert!(stream.message().await.unwrap().is_some());
+    stream
+}
+
+/// Has the sockets of `process` that listen on `port` listen no more.
+#[cfg(target_os = "linux")]
+fn stop_listening(process: &std::process::Child, port: u16) {
+    use rustix::io::Errno;
+    use rustix::net::{Shutdown, shutdown, sockopt::socket_acceptconn};
+    use rustix::process::{Pid, PidfdFlags, PidfdGetfdFlags, pidfd_getfd, pidfd_open};
+
+    let pidfd = pidfd_open(Pid::from_child(process), PidfdFlags::empty()).unwrap();
+    let files = std::fs::read_dir(format!("/proc/{}/fd", process.id())).unwrap();
+    let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let listeners = files.filter_map(|file| {
+        // It may have closed since
+        let copy = pidfd_getfd(&pidfd, file.parse().unwrap(), PidfdGetfdFlags::empty()).ok()?;
+        let listens = socket_acceptconn(&copy).is_ok_and(|listens| listens);
+        let listener = listens.then(|| std::net::TcpListener::from(copy))?;
+        (listener.local_addr().unwrap().port() == port).then_some(listener)
+    });
+    // All of them before the first stops: the process ends then
+    let listeners: Vec<_> = listeners.collect();
+    assert!(!listeners.is_empty());
+    for listener in &listeners {
+        match shutdown(listener, Shutdown::Both) {
+            Ok(()) | Err(Errno::NOTCONN) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
 /// Checks that each of the `lines` of `logs` has the address of the client, and
 /// that none is in the span of a call.
 #[cfg(target_os = "linux")]
@@ -665,6 +748,15 @@ impl RunningServer {
         let output = self.output.lock().unwrap().clone();
         assert!(status.success(), "{status}: {output}");
         output
+    }
+}
+
+/// A test that fails leaves no process behind.
+#[cfg(target_os = "linux")]
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
