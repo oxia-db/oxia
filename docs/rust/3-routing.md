@@ -363,7 +363,8 @@ As a stream opens, the ctl slot ends the one before with `Aborted`, so that a la
 deposed coordinator doesn't overwrite those of the one that leads, which opened its stream
 last. If the deposed one opens another by mistake, the stream of the leader ends, and it opens
 a new one, on which it sends its assignments again: a coordinator does so at each end of its
-stream, Go's since v0.17. One before that notices the end only as it sends the next update. The Go server takes the updates of all the streams, and the last one wins.
+stream, Go's since v0.17. One before that notices the end only as it sends the next update.
+The Go server takes the updates of all the streams, and the last one wins.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
 update was applied. Until the task of a core takes a version, the core answers as the Go
