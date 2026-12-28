@@ -40,6 +40,7 @@ const ECHO: &str = "/test.Fake/Echo";
 const NOTHING: &str = "/test.Fake/Nothing";
 const TWICE: &str = "/test.Fake/Twice";
 const HANG: &str = "/test.Fake/Hang";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// A service whose methods answer as their names say.
 struct Fake {
@@ -62,6 +63,12 @@ impl Fake {
         let method = call.path().to_owned();
         if method == "/grpc.health.v1.Health/Watch" {
             return self.watch(call).await;
+        }
+        if method == HEALTH_CHECK {
+            call.requests.single().await?;
+            let response = self.health.get().map(health_response);
+            let response = response.map_err(|code| Status::new(code, ""))?;
+            return call.responses.send_message(response).await;
         }
         let header = call.headers().get("x-test");
         let header = header.map(|value| value.to_str().unwrap().to_owned());
@@ -97,13 +104,7 @@ impl Fake {
         loop {
             let status = self.health.get().map_err(|code| Status::new(code, ""))?;
             if sent != Some(status) {
-                let response = HealthCheckResponse {
-                    status: status.into(),
-                    ..Default::default()
-                };
-                call.responses
-                    .send_message(response.encode_to_bytes())
-                    .await?;
+                call.responses.send_message(health_response(status)).await?;
                 sent = Some(status);
             }
             oxia_rt::sleep(Duration::from_millis(1)).await;
@@ -120,6 +121,15 @@ impl Service for Fake {
     fn call_type(&self, method: &str) -> Option<CallType> {
         find_call_type(method)
     }
+}
+
+/// The answer of a health service, on the wire.
+fn health_response(status: ServingStatus) -> Bytes {
+    let response = HealthCheckResponse {
+        status: status.into(),
+        ..Default::default()
+    };
+    response.encode_to_bytes()
 }
 
 /// The name of `method` without its service.
@@ -362,18 +372,69 @@ async fn test_client_pool_calls_no_server_that_refuses_its_watch() {
     server.close().await;
 }
 
+/// Without the checks of its health, a server that says that it doesn't serve is called, and answers
+/// so itself.
+#[compio::test]
+async fn test_client_pool_without_health_checks_calls_a_server_that_does_not_serve() {
+    let fake = Fake::new();
+    fake.health.set(Ok(ServingStatus::NOT_SERVING));
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None).without_health_checks();
+    let client = pool.client(&target_of(&server)).unwrap();
+    let response = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), None);
+    let response = HealthCheckResponse::decode_from_slice(&response.await.unwrap()).unwrap();
+    assert_eq!(response.status, ServingStatus::NOT_SERVING);
+    assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
+    pool.close();
+    server.close().await;
+}
+
+/// Without the checks of its health, the calls to a server that is gone fail at once, and go within
+/// about a second once it is back.
+#[compio::test]
+async fn test_client_pool_without_health_checks_reaches_a_server_that_is_back() {
+    let _ports = ports();
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None).without_health_checks();
+    let client = pool.client(&target_of(&server)).unwrap();
+    call(&client, ECHO).await.unwrap();
+    let port = server.port();
+    server.close().await;
+    for _ in 0..3 {
+        // Far sooner than its own limit
+        let failed = oxia_rt::timeout(Duration::from_secs(1), call(&client, ECHO)).await;
+        assert_eq!(failed.unwrap(), Err(Code::Unavailable));
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+    }
+
+    let server = TestServer::start_on(port, fake, None).await;
+    let back = until(&client, Ok(Bytes::from("a")));
+    // The longest wait between two dials is 1 s, and a fifth of it at random
+    let back = oxia_rt::timeout(Duration::from_secs(3), back).await;
+    assert!(back.is_ok(), "not reached after 3 s");
+    pool.close();
+    server.close().await;
+}
+
+/// A pool that closes cancels its calls, with or without the checks of the health: no other end of a
+/// connection does.
 #[compio::test]
 async fn test_client_pool_close_ends_the_calls() {
     let server = start(&Fake::new()).await;
-    let pool = ClientPool::new(None, None);
-    let client = pool.client(&target_of(&server)).unwrap();
-    let stream = client.open(HANG, HeaderMap::new(), None);
-    let stream = stream.await.unwrap();
-    pool.close();
-    assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
-    let status = stream.send_message(Bytes::new()).await.unwrap_err();
-    assert_eq!(status.code(), Code::Cancelled);
-    assert_eq!(call(&client, ECHO).await, Err(Code::Cancelled));
+    for pool in [
+        ClientPool::new(None, None),
+        ClientPool::new(None, None).without_health_checks(),
+    ] {
+        let client = pool.client(&target_of(&server)).unwrap();
+        let stream = client.open(HANG, HeaderMap::new(), None);
+        let stream = stream.await.unwrap();
+        pool.close();
+        assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
+        let status = stream.send_message(Bytes::new()).await.unwrap_err();
+        assert_eq!(status.code(), Code::Cancelled);
+        assert_eq!(call(&client, ECHO).await, Err(Code::Cancelled));
+    }
     server.close().await;
 }
 

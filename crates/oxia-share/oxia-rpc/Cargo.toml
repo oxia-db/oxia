@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-rpc"
-description = "The gRPC clients of Oxia, on grpc-compio"
+description = "The gRPC clients of Oxia, and what the servers of its ports are made from, on grpc-compio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,11 +26,15 @@ publish.workspace = true
 bytes.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
+oxia-auth.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
+oxia-net.workspace = true
 oxia-proto.workspace = true
 oxia-rt = { workspace = true, optional = true }
 oxia-tls.workspace = true
+oxia-yaml.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"], optional = true }
 

@@ -1,0 +1,826 @@
+[
+  {
+    "text": "",
+    "yaml": "allowExtraAuthorities:\n- \"\"\nannotations:\n  \"\": \"\"\n"
+  },
+  {
+    "text": " ",
+    "yaml": "allowExtraAuthorities:\n- \" \"\nannotations:\n  \" \": \" \"\n"
+  },
+  {
+    "text": "  a",
+    "yaml": "allowExtraAuthorities:\n- \"  a\"\nannotations:\n  \"  a\": \"  a\"\n"
+  },
+  {
+    "text": "a ",
+    "yaml": "allowExtraAuthorities:\n- \"a \"\nannotations:\n  \"a \": \"a \"\n"
+  },
+  {
+    "text": "\n",
+    "yaml": "allowExtraAuthorities:\n- \"\\n\"\nannotations:\n  \"\\n\": \"\\n\"\n"
+  },
+  {
+    "text": "a\n",
+    "yaml": "allowExtraAuthorities:\n- \"a\\n\"\nannotations:\n  \"a\\n\": \"a\\n\"\n"
+  },
+  {
+    "text": "\na",
+    "yaml": "allowExtraAuthorities:\n- \"\\na\"\nannotations:\n  \"\\na\": \"\\na\"\n"
+  },
+  {
+    "text": "a\n\n",
+    "yaml": "allowExtraAuthorities:\n- \"a\\n\\n\"\nannotations:\n  \"a\\n\\n\": \"a\\n\\n\"\n"
+  },
+  {
+    "text": "a\nb",
+    "yaml": "allowExtraAuthorities:\n- \"a\\nb\"\nannotations:\n  \"a\\nb\": \"a\\nb\"\n"
+  },
+  {
+    "text": "a\n b\n",
+    "yaml": "allowExtraAuthorities:\n- \"a\\n b\\n\"\nannotations:\n  \"a\\n b\\n\": \"a\\n b\\n\"\n"
+  },
+  {
+    "text": " a\nb",
+    "yaml": "allowExtraAuthorities:\n- \" a\\nb\"\nannotations:\n  \" a\\nb\": \" a\\nb\"\n"
+  },
+  {
+    "text": "a\n\nb\n",
+    "yaml": "allowExtraAuthorities:\n- \"a\\n\\nb\\n\"\nannotations:\n  \"a\\n\\nb\\n\": \"a\\n\\nb\\n\"\n"
+  },
+  {
+    "text": "a\tb",
+    "yaml": "allowExtraAuthorities:\n- \"a\\tb\"\nannotations:\n  \"a\\tb\": \"a\\tb\"\n"
+  },
+  {
+    "text": "\t",
+    "yaml": "allowExtraAuthorities:\n- \"\\t\"\nannotations:\n  \"\\t\": \"\\t\"\n"
+  },
+  {
+    "text": "\ta",
+    "yaml": "allowExtraAuthorities:\n- \"\\ta\"\nannotations:\n  \"\\ta\": \"\\ta\"\n"
+  },
+  {
+    "text": "a\r\nb",
+    "yaml": "allowExtraAuthorities:\n- \"a\\r\\nb\"\nannotations:\n  \"a\\r\\nb\": \"a\\r\\nb\"\n"
+  },
+  {
+    "text": "\r",
+    "yaml": "allowExtraAuthorities:\n- \"\\r\"\nannotations:\n  \"\\r\": \"\\r\"\n"
+  },
+  {
+    "text": "\u0000",
+    "yaml": "allowExtraAuthorities:\n- \"\\0\"\nannotations:\n  \"\\0\": \"\\0\"\n"
+  },
+  {
+    "text": "\u0001\u001f",
+    "yaml": "allowExtraAuthorities:\n- \"\\x01\\x1F\\x7F\"\nannotations:\n  \"\\x01\\x1F\\x7F\": \"\\x01\\x1F\\x7F\"\n"
+  },
+  {
+    "text": " ",
+    "yaml": "allowExtraAuthorities:\n- \"\\x80\\N \"\nannotations:\n  \"\\x80\\N \": \"\\x80\\N \"\n"
+  },
+  {
+    "text": "  ",
+    "yaml": "allowExtraAuthorities:\n- \"\\L\\P\"\nannotations:\n  \"\\L\\P\": \"\\L\\P\"\n"
+  },
+  {
+    "text": "﻿a",
+    "yaml": "allowExtraAuthorities:\n- \"\\uFEFFa\"\nannotations:\n  \"\\uFEFFa\": \"\\uFEFFa\"\n"
+  },
+  {
+    "text": "a﻿",
+    "yaml": "allowExtraAuthorities:\n- \"a\\uFEFF\"\nannotations:\n  \"a\\uFEFF\": \"a\\uFEFF\"\n"
+  },
+  {
+    "text": "é☃😀",
+    "yaml": "allowExtraAuthorities:\n- é☃😀\nannotations:\n  é☃😀: é☃😀\n"
+  },
+  {
+    "text": "",
+    "yaml": "allowExtraAuthorities:\n- \nannotations:\n  : \n"
+  },
+  {
+    "text": "￿",
+    "yaml": "allowExtraAuthorities:\n- \"\\uFFFF\"\nannotations:\n  \"\\uFFFF\": \"\\uFFFF\"\n"
+  },
+  {
+    "text": "-",
+    "yaml": "allowExtraAuthorities:\n- '-'\nannotations:\n  \"-\": '-'\n"
+  },
+  {
+    "text": "- a",
+    "yaml": "allowExtraAuthorities:\n- \"- a\"\nannotations:\n  \"- a\": \"- a\"\n"
+  },
+  {
+    "text": "-a",
+    "yaml": "allowExtraAuthorities:\n- -a\nannotations:\n  -a: -a\n"
+  },
+  {
+    "text": "?",
+    "yaml": "allowExtraAuthorities:\n- \"?\"\nannotations:\n  \"?\": \"?\"\n"
+  },
+  {
+    "text": "? a",
+    "yaml": "allowExtraAuthorities:\n- \"? a\"\nannotations:\n  \"? a\": \"? a\"\n"
+  },
+  {
+    "text": ":",
+    "yaml": "allowExtraAuthorities:\n- \":\"\nannotations:\n  \":\": \":\"\n"
+  },
+  {
+    "text": ": a",
+    "yaml": "allowExtraAuthorities:\n- \": a\"\nannotations:\n  \": a\": \": a\"\n"
+  },
+  {
+    "text": "a:",
+    "yaml": "allowExtraAuthorities:\n- \"a:\"\nannotations:\n  \"a:\": \"a:\"\n"
+  },
+  {
+    "text": "a: b",
+    "yaml": "allowExtraAuthorities:\n- \"a: b\"\nannotations:\n  \"a: b\": \"a: b\"\n"
+  },
+  {
+    "text": "a:b",
+    "yaml": "allowExtraAuthorities:\n- a:b\nannotations:\n  \"a:b\": a:b\n"
+  },
+  {
+    "text": "a #b",
+    "yaml": "allowExtraAuthorities:\n- \"a #b\"\nannotations:\n  \"a #b\": \"a #b\"\n"
+  },
+  {
+    "text": "a#b",
+    "yaml": "allowExtraAuthorities:\n- a#b\nannotations:\n  a#b: a#b\n"
+  },
+  {
+    "text": "#a",
+    "yaml": "allowExtraAuthorities:\n- \"#a\"\nannotations:\n  \"#a\": \"#a\"\n"
+  },
+  {
+    "text": ",",
+    "yaml": "allowExtraAuthorities:\n- \",\"\nannotations:\n  \",\": \",\"\n"
+  },
+  {
+    "text": "a, b",
+    "yaml": "allowExtraAuthorities:\n- a, b\nannotations:\n  \"a, b\": a, b\n"
+  },
+  {
+    "text": "[",
+    "yaml": "allowExtraAuthorities:\n- \"[\"\nannotations:\n  \"[\": \"[\"\n"
+  },
+  {
+    "text": "[a]",
+    "yaml": "allowExtraAuthorities:\n- \"[a]\"\nannotations:\n  \"[a]\": \"[a]\"\n"
+  },
+  {
+    "text": "]",
+    "yaml": "allowExtraAuthorities:\n- \"]\"\nannotations:\n  \"]\": \"]\"\n"
+  },
+  {
+    "text": "{",
+    "yaml": "allowExtraAuthorities:\n- \"{\"\nannotations:\n  \"{\": \"{\"\n"
+  },
+  {
+    "text": "{a: b}",
+    "yaml": "allowExtraAuthorities:\n- \"{a: b}\"\nannotations:\n  \"{a: b}\": \"{a: b}\"\n"
+  },
+  {
+    "text": "}",
+    "yaml": "allowExtraAuthorities:\n- \"}\"\nannotations:\n  \"}\": \"}\"\n"
+  },
+  {
+    "text": "&a",
+    "yaml": "allowExtraAuthorities:\n- \"&a\"\nannotations:\n  \"&a\": \"&a\"\n"
+  },
+  {
+    "text": "*a",
+    "yaml": "allowExtraAuthorities:\n- \"*a\"\nannotations:\n  \"*a\": \"*a\"\n"
+  },
+  {
+    "text": "!a",
+    "yaml": "allowExtraAuthorities:\n- \"!a\"\nannotations:\n  \"!a\": \"!a\"\n"
+  },
+  {
+    "text": "!!str a",
+    "yaml": "allowExtraAuthorities:\n- \"!!str a\"\nannotations:\n  \"!!str a\": \"!!str a\"\n"
+  },
+  {
+    "text": "|",
+    "yaml": "allowExtraAuthorities:\n- \"|\"\nannotations:\n  \"|\": \"|\"\n"
+  },
+  {
+    "text": "| a",
+    "yaml": "allowExtraAuthorities:\n- \"| a\"\nannotations:\n  \"| a\": \"| a\"\n"
+  },
+  {
+    "text": ">",
+    "yaml": "allowExtraAuthorities:\n- \">\"\nannotations:\n  \">\": \">\"\n"
+  },
+  {
+    "text": "%a",
+    "yaml": "allowExtraAuthorities:\n- \"%a\"\nannotations:\n  \"%a\": \"%a\"\n"
+  },
+  {
+    "text": "@a",
+    "yaml": "allowExtraAuthorities:\n- \"@a\"\nannotations:\n  \"@a\": \"@a\"\n"
+  },
+  {
+    "text": "`a",
+    "yaml": "allowExtraAuthorities:\n- \"`a\"\nannotations:\n  \"`a\": \"`a\"\n"
+  },
+  {
+    "text": "'",
+    "yaml": "allowExtraAuthorities:\n- \"'\"\nannotations:\n  \"'\": \"'\"\n"
+  },
+  {
+    "text": "'a'",
+    "yaml": "allowExtraAuthorities:\n- \"'a'\"\nannotations:\n  \"'a'\": \"'a'\"\n"
+  },
+  {
+    "text": "it's",
+    "yaml": "allowExtraAuthorities:\n- it's\nannotations:\n  it's: it's\n"
+  },
+  {
+    "text": "\"",
+    "yaml": "allowExtraAuthorities:\n- \"\\\"\"\nannotations:\n  \"\\\"\": \"\\\"\"\n"
+  },
+  {
+    "text": "\"a\"",
+    "yaml": "allowExtraAuthorities:\n- \"\\\"a\\\"\"\nannotations:\n  \"\\\"a\\\"\": \"\\\"a\\\"\"\n"
+  },
+  {
+    "text": "a\"b",
+    "yaml": "allowExtraAuthorities:\n- a\"b\nannotations:\n  a\"b: a\"b\n"
+  },
+  {
+    "text": "\\",
+    "yaml": "allowExtraAuthorities:\n- \\\nannotations:\n  \\: \\\n"
+  },
+  {
+    "text": "a\\nb",
+    "yaml": "allowExtraAuthorities:\n- a\\nb\nannotations:\n  a\\nb: a\\nb\n"
+  },
+  {
+    "text": "---",
+    "yaml": "allowExtraAuthorities:\n- \"---\"\nannotations:\n  \"---\": \"---\"\n"
+  },
+  {
+    "text": "--- a",
+    "yaml": "allowExtraAuthorities:\n- \"--- a\"\nannotations:\n  \"--- a\": \"--- a\"\n"
+  },
+  {
+    "text": "...",
+    "yaml": "allowExtraAuthorities:\n- \"...\"\nannotations:\n  \"...\": \"...\"\n"
+  },
+  {
+    "text": "... a",
+    "yaml": "allowExtraAuthorities:\n- \"... a\"\nannotations:\n  \"... a\": \"... a\"\n"
+  },
+  {
+    "text": "<<",
+    "yaml": "allowExtraAuthorities:\n- \"<<\"\nannotations:\n  \"<<\": \"<<\"\n"
+  },
+  {
+    "text": "=",
+    "yaml": "allowExtraAuthorities:\n- \"=\"\nannotations:\n  \"=\": \"=\"\n"
+  },
+  {
+    "text": "a\\",
+    "yaml": "allowExtraAuthorities:\n- a\\\nannotations:\n  a\\: a\\\n"
+  },
+  {
+    "text": "a: 'b' \"c\" #d",
+    "yaml": "allowExtraAuthorities:\n- \"a: 'b' \\\"c\\\" #d\"\nannotations:\n  \"a: 'b' \\\"c\\\" #d\": \"a: 'b' \\\"c\\\" #d\"\n"
+  },
+  {
+    "text": "a long text with spaces that goes past the width of a line, which a writer may fold, and which has to be read back as a single line of text, with  two  spaces too",
+    "yaml": "allowExtraAuthorities:\n- a long text with spaces that goes past the width of a line, which a writer may fold, and which has to be read back as a single line of text, with  two  spaces too\nannotations:\n  \"a long text with spaces that goes past the width of a line, which a writer may fold, and which has to be read back as a single line of text, with  two  spaces too\": a long text with spaces that goes past the width of a line, which a writer may fold, and which has to be read back as a single line of text, with  two  spaces too\n"
+  },
+  {
+    "text": "line one is a long text with spaces that goes past the width of a line, which a writer may fold\nline two is short\n",
+    "yaml": "allowExtraAuthorities:\n- \"line one is a long text with spaces that goes past the width of a line, which a writer may fold\\nline two is short\\n\"\nannotations:\n  \"line one is a long text with spaces that goes past the width of a line, which a writer may fold\\nline two is short\\n\": \"line one is a long text with spaces that goes past the width of a line, which a writer may fold\\nline two is short\\n\"\n"
+  },
+  {
+    "text": "''",
+    "yaml": "allowExtraAuthorities:\n- \"''\"\nannotations:\n  \"''\": \"''\"\n"
+  },
+  {
+    "text": "~",
+    "yaml": "allowExtraAuthorities:\n- \"~\"\nannotations:\n  \"~\": \"~\"\n"
+  },
+  {
+    "text": "null",
+    "yaml": "allowExtraAuthorities:\n- \"null\"\nannotations:\n  \"null\": \"null\"\n"
+  },
+  {
+    "text": "Null",
+    "yaml": "allowExtraAuthorities:\n- \"Null\"\nannotations:\n  \"Null\": \"Null\"\n"
+  },
+  {
+    "text": "NULL",
+    "yaml": "allowExtraAuthorities:\n- \"NULL\"\nannotations:\n  \"NULL\": \"NULL\"\n"
+  },
+  {
+    "text": "nUll",
+    "yaml": "allowExtraAuthorities:\n- \"nUll\"\nannotations:\n  \"nUll\": \"nUll\"\n"
+  },
+  {
+    "text": "y",
+    "yaml": "allowExtraAuthorities:\n- \"y\"\nannotations:\n  \"y\": \"y\"\n"
+  },
+  {
+    "text": "Y",
+    "yaml": "allowExtraAuthorities:\n- \"Y\"\nannotations:\n  \"Y\": \"Y\"\n"
+  },
+  {
+    "text": "yes",
+    "yaml": "allowExtraAuthorities:\n- \"yes\"\nannotations:\n  \"yes\": \"yes\"\n"
+  },
+  {
+    "text": "Yes",
+    "yaml": "allowExtraAuthorities:\n- \"Yes\"\nannotations:\n  \"Yes\": \"Yes\"\n"
+  },
+  {
+    "text": "YES",
+    "yaml": "allowExtraAuthorities:\n- \"YES\"\nannotations:\n  \"YES\": \"YES\"\n"
+  },
+  {
+    "text": "yEs",
+    "yaml": "allowExtraAuthorities:\n- \"yEs\"\nannotations:\n  \"yEs\": \"yEs\"\n"
+  },
+  {
+    "text": "on",
+    "yaml": "allowExtraAuthorities:\n- \"on\"\nannotations:\n  \"on\": \"on\"\n"
+  },
+  {
+    "text": "On",
+    "yaml": "allowExtraAuthorities:\n- \"On\"\nannotations:\n  \"On\": \"On\"\n"
+  },
+  {
+    "text": "ON",
+    "yaml": "allowExtraAuthorities:\n- \"ON\"\nannotations:\n  \"ON\": \"ON\"\n"
+  },
+  {
+    "text": "oN",
+    "yaml": "allowExtraAuthorities:\n- \"oN\"\nannotations:\n  \"oN\": \"oN\"\n"
+  },
+  {
+    "text": "true",
+    "yaml": "allowExtraAuthorities:\n- \"true\"\nannotations:\n  \"true\": \"true\"\n"
+  },
+  {
+    "text": "True",
+    "yaml": "allowExtraAuthorities:\n- \"True\"\nannotations:\n  \"True\": \"True\"\n"
+  },
+  {
+    "text": "TRUE",
+    "yaml": "allowExtraAuthorities:\n- \"TRUE\"\nannotations:\n  \"TRUE\": \"TRUE\"\n"
+  },
+  {
+    "text": "tRUE",
+    "yaml": "allowExtraAuthorities:\n- \"tRUE\"\nannotations:\n  \"tRUE\": \"tRUE\"\n"
+  },
+  {
+    "text": "n",
+    "yaml": "allowExtraAuthorities:\n- \"n\"\nannotations:\n  \"n\": \"n\"\n"
+  },
+  {
+    "text": "N",
+    "yaml": "allowExtraAuthorities:\n- \"N\"\nannotations:\n  \"N\": \"N\"\n"
+  },
+  {
+    "text": "no",
+    "yaml": "allowExtraAuthorities:\n- \"no\"\nannotations:\n  \"no\": \"no\"\n"
+  },
+  {
+    "text": "No",
+    "yaml": "allowExtraAuthorities:\n- \"No\"\nannotations:\n  \"No\": \"No\"\n"
+  },
+  {
+    "text": "NO",
+    "yaml": "allowExtraAuthorities:\n- \"NO\"\nannotations:\n  \"NO\": \"NO\"\n"
+  },
+  {
+    "text": "nO",
+    "yaml": "allowExtraAuthorities:\n- \"nO\"\nannotations:\n  \"nO\": \"nO\"\n"
+  },
+  {
+    "text": "off",
+    "yaml": "allowExtraAuthorities:\n- \"off\"\nannotations:\n  \"off\": \"off\"\n"
+  },
+  {
+    "text": "Off",
+    "yaml": "allowExtraAuthorities:\n- \"Off\"\nannotations:\n  \"Off\": \"Off\"\n"
+  },
+  {
+    "text": "OFF",
+    "yaml": "allowExtraAuthorities:\n- \"OFF\"\nannotations:\n  \"OFF\": \"OFF\"\n"
+  },
+  {
+    "text": "oFF",
+    "yaml": "allowExtraAuthorities:\n- \"oFF\"\nannotations:\n  \"oFF\": \"oFF\"\n"
+  },
+  {
+    "text": "false",
+    "yaml": "allowExtraAuthorities:\n- \"false\"\nannotations:\n  \"false\": \"false\"\n"
+  },
+  {
+    "text": "False",
+    "yaml": "allowExtraAuthorities:\n- \"False\"\nannotations:\n  \"False\": \"False\"\n"
+  },
+  {
+    "text": "FALSE",
+    "yaml": "allowExtraAuthorities:\n- \"FALSE\"\nannotations:\n  \"FALSE\": \"FALSE\"\n"
+  },
+  {
+    "text": "fALSE",
+    "yaml": "allowExtraAuthorities:\n- \"fALSE\"\nannotations:\n  \"fALSE\": \"fALSE\"\n"
+  },
+  {
+    "text": "'yes'",
+    "yaml": "allowExtraAuthorities:\n- \"'yes'\"\nannotations:\n  \"'yes'\": \"'yes'\"\n"
+  },
+  {
+    "text": "\"true\"",
+    "yaml": "allowExtraAuthorities:\n- \"\\\"true\\\"\"\nannotations:\n  \"\\\"true\\\"\": \"\\\"true\\\"\"\n"
+  },
+  {
+    "text": "'~'",
+    "yaml": "allowExtraAuthorities:\n- \"'~'\"\nannotations:\n  \"'~'\": \"'~'\"\n"
+  },
+  {
+    "text": "0",
+    "yaml": "allowExtraAuthorities:\n- \"0\"\nannotations:\n  \"0\": \"0\"\n"
+  },
+  {
+    "text": "1",
+    "yaml": "allowExtraAuthorities:\n- \"1\"\nannotations:\n  \"1\": \"1\"\n"
+  },
+  {
+    "text": "-1",
+    "yaml": "allowExtraAuthorities:\n- \"-1\"\nannotations:\n  \"-1\": \"-1\"\n"
+  },
+  {
+    "text": "+1",
+    "yaml": "allowExtraAuthorities:\n- \"+1\"\nannotations:\n  \"+1\": \"+1\"\n"
+  },
+  {
+    "text": "-0",
+    "yaml": "allowExtraAuthorities:\n- \"-0\"\nannotations:\n  \"-0\": \"-0\"\n"
+  },
+  {
+    "text": "12",
+    "yaml": "allowExtraAuthorities:\n- \"12\"\nannotations:\n  \"12\": \"12\"\n"
+  },
+  {
+    "text": "012",
+    "yaml": "allowExtraAuthorities:\n- \"012\"\nannotations:\n  \"012\": \"012\"\n"
+  },
+  {
+    "text": "-012",
+    "yaml": "allowExtraAuthorities:\n- \"-012\"\nannotations:\n  \"-012\": \"-012\"\n"
+  },
+  {
+    "text": "08",
+    "yaml": "allowExtraAuthorities:\n- \"08\"\nannotations:\n  \"08\": \"08\"\n"
+  },
+  {
+    "text": "0o12",
+    "yaml": "allowExtraAuthorities:\n- \"0o12\"\nannotations:\n  \"0o12\": \"0o12\"\n"
+  },
+  {
+    "text": "0O12",
+    "yaml": "allowExtraAuthorities:\n- \"0O12\"\nannotations:\n  \"0O12\": \"0O12\"\n"
+  },
+  {
+    "text": "0b101",
+    "yaml": "allowExtraAuthorities:\n- \"0b101\"\nannotations:\n  \"0b101\": \"0b101\"\n"
+  },
+  {
+    "text": "0B101",
+    "yaml": "allowExtraAuthorities:\n- \"0B101\"\nannotations:\n  \"0B101\": \"0B101\"\n"
+  },
+  {
+    "text": "-0b11",
+    "yaml": "allowExtraAuthorities:\n- \"-0b11\"\nannotations:\n  \"-0b11\": \"-0b11\"\n"
+  },
+  {
+    "text": "0x1f",
+    "yaml": "allowExtraAuthorities:\n- \"0x1f\"\nannotations:\n  \"0x1f\": \"0x1f\"\n"
+  },
+  {
+    "text": "0X1F",
+    "yaml": "allowExtraAuthorities:\n- \"0X1F\"\nannotations:\n  \"0X1F\": \"0X1F\"\n"
+  },
+  {
+    "text": "-0x1",
+    "yaml": "allowExtraAuthorities:\n- \"-0x1\"\nannotations:\n  \"-0x1\": \"-0x1\"\n"
+  },
+  {
+    "text": "1_000",
+    "yaml": "allowExtraAuthorities:\n- \"1_000\"\nannotations:\n  \"1_000\": \"1_000\"\n"
+  },
+  {
+    "text": "1__0",
+    "yaml": "allowExtraAuthorities:\n- \"1__0\"\nannotations:\n  \"1__0\": \"1__0\"\n"
+  },
+  {
+    "text": "1_",
+    "yaml": "allowExtraAuthorities:\n- \"1_\"\nannotations:\n  \"1_\": \"1_\"\n"
+  },
+  {
+    "text": "_1",
+    "yaml": "allowExtraAuthorities:\n- \"_1\"\nannotations:\n  \"_1\": \"_1\"\n"
+  },
+  {
+    "text": "0x_1",
+    "yaml": "allowExtraAuthorities:\n- \"0x_1\"\nannotations:\n  \"0x_1\": \"0x_1\"\n"
+  },
+  {
+    "text": "0b",
+    "yaml": "allowExtraAuthorities:\n- 0b\nannotations:\n  0b: 0b\n"
+  },
+  {
+    "text": "0x",
+    "yaml": "allowExtraAuthorities:\n- 0x\nannotations:\n  0x: 0x\n"
+  },
+  {
+    "text": "0xg",
+    "yaml": "allowExtraAuthorities:\n- 0xg\nannotations:\n  0xg: 0xg\n"
+  },
+  {
+    "text": "0b2",
+    "yaml": "allowExtraAuthorities:\n- 0b2\nannotations:\n  0b2: 0b2\n"
+  },
+  {
+    "text": "0b-1",
+    "yaml": "allowExtraAuthorities:\n- \"0b-1\"\nannotations:\n  \"0b-1\": \"0b-1\"\n"
+  },
+  {
+    "text": "00",
+    "yaml": "allowExtraAuthorities:\n- \"00\"\nannotations:\n  \"00\": \"00\"\n"
+  },
+  {
+    "text": "0_1",
+    "yaml": "allowExtraAuthorities:\n- \"0_1\"\nannotations:\n  \"0_1\": \"0_1\"\n"
+  },
+  {
+    "text": "'012'",
+    "yaml": "allowExtraAuthorities:\n- \"'012'\"\nannotations:\n  \"'012'\": \"'012'\"\n"
+  },
+  {
+    "text": "\"12\"",
+    "yaml": "allowExtraAuthorities:\n- \"\\\"12\\\"\"\nannotations:\n  \"\\\"12\\\"\": \"\\\"12\\\"\"\n"
+  },
+  {
+    "text": "'1.0'",
+    "yaml": "allowExtraAuthorities:\n- \"'1.0'\"\nannotations:\n  \"'1.0'\": \"'1.0'\"\n"
+  },
+  {
+    "text": "' 1'",
+    "yaml": "allowExtraAuthorities:\n- \"' 1'\"\nannotations:\n  \"' 1'\": \"' 1'\"\n"
+  },
+  {
+    "text": "1.0",
+    "yaml": "allowExtraAuthorities:\n- \"1.0\"\nannotations:\n  \"1.0\": \"1.0\"\n"
+  },
+  {
+    "text": "1.5",
+    "yaml": "allowExtraAuthorities:\n- \"1.5\"\nannotations:\n  \"1.5\": \"1.5\"\n"
+  },
+  {
+    "text": "1.10",
+    "yaml": "allowExtraAuthorities:\n- \"1.10\"\nannotations:\n  \"1.10\": \"1.10\"\n"
+  },
+  {
+    "text": "-1.5",
+    "yaml": "allowExtraAuthorities:\n- \"-1.5\"\nannotations:\n  \"-1.5\": \"-1.5\"\n"
+  },
+  {
+    "text": ".5",
+    "yaml": "allowExtraAuthorities:\n- \".5\"\nannotations:\n  \".5\": \".5\"\n"
+  },
+  {
+    "text": "-.5",
+    "yaml": "allowExtraAuthorities:\n- \"-.5\"\nannotations:\n  \"-.5\": \"-.5\"\n"
+  },
+  {
+    "text": "5.",
+    "yaml": "allowExtraAuthorities:\n- \"5.\"\nannotations:\n  \"5.\": \"5.\"\n"
+  },
+  {
+    "text": "1e3",
+    "yaml": "allowExtraAuthorities:\n- \"1e3\"\nannotations:\n  \"1e3\": \"1e3\"\n"
+  },
+  {
+    "text": "1E3",
+    "yaml": "allowExtraAuthorities:\n- \"1E3\"\nannotations:\n  \"1E3\": \"1E3\"\n"
+  },
+  {
+    "text": "1e+3",
+    "yaml": "allowExtraAuthorities:\n- \"1e+3\"\nannotations:\n  \"1e+3\": \"1e+3\"\n"
+  },
+  {
+    "text": "1.5e-7",
+    "yaml": "allowExtraAuthorities:\n- \"1.5e-7\"\nannotations:\n  \"1.5e-7\": \"1.5e-7\"\n"
+  },
+  {
+    "text": "1e6",
+    "yaml": "allowExtraAuthorities:\n- \"1e6\"\nannotations:\n  \"1e6\": \"1e6\"\n"
+  },
+  {
+    "text": "100000.0",
+    "yaml": "allowExtraAuthorities:\n- \"100000.0\"\nannotations:\n  \"100000.0\": \"100000.0\"\n"
+  },
+  {
+    "text": "1e21",
+    "yaml": "allowExtraAuthorities:\n- \"1e21\"\nannotations:\n  \"1e21\": \"1e21\"\n"
+  },
+  {
+    "text": ".5_0",
+    "yaml": "allowExtraAuthorities:\n- \".5_0\"\nannotations:\n  \".5_0\": \".5_0\"\n"
+  },
+  {
+    "text": "12e4567",
+    "yaml": "allowExtraAuthorities:\n- \"12e4567\"\nannotations:\n  \"12e4567\": \"12e4567\"\n"
+  },
+  {
+    "text": "-12e4567",
+    "yaml": "allowExtraAuthorities:\n- \"-12e4567\"\nannotations:\n  \"-12e4567\": \"-12e4567\"\n"
+  },
+  {
+    "text": "1e-4567",
+    "yaml": "allowExtraAuthorities:\n- \"1e-4567\"\nannotations:\n  \"1e-4567\": \"1e-4567\"\n"
+  },
+  {
+    "text": ".",
+    "yaml": "allowExtraAuthorities:\n- '.'\nannotations:\n  \".\": '.'\n"
+  },
+  {
+    "text": "-",
+    "yaml": "allowExtraAuthorities:\n- '-'\nannotations:\n  \"-\": '-'\n"
+  },
+  {
+    "text": "+",
+    "yaml": "allowExtraAuthorities:\n- +\nannotations:\n  +: +\n"
+  },
+  {
+    "text": ".e1",
+    "yaml": "allowExtraAuthorities:\n- \".e1\"\nannotations:\n  \".e1\": \".e1\"\n"
+  },
+  {
+    "text": "1e",
+    "yaml": "allowExtraAuthorities:\n- 1e\nannotations:\n  1e: 1e\n"
+  },
+  {
+    "text": "1.2.3",
+    "yaml": "allowExtraAuthorities:\n- \"1.2.3\"\nannotations:\n  \"1.2.3\": \"1.2.3\"\n"
+  },
+  {
+    "text": "1.5e3.2",
+    "yaml": "allowExtraAuthorities:\n- 1.5e3.2\nannotations:\n  1.5e3.2: 1.5e3.2\n"
+  },
+  {
+    "text": "9223372036854775807",
+    "yaml": "allowExtraAuthorities:\n- \"9223372036854775807\"\nannotations:\n  \"9223372036854775807\": \"9223372036854775807\"\n"
+  },
+  {
+    "text": "9223372036854775808",
+    "yaml": "allowExtraAuthorities:\n- \"9223372036854775808\"\nannotations:\n  \"9223372036854775808\": \"9223372036854775808\"\n"
+  },
+  {
+    "text": "18446744073709551615",
+    "yaml": "allowExtraAuthorities:\n- \"18446744073709551615\"\nannotations:\n  \"18446744073709551615\": \"18446744073709551615\"\n"
+  },
+  {
+    "text": "18446744073709551616",
+    "yaml": "allowExtraAuthorities:\n- \"18446744073709551616\"\nannotations:\n  \"18446744073709551616\": \"18446744073709551616\"\n"
+  },
+  {
+    "text": "-9223372036854775808",
+    "yaml": "allowExtraAuthorities:\n- \"-9223372036854775808\"\nannotations:\n  \"-9223372036854775808\": \"-9223372036854775808\"\n"
+  },
+  {
+    "text": "-9223372036854775809",
+    "yaml": "allowExtraAuthorities:\n- \"-9223372036854775809\"\nannotations:\n  \"-9223372036854775809\": \"-9223372036854775809\"\n"
+  },
+  {
+    "text": "123456789012345678901234567890123456789012345",
+    "yaml": "allowExtraAuthorities:\n- \"123456789012345678901234567890123456789012345\"\nannotations:\n  \"123456789012345678901234567890123456789012345\": \"123456789012345678901234567890123456789012345\"\n"
+  },
+  {
+    "text": "0xffffffffffffffffff",
+    "yaml": "allowExtraAuthorities:\n- \"0xffffffffffffffffff\"\nannotations:\n  \"0xffffffffffffffffff\": \"0xffffffffffffffffff\"\n"
+  },
+  {
+    "text": "4294967295",
+    "yaml": "allowExtraAuthorities:\n- \"4294967295\"\nannotations:\n  \"4294967295\": \"4294967295\"\n"
+  },
+  {
+    "text": "4294967296",
+    "yaml": "allowExtraAuthorities:\n- \"4294967296\"\nannotations:\n  \"4294967296\": \"4294967296\"\n"
+  },
+  {
+    "text": ".inf",
+    "yaml": "allowExtraAuthorities:\n- \".inf\"\nannotations:\n  \".inf\": \".inf\"\n"
+  },
+  {
+    "text": ".Inf",
+    "yaml": "allowExtraAuthorities:\n- \".Inf\"\nannotations:\n  \".Inf\": \".Inf\"\n"
+  },
+  {
+    "text": "-.inf",
+    "yaml": "allowExtraAuthorities:\n- \"-.inf\"\nannotations:\n  \"-.inf\": \"-.inf\"\n"
+  },
+  {
+    "text": "+.INF",
+    "yaml": "allowExtraAuthorities:\n- \"+.INF\"\nannotations:\n  \"+.INF\": \"+.INF\"\n"
+  },
+  {
+    "text": ".nan",
+    "yaml": "allowExtraAuthorities:\n- \".nan\"\nannotations:\n  \".nan\": \".nan\"\n"
+  },
+  {
+    "text": ".NaN",
+    "yaml": "allowExtraAuthorities:\n- \".NaN\"\nannotations:\n  \".NaN\": \".NaN\"\n"
+  },
+  {
+    "text": "inf",
+    "yaml": "allowExtraAuthorities:\n- \"inf\"\nannotations:\n  \"inf\": \"inf\"\n"
+  },
+  {
+    "text": "nan",
+    "yaml": "allowExtraAuthorities:\n- \"nan\"\nannotations:\n  \"nan\": \"nan\"\n"
+  },
+  {
+    "text": "-inf",
+    "yaml": "allowExtraAuthorities:\n- \"-inf\"\nannotations:\n  \"-inf\": \"-inf\"\n"
+  },
+  {
+    "text": "Infinity",
+    "yaml": "allowExtraAuthorities:\n- Infinity\nannotations:\n  Infinity: Infinity\n"
+  },
+  {
+    "text": "2001-01-01",
+    "yaml": "allowExtraAuthorities:\n- \"2001-01-01\"\nannotations:\n  \"2001-01-01\": \"2001-01-01\"\n"
+  },
+  {
+    "text": "2001-1-1",
+    "yaml": "allowExtraAuthorities:\n- \"2001-1-1\"\nannotations:\n  \"2001-1-1\": \"2001-1-1\"\n"
+  },
+  {
+    "text": "'2001-01-01'",
+    "yaml": "allowExtraAuthorities:\n- \"'2001-01-01'\"\nannotations:\n  \"'2001-01-01'\": \"'2001-01-01'\"\n"
+  },
+  {
+    "text": "2001-12-14t21:59:43.10-05:00",
+    "yaml": "allowExtraAuthorities:\n- \"2001-12-14t21:59:43.10-05:00\"\nannotations:\n  \"2001-12-14t21:59:43.10-05:00\": \"2001-12-14t21:59:43.10-05:00\"\n"
+  },
+  {
+    "text": "2001-01-01x",
+    "yaml": "allowExtraAuthorities:\n- 2001-01-01x\nannotations:\n  2001-01-01x: 2001-01-01x\n"
+  },
+  {
+    "text": "1:30",
+    "yaml": "allowExtraAuthorities:\n- \"1:30\"\nannotations:\n  \"1:30\": \"1:30\"\n"
+  },
+  {
+    "text": "190:20:30.15",
+    "yaml": "allowExtraAuthorities:\n- \"190:20:30.15\"\nannotations:\n  \"190:20:30.15\": \"190:20:30.15\"\n"
+  },
+  {
+    "text": "=",
+    "yaml": "allowExtraAuthorities:\n- \"=\"\nannotations:\n  \"=\": \"=\"\n"
+  },
+  {
+    "text": "<",
+    "yaml": "allowExtraAuthorities:\n- <\nannotations:\n  <: <\n"
+  },
+  {
+    "text": "a",
+    "yaml": "allowExtraAuthorities:\n- a\nannotations:\n  a: a\n"
+  },
+  {
+    "text": "a b",
+    "yaml": "allowExtraAuthorities:\n- a b\nannotations:\n  a b: a b\n"
+  },
+  {
+    "text": "10.0.0.1:6648",
+    "yaml": "allowExtraAuthorities:\n- 10.0.0.1:6648\nannotations:\n  \"10.0.0.1:6648\": 10.0.0.1:6648\n"
+  },
+  {
+    "text": "SteadyState",
+    "yaml": "allowExtraAuthorities:\n- SteadyState\nannotations:\n  SteadyState: SteadyState\n"
+  },
+  {
+    "text": "Deleting",
+    "yaml": "allowExtraAuthorities:\n- Deleting\nannotations:\n  Deleting: Deleting\n"
+  },
+  {
+    "text": "é",
+    "yaml": "allowExtraAuthorities:\n- é\nannotations:\n  é: é\n"
+  },
+  {
+    "text": "😀",
+    "yaml": "allowExtraAuthorities:\n- 😀\nannotations:\n  😀: 😀\n"
+  }
+]

@@ -2211,6 +2211,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nohash-hasher"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2450,6 +2456,8 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-banner",
+ "oxia-coord-config",
+ "oxia-coord-server",
  "oxia-ds-config",
  "oxia-ds-server",
  "oxia-ds-slot",
@@ -2481,6 +2489,179 @@ dependencies = [
  "buffa",
  "oxia-proto",
  "oxia-rt",
+]
+
+[[package]]
+name = "oxia-coord-balancer"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-proto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "oxia-coord-config"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-ctl"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "getrandom 0.4.3",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
+ "oxia-ds-key",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-metadata"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-tls",
+ "cyper",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-file",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-signal",
+ "oxia-tls",
+ "roble",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-reconciler"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-sharding",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-coord-server"
+version = "0.0.0-dev"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "http",
+ "jsonwebtoken",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-slot",
+ "oxia-error",
+ "oxia-lifecycle",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "rcgen",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-coord-slot"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-backoff",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-reconciler",
+ "oxia-ds-key",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-stream",
+ "oxia-tls",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2699,7 +2880,12 @@ dependencies = [
  "grpc-compio",
  "http",
  "libc",
+ "oxia-async",
  "oxia-backoff",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-server",
  "oxia-ds-config",
  "oxia-ds-key",
  "oxia-ds-server",
@@ -2824,9 +3010,12 @@ dependencies = [
  "grpc-compio-build",
  "oxia-ds-key",
  "oxia-rt",
+ "oxia-yaml",
  "proc-macro2",
  "protox",
  "quote",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -2840,11 +3029,15 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-auth",
  "oxia-error",
  "oxia-metrics",
+ "oxia-net",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
+ "oxia-yaml",
+ "serde",
  "thiserror",
  "tokio",
 ]
@@ -3810,11 +4003,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
+ "nohash-hasher",
  "num-traits",
  "serde_core",
  "smallvec",
+ "zmij",
 ]
 
 [[package]]

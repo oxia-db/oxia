@@ -113,6 +113,9 @@ const GO_LEADER_HINT: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpsCih0eXBlLm
 /// As `GO_LEADER_HINT`, with `WithLeaderHint(-7, "l")`.
 const GO_LEADER_HINT_OF_A_NEGATIVE_SHARD: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpjCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEjcKEk5PREVfSVNfTk9UX0xFQURFUhIHb3hpYS5pbxoLCgVzaGFyZBICLTcaCwoGbGVhZGVyEgFs";
 
+/// As `GO_LEADER_HINT`, with `WithCoordinatorLeaderHint("coordinator:6651")`.
+const GO_COORDINATOR_LEADER_HINT: &str = "CAoSGG94aWE6IG5vZGUgaXMgbm90IGxlYWRlchpxCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEkUKEk5PREVfSVNfTk9UX0xFQURFUhIHb3hpYS5pbxomChJjb29yZGluYXRvci1sZWFkZXISEGNvb3JkaW5hdG9yOjY2NTE";
+
 /// As `GO_LEADER_HINT`, of `errors.Wrapf(ErrInvalidSessionTimeout,
 /// "timeoutMs=%d", 1000)`.
 const GO_WRAPPED: &str = "CAMSLXRpbWVvdXRNcz0xMDAwOiBveGlhOiBpbnZhbGlkIHNlc3Npb24gdGltZW91dBpOCih0eXBlLmdvb2dsZWFwaXMuY29tL2dvb2dsZS5ycGMuRXJyb3JJbmZvEiIKF0lOVkFMSURfU0VTU0lPTl9USU1FT1VUEgdveGlhLmlv";
@@ -196,6 +199,40 @@ fn test_status_with_an_empty_leader_hint() {
         format!("{status:?}"),
         format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
     );
+}
+
+#[test]
+fn test_status_with_coordinator_leader_hint() {
+    let hint = CoordinatorLeaderHint {
+        leader: "coordinator:6651",
+    };
+    let error = ProtocolError::NodeIsNotLeader;
+    let status = hint.status(error, error.to_string());
+    assert_eq!(ProtocolError::from_status(&status), Some(error));
+    assert_eq!(
+        coordinator_leader(&status).as_deref(),
+        Some("coordinator:6651")
+    );
+    assert_eq!(
+        encode_details(&status).as_deref(),
+        Some(GO_COORDINATOR_LEADER_HINT)
+    );
+    // The leader of a shard isn't the one of the coordinators
+    let hint = LeaderHint {
+        shard: 1,
+        leader: "leader:6648",
+    };
+    assert_eq!(coordinator_leader(&error.status("", Some(hint))), None);
+    assert_eq!(coordinator_leader(&Status::new(Code::Unknown, "")), None);
+}
+
+/// A coordinator that doesn't know who leads gives no hint.
+#[test]
+fn test_status_with_an_empty_coordinator_leader_hint() {
+    let error = ProtocolError::NodeIsNotLeader;
+    let status = CoordinatorLeaderHint { leader: "" }.status(error, error.to_string());
+    assert_eq!(format!("{status:?}"), format!("{:?}", Status::from(error)));
+    assert_eq!(coordinator_leader(&status), None);
 }
 
 #[test]

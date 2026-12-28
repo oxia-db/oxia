@@ -91,7 +91,9 @@ pub type HeadersOf = Rc<dyn Fn() -> Vec<(&'static str, String)>>;
 /// fail with `Unavailable` until the server is back, and while it says that it
 /// doesn't serve. A server without the health service counts as healthy. The
 /// watch carries none of the pool's headers and no token, so a port that
-/// requires a token refuses it, and with it the calls.
+/// requires a token refuses it, and with it the calls. A pool
+/// [without the checks](Self::without_health_checks) leaves the health to its
+/// user.
 ///
 /// Dropped, the pool closes, as with [`close`](Self::close).
 pub struct ClientPool {
@@ -100,6 +102,8 @@ pub struct ClientPool {
     channels: RefCell<BTreeMap<String, Channel>>,
     tls: Option<ClientTlsConfig>,
     headers: Option<HeadersOf>,
+    /// Whether a channel watches the health of its server.
+    checks_health: bool,
 }
 
 impl fmt::Debug for ClientPool {
@@ -119,7 +123,17 @@ impl ClientPool {
             channels: RefCell::default(),
             tls,
             headers,
+            checks_health: true,
         }
+    }
+
+    /// The same pool, whose channels don't watch the health of their servers: a
+    /// call goes out whatever the server says of itself, for who decides whether
+    /// it is healthy, as the coordinator does.
+    #[must_use]
+    pub fn without_health_checks(mut self) -> Self {
+        self.checks_health = false;
+        self
     }
 
     /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
@@ -136,8 +150,12 @@ impl ClientPool {
             Some(channel) => channel.clone(),
             None => {
                 let endpoint = build_endpoint(target, self.tls.clone())?;
-                // Only the channels with a list of addresses check the health
-                let channel = Channel::balance_list([endpoint.health_check_service("")]);
+                let channel = if self.checks_health {
+                    // Only the channels with a list of addresses check the health
+                    Channel::balance_list([endpoint.health_check_service("")])
+                } else {
+                    Channel::from_endpoint(endpoint)
+                };
                 channels.insert(target.to_owned(), channel.clone());
                 channel
             }

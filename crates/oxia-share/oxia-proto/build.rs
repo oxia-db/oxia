@@ -44,8 +44,9 @@ const FILES: [&str; 5] = [
 /// `client.proto`.
 const COMPAT: &str = "compat/client_grpc_sn.proto";
 
-/// The services that the data server serves, with the module of each.
-const SERVICES: [(&str, &str); 5] = [
+/// The services that the data server and the coordinator serve, with the module of each.
+const SERVICES: [(&str, &str); 6] = [
+    ("io.oxia.proto.v1.OxiaAdmin", "admin"),
     ("io.oxia.proto.v1.OxiaClient", "v1"),
     ("io.streamnative.oxia.proto.OxiaClient", "compat"),
     ("replication.OxiaCoordination", "replication"),
@@ -134,6 +135,8 @@ fn main() {
         // As Go does: a field that this version doesn't know is kept, and
         // written back
         .preserve_unknown_fields(true)
+        // The documents of the coordinator are stored with protobuf's JSON mapping
+        .generate_json(true)
         // An owned oneof holds its message inline rather than in a box, which
         // is one allocation fewer to build or decode it. Views keep the box.
         .unbox_oneof()
@@ -165,7 +168,10 @@ fn generate_services(files: &[FileDescriptorProto]) -> String {
                 Some((file.package(), service))
             });
             let (package, service) = service.unwrap_or_else(|| panic!("no service {name}"));
-            let served = service.method.iter().map(MethodOf::served).collect();
+            let is_admin = service.name() == "OxiaAdmin";
+            let served = service.method.iter();
+            let served = served.map(|method| MethodOf::served(method, is_admin));
+            let served = served.collect();
             let generated = CodeGenBuilder::new()
                 .generate_default_stubs(*name == SPLIT)
                 .generate_server(&ServiceOf::new(package, service, served), "super");
@@ -258,14 +264,15 @@ struct MethodOf {
 }
 
 impl MethodOf {
-    /// `method` as the server has it.
-    fn served(method: &MethodDescriptorProto) -> Self {
+    /// `method` as the server has it. The handlers of the admin service (`is_admin`) keep most of what their
+    /// requests have, and get them owned.
+    fn served(method: &MethodDescriptorProto, is_admin: bool) -> Self {
         let bytes = quote!(::bytes::Bytes);
         if RAW.contains(&method.input_type()) {
             return MethodOf::new(method, "crate::services::BytesCodec", bytes.clone(), bytes);
         }
         let message = path_of(method.input_type());
-        let request = if OWNED.contains(&method.input_type()) {
+        let request = if is_admin || OWNED.contains(&method.input_type()) {
             message
         } else {
             quote!(crate::services::RequestView<#message>)

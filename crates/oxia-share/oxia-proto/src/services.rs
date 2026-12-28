@@ -33,9 +33,12 @@ use grpc_compio::service::CallType;
 use grpc_compio::{Request, Response, Status};
 
 use crate::io::oxia::proto::v1::{
-    CloseSessionRequest, CreateSessionRequest, GetSequenceUpdatesRequest, ListRequest,
-    NotificationsRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignments,
-    ShardAssignmentsRequest, WriteRequest,
+    CloseSessionRequest, CreateDataServerRequest, CreateNamespaceRequest, CreateSessionRequest,
+    DeleteDataServerRequest, DeleteNamespaceRequest, DrainedDataServerRequest,
+    GetDataServerRequest, GetNamespaceRequest, GetSequenceUpdatesRequest, ListDataServersRequest,
+    ListNamespacesRequest, ListRequest, NotificationsRequest, PatchDataServerRequest,
+    PatchNamespaceRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignments,
+    ShardAssignmentsRequest, SplitShardRequest, WriteRequest,
 };
 
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
@@ -45,7 +48,7 @@ mod generated {
 
 /// The methods of the services, by their path, and how each streams.
 pub use self::generated::METHODS;
-pub use self::generated::{compat, health, replication, v1};
+pub use self::generated::{admin, compat, health, replication, v1};
 
 /// How the method at `path` streams, if a service has it.
 #[must_use]
@@ -129,6 +132,25 @@ impl FromWire for ShardAssignments {
     fn from_wire(message: Bytes) -> Result<Self, DecodeError> {
         ShardAssignments::decode_from_slice(&message)
     }
+}
+
+/// The requests of the admin service.
+macro_rules! owned_from_wire {
+    ($($request:ty),* $(,)?) => {
+        $(
+            impl FromWire for $request {
+                fn from_wire(message: Bytes) -> Result<Self, DecodeError> {
+                    <$request>::decode_from_slice(&message)
+                }
+            }
+        )*
+    };
+}
+
+owned_from_wire! {
+    CreateDataServerRequest, CreateNamespaceRequest, DeleteDataServerRequest, DeleteNamespaceRequest,
+    DrainedDataServerRequest, GetDataServerRequest, GetNamespaceRequest, ListDataServersRequest,
+    ListNamespacesRequest, PatchDataServerRequest, PatchNamespaceRequest, SplitShardRequest,
 }
 
 /// The codec of a method whose requests are decoded as `T`, and whose responses

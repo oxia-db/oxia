@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The order of the keys of a namespace.
+
 use oxia_ds_key::compare::Encoder;
 
 use crate::{io, replication};
@@ -46,7 +48,3 @@ impl From<replication::KeySortingType> for Option<Encoder> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "test/metadata_ext.rs"]
-mod tests;
