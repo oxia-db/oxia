@@ -28,7 +28,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DataServerStatus, HashRange, LoadBalancer, Namespace, NamespaceStatus, ShardMetadata,
     ShardStatus,
 };
-use oxia_proto::replication::ServingStatus;
+use oxia_proto::replication::{ServingStatus, ShardStats};
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 
@@ -111,12 +111,18 @@ impl Fixture {
     /// Has the data server `name` answer every call for a shard: it takes each term, and leads or follows as it
     /// is told, with all the entries that there are.
     pub(crate) fn serve(&self, name: &str) {
+        self.serve_with(name, 0, &ShardStats::default());
+    }
+
+    /// The same, with logs that end with the entry `head`, and shards of these `stats`.
+    pub(crate) fn serve_with(&self, name: &str, head: i64, stats: &ShardStats) {
         let server = self.server(name);
         for _ in 0..ANSWERS {
-            server.new_term.answer(Ok(new_term_response(0, 0)));
+            server.new_term.answer(Ok(new_term_response(0, head)));
             server.become_leader.answer(Ok(Default::default()));
             server.add_follower.answer(Ok(Default::default()));
-            let status = get_status_response(0, ServingStatus::FOLLOWER, 0, 0);
+            let mut status = get_status_response(0, ServingStatus::FOLLOWER, 0, 0);
+            status.shard_stats = stats.clone().into();
             server.get_status.answer(Ok(status));
             server.delete_shard.answer(Ok(Default::default()));
         }

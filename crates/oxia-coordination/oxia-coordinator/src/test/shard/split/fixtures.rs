@@ -127,7 +127,7 @@ pub(crate) async fn idle_with_round(
 
 impl Cluster {
     /// Stores the shards of `split`, as another part of the coordinator does.
-    pub(crate) async fn store_split(&self, split: &Split) {
+    pub(in crate::shard::split) async fn store_split(&self, split: &Split) {
         let stored = self
             .metadata
             .patch_namespace_status(NAMESPACE, |namespace| {
@@ -139,7 +139,7 @@ impl Cluster {
     }
 
     /// The split that is stored.
-    pub(crate) async fn split(&self) -> Split {
+    pub(in crate::shard::split) async fn split(&self) -> Split {
         let status = self.metadata.status().await.unwrap();
         split_of(&status.namespaces[NAMESPACE], SHARD).expect("the split is stored")
     }

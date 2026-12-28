@@ -13,7 +13,10 @@
 // limitations under the License.
 
 use oxia_error::Status;
-use oxia_proto::io::oxia::proto::v1::{ClusterStatus, DataServerState, ShardMetadata, ShardStatus};
+use oxia_proto::io::oxia::proto::v1::{
+    AutoSplitConfig, ClusterStatus, DataServerState, ShardMetadata, ShardStatus,
+};
+use oxia_proto::replication::ShardStats;
 use oxia_scheduler::Tier;
 
 use super::*;
@@ -235,5 +238,46 @@ async fn test_a_move_fails_without_the_controller_of_its_shard() {
     };
     let error = leader.make_move(&planned).await.unwrap_err();
     assert!(matches!(error, CoordinatorError::ShardClosed), "{error}");
+    leader.close().await;
+}
+
+/// Go's TestDispatcherDispatchSplitsTheShard and TestSchedulerHoldsTheSplitsDuringTheCooldownOfASplit: a shard that
+/// is over the threshold is split, by itself, and nothing else until the cooldown ends.
+#[compio::test]
+async fn test_scheduler_holds_the_splits_during_the_cooldown_of_a_split() {
+    let names = ["s1", "s2", "s3"];
+    let mut configuration = config(&names, &[namespace("ns", 2, 1)]);
+    configuration.auto_split = AutoSplitConfig {
+        enabled: true,
+        max_shard_size_mb: 1,
+        stabilization_period: "0s".to_owned(),
+        cooldown_period: "1h".to_owned(),
+        // Shorter than the interval of the rounds, which is an hour
+        collection_interval: "10ms".to_owned(),
+        ..Default::default()
+    }
+    .into();
+    let shards = [(1, shard(&["s1"])), (2, shard(&["s2"]))];
+    let fixture = Fixture::new(configuration, status(&[("ns", &shards)])).await;
+    let stats = ShardStats {
+        db_size_bytes: 2 << 20,
+        ..Default::default()
+    };
+    for name in names {
+        fixture.serve_with(name, -1, &stats);
+    }
+    let leader = fixture.lead().await;
+    let status = fixture
+        .wait_for(|status| {
+            let shards = &status.namespaces["ns"].shards;
+            shards.len() == 3 && shards.values().all(|shard| shard.ensemble_caught_up)
+        })
+        .await;
+    // Each one is as big as before
+    let shards = &status.namespaces["ns"].shards;
+    assert!(shards.keys().eq(&[2, 10, 11]) || shards.keys().eq(&[1, 10, 11]));
+    settle().await;
+    assert_eq!(fixture.status().await.shard_id_generator, 12);
+    assert_eq!(fixture.status().await.namespaces["ns"].shards.len(), 3);
     leader.close().await;
 }
