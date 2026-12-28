@@ -24,7 +24,7 @@ use oxia_async::promise;
 use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{poll_now, put, puts, record_term, write_entry};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
-use oxia_proto::replication::SnapshotChunk;
+use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
 use oxia_rt::{JoinHandle, spawn};
 use oxia_stream::LocalClient;
 use roble::Fs;
@@ -98,6 +98,26 @@ fn assert_outdated(installed: Result<(), ShardError>, at: i64) {
     );
 }
 
+/// The member has all of the snapshot, whose last entry is at `offset`, from this leader: it says so, and keeps
+/// what it has.
+async fn assert_held(env: &Env, fc: &Fc<DirFs>, term: i64, chunks: &[SnapshotChunk], offset: i64) {
+    let (leader, requests, replies) = LocalClient::open(AHEAD);
+    for chunk in chunks {
+        leader.send(chunk.encode_to_vec()).await;
+    }
+    leader.finish().await;
+    let before = get_status(fc).await.unwrap();
+    let db = fc.db().await.unwrap().downgrade();
+    fc.install_snapshot(term, None, requests, replies)
+        .await
+        .unwrap();
+    let answer = SnapshotResponse::decode_from_slice(&leader.next().await.unwrap()).unwrap();
+    assert_eq!(answer.ack_offset, offset);
+    assert_eq!(get_status(fc).await.unwrap(), before);
+    assert!(db.upgrade().is_some(), "it replaced the database");
+    assert!(!has_files(env, 1).await);
+}
+
 /// The leader gave up on a snapshot, and sent the next one, which holds more. The first one is of the same term,
 /// and would take the member back: the leader counts on what the member told it since.
 #[compio::test]
@@ -110,7 +130,7 @@ async fn a_snapshot_that_is_late_does_not_replace_the_next_one() {
         let late = Loading::start(&env, &fc, 1, 1, &first).await;
         env.install_snapshot(&fc, &next).await.unwrap();
 
-        assert_outdated(late.finish().await, 4);
+        late.finish().await.unwrap();
         assert!(!has_files(&env, 1).await);
         assert_eq!(
             (fc.settled_role().await, fc.applied_offset().await),
@@ -147,7 +167,7 @@ async fn a_snapshot_that_is_late_does_not_drop_entries_of_its_term() {
             }
             stream.end().await.unwrap();
 
-            assert_outdated(late.finish().await, 4);
+            late.finish().await.unwrap();
             let status = get_status(&fc).await.unwrap();
             assert_eq!((status.role, status.head_offset), (Role::Follower, 7));
             fc.close().await;
@@ -217,7 +237,7 @@ async fn a_snapshot_that_is_late_does_not_drop_entries_of_an_earlier_term() {
                 assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 7));
             }
 
-            assert_outdated(late.finish().await, 4);
+            late.finish().await.unwrap();
             assert_eq!(get_status(&fc).await.unwrap().head_offset, 7, "{since}");
             fc.close().await;
         })
@@ -239,12 +259,36 @@ async fn a_snapshot_that_comes_late_does_not_drop_entries_of_an_earlier_term() {
                 new_term(&fc, 2).await.unwrap();
             }
             let chunks = chunks_after(&env, 2, 0..5).await;
-            assert_outdated(env.install_snapshot(&fc, &chunks).await, 4);
+            assert_held(&env, &fc, 2, &chunks, 4).await;
             assert_eq!(get_status(&fc).await.unwrap().head_offset, 7, "{fences}");
             fc.close().await;
         })
         .await;
     }
+}
+
+/// A leader that lost the acks of its member sends it a snapshot that this one has already. It then goes on from
+/// there, and gets the acks of what the member holds past it, though it had applied no more: a majority can need
+/// them.
+#[compio::test]
+async fn a_leader_that_lost_the_acks_goes_on_from_its_snapshot() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        env.append_uncommitted_entries(&fc, 8).await;
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        assert_held(&env, &fc, 1, &chunks, 4).await;
+
+        let stream = env.append_entries(&fc, 1);
+        for offset in 5..8 {
+            let append = add_request(1, offset, &[("a", "v")], INVALID_OFFSET);
+            stream.add_request(append).await;
+            assert_eq!(stream.get_response().await, offset);
+        }
+        stream.end().await.unwrap();
+        fc.close().await;
+    })
+    .await;
 }
 
 /// While a stream of the leader is open, no snapshot takes its place, whatever it holds.

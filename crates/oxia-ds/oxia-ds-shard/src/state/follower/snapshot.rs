@@ -162,14 +162,15 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// Puts the snapshot that is `loaded`, of the leader of `term`, in the place of the log and of the database of
 /// `shard`, which is in `state`, for the change that has the control. The shard then follows the leader. Returns
-/// the offset of the last entry that it has. After a failure, the shard goes on, fenced, with what is on disk, all
+/// the offset of the snapshot, for the leader to go on from, also if the shard holds more of this leader's already,
+/// and stays as it is. After a failure, the shard goes on, fenced, with what is on disk, all
 /// that it had or the snapshot, and with the commit offset that its leaders told it.
 ///
 /// # Errors
 ///
 /// - [`ShardError::TermInvalid`]: the leader isn't the one of the term of the shard any more.
 /// - [`ShardError::StreamAlreadyOpen`]: a stream of the leader is open.
-/// - [`ShardError::SnapshotOutdated`]: the shard has gone past the snapshot.
+/// - [`ShardError::SnapshotOutdated`]: the shard has gone past the snapshot, or leads the term.
 /// - [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed.
 pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
@@ -187,14 +188,32 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     // term, and may go
     let (log, offset) = (state.log(), loaded.applied_offset);
     let last = log.last_entry_id().await?;
-    let has_changed = !Rc::ptr_eq(state, &loaded.came);
-    let is_of_leader = last.term == state.term() || state.has_followed() || has_changed;
-    let is_past = last.offset > offset && is_of_leader;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
     // A term has one leader: this one doesn't give way to a snapshot
     let leads = matches!(&**state, ShardState::Leader(_));
-    if leads || is_past || log.applied_offset() > offset || !has_range {
+    let is_applied = log.applied_offset() > offset;
+    let is_past = last.offset > offset || is_applied;
+    let is_of_leader = last.term == state.term() || state.has_followed();
+    if !leads && is_past && is_of_leader && loaded.split.is_none() {
+        // It has all of the snapshot already, from this leader, who didn't get its acks: refused, it would send
+        // another until it has applied more, which may take this very member. So the answer is that of an install.
+        // It says nothing of the entries past the snapshot, which the leader sends again, and gets the acks of
+        //
+        // Not for a split child, whose range the install records
+        tracing::info!(
+            namespace = shard.inner.namespace,
+            shard = shard.inner.id,
+            term,
+            snapshot_offset = offset,
+            head_offset = last.offset,
+            "Kept the log and the database, which hold more than the snapshot"
+        );
+        return Ok(offset);
+    }
+    let has_changed = !Rc::ptr_eq(state, &loaded.came);
+    let keeps_entries = last.offset > offset && (is_of_leader || has_changed);
+    if leads || keeps_entries || is_applied || !has_range {
         return Err(ShardError::SnapshotOutdated { offset });
     }
     // The shard may have removed its files, as it opened again since
