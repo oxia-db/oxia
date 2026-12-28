@@ -16,7 +16,8 @@
 //! Go: the cluster configuration, which the operators maintain, and the cluster status, which only the
 //! coordinator that leads writes.
 //!
-//! A [`MetadataProvider`] keeps them, and says which coordinator leads.
+//! [`Metadata`] is what the coordinator uses. It reads them through a [`MetadataProvider`], which keeps
+//! them, and says which coordinator leads.
 
 mod document;
 pub mod error;
@@ -29,12 +30,14 @@ mod metadata;
 
 pub use self::document::{Document, DocumentKind, Version, Versioned};
 pub use self::memory::{MemoryProvider, MemoryStore};
+pub use self::metadata::Metadata;
 
 use self::error::MetadataError;
 
 /// Where the coordinator keeps its two documents, and how one of several coordinators leads.
 ///
-/// A provider keeps no copy of what it loads. It is on the thread of the coordinator that made it.
+/// A provider keeps no copy of what it loads: [`Metadata`] does. It is on the thread of the coordinator
+/// that made it.
 #[allow(
     async_fn_in_trait,
     reason = "a provider stays on the thread of its coordinator: its futures are not sent"

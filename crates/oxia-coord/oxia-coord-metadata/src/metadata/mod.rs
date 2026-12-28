@@ -14,3 +14,12 @@
 
 //! What the coordinator uses of its two documents, as `metadata_default.go` in Go: snapshots of them, from
 //! a cache, and their changes.
+
+mod config;
+mod metadata;
+
+pub use self::metadata::Metadata;
+
+#[cfg(test)]
+#[path = "../test/metadata/mod.rs"]
+mod tests;
