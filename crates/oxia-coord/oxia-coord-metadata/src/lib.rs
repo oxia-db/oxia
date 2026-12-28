@@ -17,9 +17,12 @@
 //! coordinator that leads writes.
 
 mod document;
+pub mod error;
 mod file;
 /// Not in a simulated build, where nothing speaks HTTP to an API server.
 #[cfg(not(compio_sim))]
 mod kubernetes;
 mod memory;
 mod metadata;
+
+pub use self::document::{Document, DocumentKind};
