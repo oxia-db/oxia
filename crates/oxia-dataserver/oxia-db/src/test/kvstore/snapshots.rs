@@ -301,7 +301,7 @@ async fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
             loader.add_chunk(name, 0, 1, content).await.unwrap();
         }
         loader.finish().await.unwrap();
-        let (dir, staged) = (factory.dir(NAMESPACE, 1), factory.staged_dir(1));
+        let (dir, staged) = (factory.dir(NAMESPACE, 1), loader.staged_dir().to_owned());
         remove_install_mark(&fs, &staged).await.unwrap();
         let backup = make_db_backup_path(&dir);
         rename_durably(&fs, &dir, &backup).await.unwrap();
@@ -368,7 +368,7 @@ async fn test_snapshot_loader_syncs_each_step_before_the_next() {
         let namespace = dir.parent().unwrap().to_owned();
         let data = namespace.parent().unwrap().to_owned();
         let snapshots = data.join("snapshots").join("shard-1");
-        let staged = snapshots.join("install");
+        let staged = snapshots.join("install-1");
         assert_eq!(
             installed,
             [
@@ -451,8 +451,39 @@ async fn test_snapshot_loader_complete_rejects_unfinished_file() {
         assert!(err.to_string().contains("last file not finished"), "{err}");
         loader.close().await.unwrap();
         assert!(!holds_snapshot(&factory).await);
-        let staged = Path::new("data/snapshots/shard-1/install");
+        let staged = Path::new("data/snapshots/shard-1/install-1");
         assert!(fs.list(staged).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+/// Two loads of a shard have a directory each. The files that the shard removes as it opens don't come back
+/// whole: a load that goes on ends as it finishes, and leaves none.
+#[compio::test]
+async fn a_load_whose_files_were_removed_is_no_snapshot() {
+    simulate_on(DirFs::default(), async |factory, fs| {
+        let files = snapshot_files(&factory, &fs, 100).await;
+        let mut removed = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
+        let (last, others) = files.split_last().unwrap();
+        for (name, content) in others {
+            removed.add_chunk(name, 0, 1, content).await.unwrap();
+        }
+        // As `remove_snapshots` does, but this filesystem lists no directory
+        remove_all(&fs, removed.staged_dir()).await.unwrap();
+        let mut next = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
+        removed.add_chunk(&last.0, 0, 1, &last.1).await.unwrap();
+        for (name, content) in &files {
+            next.add_chunk(name, 0, 1, content).await.unwrap();
+        }
+        let err = removed.finish().await.unwrap_err();
+        assert!(err.to_string().contains("files removed"), "{err}");
+        let staged = removed.staged_dir().to_owned();
+        removed.close().await.unwrap();
+        assert!(fs.list(&staged).await.unwrap().is_empty());
+        next.complete().await.unwrap();
+        next.close().await.unwrap();
+        assert!(finish_install(&factory).await);
+        assert!(holds_snapshot(&factory).await);
     })
     .await;
 }
@@ -526,7 +557,7 @@ async fn test_snapshot_loader_add_chunk_rejects_unfinished_file() {
 /// the loader leaves no file that it wrote.
 #[compio::test]
 async fn test_snapshot_loader_fails_on_filesystem_errors() {
-    let staged = Path::new("data/snapshots/shard-1/install");
+    let staged = Path::new("data/snapshots/shard-1/install-1");
     let mut failed = Vec::new();
     for n in 1.. {
         let step = simulate_on(DirFs::default(), async |factory, fs| {

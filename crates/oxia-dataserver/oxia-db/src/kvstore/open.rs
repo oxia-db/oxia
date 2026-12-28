@@ -86,8 +86,8 @@ impl<F: Fs> Factory<F> {
         key_sorting: Option<Encoder>,
     ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
-        let (dir, staged_dir) = (self.dir(namespace, shard), self.staged_dir(shard));
-        let conversion = DbConversion::new(&self.env, &self.caches, &dir, &staged_dir);
+        let (dir, snapshots_dir) = (self.dir(namespace, shard), self.snapshots_dir(shard));
+        let conversion = DbConversion::new(&self.env, &self.caches, &dir, &snapshots_dir);
         conversion.restore_backup().await?;
         let failed = |source| DbError::Open {
             dir: dir.clone(),
@@ -234,7 +234,11 @@ pub(crate) fn remove_all<'a, F: Fs>(
             if entry.is_dir {
                 remove_all(fs, &path).await?;
             } else {
-                fs.remove(&path).await?;
+                match fs.remove(&path).await {
+                    // Whoever wrote it removed it meanwhile
+                    Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                    removed => removed?,
+                }
             }
         }
         Ok(())

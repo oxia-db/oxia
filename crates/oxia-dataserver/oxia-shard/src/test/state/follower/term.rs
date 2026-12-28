@@ -548,7 +548,7 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_f
         let fc = follower_told(&env, 5).await;
         let chunks = env.snapshot_chunks(1).await;
         env.fs
-            .fail_when(|op, path| op == Op::Rename && path.iter().any(|dir| dir == "install"));
+            .fail_when(|op, path| op == Op::Rename && path.to_string_lossy().contains("/install-"));
         let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
         assert!(
             err.to_string().starts_with("failed to complete snapshot: "),

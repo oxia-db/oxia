@@ -36,17 +36,21 @@ pub struct SplitRange {
 
 impl<F: Fs> Db<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
-    /// and flushes it: see [`Factory::split_snapshot`](crate::Factory::split_snapshot).
+    /// and flushes it: it keeps the records of the range. The child does it to a snapshot that is
+    /// [open](crate::Factory::open_snapshot) beside its database, before that takes the place of it: so a member
+    /// of the child never has the records of the other one for its own, wherever this stops. `timestamp` is in
+    /// milliseconds since the epoch.
     ///
-    /// With the deferred filter, it only records the filter: the child deletes the other records
+    /// If the term of the parent, which the snapshot records, pins `FEATURE_SPLIT_DEFERRED_FILTER`, it only
+    /// records the filter: the child [deletes](crate::DatabaseReader::is_split_pending) the other records
     /// once the split completes, through its log, in steps. Otherwise it deletes them, and records
     /// the filter of the entries of the parent that the child still gets: the checksum no longer
     /// holds then, and starts over.
-    pub(crate) async fn keep_range(
-        &mut self,
-        range: &SplitRange,
-        timestamp: u64,
-    ) -> Result<(), DbError> {
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and those of a record that is damaged. The snapshot is then of no use.
+    pub async fn keep_range(&mut self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
         let Term {
             number: parent_term,
             config,

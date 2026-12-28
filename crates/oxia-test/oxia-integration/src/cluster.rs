@@ -40,11 +40,11 @@ pub const DATABASE_DIR: &str = "/oxia/db";
 /// The directory of the WAL of a server, on the disk of its machine.
 pub const WAL_DIR: &str = "/oxia/wal";
 
-/// Where a server puts the files of a snapshot that it installs for `shard`, on
-/// the disk of its machine, until it has them all.
+/// Where a server puts the files of the snapshots that it installs for `shard`, on
+/// the disk of its machine, until it has them all: each in a directory of its own there.
 #[must_use]
 pub fn install_dir(shard: i64) -> PathBuf {
-    format!("{DATABASE_DIR}/snapshots/shard-{shard}/install").into()
+    format!("{DATABASE_DIR}/snapshots/shard-{shard}").into()
 }
 
 /// A cluster of data servers in a simulation of compio-sim's, whose every

@@ -200,7 +200,7 @@ by shard id behind a read-write lock.
   the server wasn't bound to its instance yet, can be let in by the time that it runs.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
-  shard removes the snapshots that a previous run left of it before it opens anything.
+  shard removes the snapshots that are left of it before it opens anything.
 - **Closing.** Each data slot refuses the cluster's calls for a shard once the context of
   the server ends, with `ErrResourceUnavailable` (§7), and then closes its shards, all
   together, which ends their calls, and refuses the clients'. The ctl slot takes no change

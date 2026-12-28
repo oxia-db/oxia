@@ -73,7 +73,7 @@ pub(super) struct DbConversion<'a, F: Fs> {
     caches: &'a Caches<F>,
     db_path: &'a Path,
     /// Where the snapshots of the shard wait to be its store.
-    staged_dir: &'a Path,
+    snapshots_dir: &'a Path,
 }
 
 impl<'a, F: Fs> DbConversion<'a, F> {
@@ -81,13 +81,13 @@ impl<'a, F: Fs> DbConversion<'a, F> {
         env: &'a StoreEnv<F>,
         caches: &'a Caches<F>,
         db_path: &'a Path,
-        staged_dir: &'a Path,
+        snapshots_dir: &'a Path,
     ) -> Self {
         DbConversion {
             env,
             caches,
             db_path,
-            staged_dir,
+            snapshots_dir,
         }
     }
 
@@ -159,7 +159,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
                 "Database backup found alongside primary database, indicating incomplete cleanup \
                  after it was replaced"
             );
-            remove_stale_backup(fs, self.staged_dir, self.db_path)
+            remove_stale_backup(fs, self.snapshots_dir, self.db_path)
                 .await
                 .map_err(self.failed("failed to remove the backup"))?;
         }
@@ -290,14 +290,14 @@ pub(super) async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> rob
 
 /// Makes sure that the store `db_path` is there for good. What replaced the one
 /// before can have died between its rename and the syncs of that: the install of a
-/// snapshot, from `staged_dir`, or a conversion, from beside the store.
+/// snapshot, from under `snapshots_dir`, or a conversion, from beside the store.
 pub(crate) async fn sync_replacement<F: Fs>(
     fs: &F,
-    staged_dir: &Path,
+    snapshots_dir: &Path,
     db_path: &Path,
 ) -> roble::Result<()> {
     fs.sync_dir(parent(db_path)).await?;
-    match fs.sync_dir(parent(staged_dir)).await {
+    match fs.sync_dir(snapshots_dir).await {
         // The shard had no snapshot, or a Go server that ran since removed their
         // directory
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -309,14 +309,14 @@ pub(crate) async fn sync_replacement<F: Fs>(
 /// when it stopped, once the store is [there for good](sync_replacement).
 pub(super) async fn remove_stale_backup<F: Fs>(
     fs: &F,
-    staged_dir: &Path,
+    snapshots_dir: &Path,
     db_path: &Path,
 ) -> roble::Result<()> {
-    sync_replacement(fs, staged_dir, db_path).await?;
+    sync_replacement(fs, snapshots_dir, db_path).await?;
     remove_all(fs, &make_db_backup_path(db_path)).await
 }
 
-fn parent(path: &Path) -> &Path {
+pub(super) fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
 }
 
