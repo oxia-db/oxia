@@ -14,9 +14,10 @@
 
 use std::time::Duration;
 
+use oxia_coord_metadata::Document;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_error::ProtocolError;
-use oxia_proto::io::oxia::proto::v1::EnsembleChangeMetadata;
+use oxia_proto::io::oxia::proto::v1::{ClusterStatus, EnsembleChangeMetadata};
 use oxia_proto::replication::ServingStatus;
 
 use super::*;
@@ -571,6 +572,44 @@ async fn test_a_child_without_a_feature_of_the_parent_ends_the_split() {
         assert_eq!(cluster.calls_of(name, "FreezeShard"), Vec::<String>::new());
     }
     controller.close().await;
+}
+
+/// A coordinator in Go left the split, in any phase: these are the statuses that its SplitController stored. In
+/// one it had fenced the members of the left child only, and in another it had elected that child.
+#[compio::test]
+async fn test_a_split_goes_on_from_the_status_of_go() {
+    for (name, phase) in [
+        ("started", SplitPhase::Bootstrap),
+        ("bootstrap", SplitPhase::Bootstrap),
+        ("catch_up", SplitPhase::CatchUp),
+        ("cutover", SplitPhase::Cutover),
+        ("finalize", SplitPhase::Finalize),
+        ("finalize_reelecting", SplitPhase::Finalize),
+    ] {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/shard/split");
+        let yaml = std::fs::read_to_string(format!("{path}/{name}.yaml")).unwrap();
+        let status = ClusterStatus::from_yaml(&yaml).unwrap();
+        let shards = &status.namespaces[NAMESPACE].shards;
+        assert_eq!(shards[&SHARD].split.phase, phase, "{name}");
+        let left = shards[&LEFT].term;
+
+        let config = Default::default();
+        let cluster = Cluster::with_documents(config, status).await;
+        cluster.serves_parent();
+        // This one had begun, and may still empty members
+        let has_begun = name == "bootstrap";
+        if has_begun {
+            cluster.elects_parent();
+        }
+        cluster.serves_split_from(phase);
+        let controller = cluster.controller();
+        cluster.wait_for_completion().await;
+        // The term that its first election here follows
+        let child = cluster.find(LEFT).await.unwrap();
+        let expected = if has_begun { TERM + 1 } else { left.max(TERM) };
+        assert_eq!(child.term, expected, "{name}");
+        controller.close().await;
+    }
 }
 
 /// The namespace is deleted between the check of the split and its store: its shard isn't split.
