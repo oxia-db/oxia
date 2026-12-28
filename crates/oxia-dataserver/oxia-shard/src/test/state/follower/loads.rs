@@ -30,7 +30,7 @@ use roble::Fs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::{Role, ShardControl, ShardReplication};
+use crate::{Leadership, Role, ShardControl, ShardReplication};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
 struct Loading {
@@ -153,6 +153,28 @@ async fn a_snapshot_that_is_late_does_not_drop_entries_of_its_term() {
         })
         .await;
     }
+}
+
+/// A leader goes on while a snapshot of its own term loads, and doesn't give way to it, even if it has no entry of
+/// its term yet: the term has no other leader.
+#[compio::test]
+async fn a_leader_is_not_replaced_by_a_snapshot_of_its_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let leadership = Leadership {
+            term: 1,
+            replication_factor: 1,
+            ..Leadership::default()
+        };
+        fc.lead(leadership).await.unwrap();
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        assert_outdated(loading.finish().await, 4);
+        assert_eq!(fc.settled_role().await, Role::Leader);
+        fc.close().await;
+    })
+    .await;
 }
 
 /// While a stream of the leader is open, no snapshot takes its place, whatever it holds.

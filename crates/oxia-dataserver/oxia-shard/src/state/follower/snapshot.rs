@@ -212,7 +212,9 @@ async fn check_snapshot<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let is_past = last.offset > offset && last.term == state.term();
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
-    if is_past || log.applied_offset() > offset || !has_range {
+    // A term has one leader: this one doesn't give way to a snapshot
+    let leads = matches!(state, ShardState::Leader(_));
+    if leads || is_past || log.applied_offset() > offset || !has_range {
         return Err(ShardError::SnapshotOutdated { offset });
     }
     Ok(())
