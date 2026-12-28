@@ -14,6 +14,7 @@
 
 use crate::ShardControl;
 use crate::state::leader::tests::Lc;
+use oxia_async::CancellationToken;
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -28,7 +29,9 @@ use super::*;
 use crate::state::leader::quorum::Proposal;
 use crate::state::leader::session::MIN_SESSION_TIMEOUT;
 use crate::state::leader::session::tests::*;
-use crate::state::leader::tests::{become_leader, capture_logs, new_term, simulate};
+use crate::state::leader::tests::{
+    become_leader, become_leader_request, capture_logs, new_term, simulate,
+};
 use crate::{Role, ShardSession};
 
 #[compio::test]
@@ -174,13 +177,13 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             let created = quorum.write(Proposal::CreateSession(metadata)).await;
             let id = created.unwrap().await.unwrap().offset;
             lead_again(&lc, 2).await;
-            let leader = lc.leading().await;
+            let leader = lc.leader(None).unwrap();
             let sessions = leader.sessions();
             assert_eq!(sessions.ids(), [id]);
             // It is due, and nothing else runs before the term ends
             std::thread::sleep(Duration::from_millis(2));
             match stop {
-                "new term" => drop(new_term(&lc, 3).await.unwrap()),
+                "new term" => drop(leader.new_term(Some(3), None).await.unwrap()),
                 "close" => lc.close().await,
                 _ => lc.delete(2).await.unwrap(),
             }
@@ -717,10 +720,17 @@ impl Sessions {
     }
 }
 
-/// Has the shard, which leads, lead `term`.
+/// Has the shard, which leads, lead `term`, before anything else runs: not in a task of the shard.
 async fn lead_again(lc: &Lc, term: i64) {
-    new_term(lc, term).await.unwrap();
-    become_leader(lc, term, 1, &[]).await.unwrap();
+    let state = lc.state(None).await.unwrap();
+    state.new_term(Some(term), None).await.unwrap();
+    let state = lc.state(None).await.unwrap();
+    let (ctx, leadership) = (
+        CancellationToken::new(),
+        become_leader_request(term, 1, &[]),
+    );
+    let leading = state.become_leader(&ctx, leadership);
+    leading.await.unwrap();
 }
 
 /// Whether the database of the shard has the session `id`.
