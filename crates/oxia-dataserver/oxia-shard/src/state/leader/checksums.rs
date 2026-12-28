@@ -15,7 +15,6 @@
 //! The records of the checksum of the database, as `checksum_scheduler.go`. Go runs one
 //! scheduler over the leaders of the server; here each leader records its own.
 
-use crate::replication::ReplicationProvider;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +23,7 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.

@@ -15,8 +15,6 @@
 //! A shard on this server: what everyone holds of it, how it starts and closes, how the calls that change
 //! it have its state in turn, and what it shows to those who don't wait for them.
 
-use crate::state::State;
-use oxia_key::compare::Encoder;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -25,6 +23,7 @@ use oxia_async::{CancellationToken, Tasks};
 use oxia_db::Database;
 #[cfg(any(test, feature = "test-util"))]
 use oxia_db::WeakDbReader;
+use oxia_key::compare::Encoder;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
@@ -36,6 +35,7 @@ use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::ShardState;
+use crate::state::State;
 use crate::state::leader::Serving;
 use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 
@@ -48,10 +48,10 @@ use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
 /// its turn never starts, and one that has started goes on to its end, but for
 /// [`become_leader`](crate::ShardControl::become_leader), which ends with its caller.
 ///
-/// None waits for another server that may be gone while a call waits that the shard needs more: a later
-/// [term](crate::ShardControl::new_term), the [deletion](crate::ShardControl::delete) of the shard, and the
-/// next stream or [snapshot](crate::ShardReplication::install_snapshot) of its leader end that wait as they
-/// come. The rest of the calls before them have their turn all the same.
+/// None waits for another server while a call waits that the shard needs more: a later
+/// [term](crate::ShardControl::new_term) and the [deletion](crate::ShardControl::delete) of the shard
+/// [end that wait](Self::interrupt) as they come. The calls that wait before them have their turn all the
+/// same.
 ///
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
 /// closes or is dropped, it refuses every call, with [`ShardError::Closed`].
@@ -79,12 +79,6 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) control: Mutex<()>,
     /// What the shard is now.
     pub(crate) state: RefCell<StatePlace<F, R>>,
-    /// What the calls wait for another server in, which may be gone: an election and a new follower for the
-    /// other members, and a snapshot for its leader. A call that the shard needs more
-    /// [ends](Shard::end_waits) it as it comes, and those that come from then on wait in the next one.
-    pub(crate) waits: RefCell<CancellationToken>,
-    /// The part of `waits` that the snapshots have, which the next stream of their leader ends too.
-    pub(crate) installs: RefCell<CancellationToken>,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
@@ -119,6 +113,8 @@ pub(crate) enum StatePlace<F: Fs + 'static, R: ReplicationProvider + 'static> {
         role: Role,
         term: i64,
         log: LogReader,
+        /// What the change waits for another server in, which may be gone.
+        ctx: CancellationToken,
     },
     /// The files are open.
     Open(ShardState<F, R>),
@@ -141,9 +137,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> StatePlace<F, R> {
     pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
         match self {
             StatePlace::Closed => Err(ShardError::NotMember),
-            StatePlace::Changing { role, term, log } => {
-                Ok(ShardStatus::of_member(*role, *term, log))
-            }
+            StatePlace::Changing {
+                role, term, log, ..
+            } => Ok(ShardStatus::of_member(*role, *term, log)),
             StatePlace::Open(state) => Ok(state.status()),
         }
     }
@@ -180,7 +176,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let labels = labels_for_shard(namespace, id);
         let latency = |name, description| new_latency_histogram(name, description, &labels);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
-        let waits = ctx.child_token();
         let tasks = Tasks::new(ctx);
         let inner = ShardInner {
             id,
@@ -206,8 +201,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             leaders,
             control: Mutex::default(),
             state: RefCell::new(StatePlace::Closed),
-            installs: RefCell::new(waits.child_token()),
-            waits: RefCell::new(waits),
             leaders_count,
             followers_count,
             #[cfg(any(test, feature = "test-util"))]
@@ -246,36 +239,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// Why a change whose context is cancelled waits for another server no longer: the shard
-    /// closes, or no one wants the change any more.
-    pub(crate) fn interrupted(&self) -> ShardError {
-        if self.inner.tasks.is_closing() {
-            ShardError::Closed
-        } else {
-            ShardError::Cancelled
-        }
-    }
-
-    /// Ends what the calls that have come wait for another server for, whether they have started or not.
-    pub(crate) fn end_waits(&self) {
-        let next = self.inner.tasks.ctx().child_token();
-        self.inner.installs.replace(next.child_token()).cancel();
-        self.inner.waits.replace(next).cancel();
-    }
-
     /// Takes the state for a change that has the control, which then [puts](Self::put) the next one in its
-    /// place. The files open first if they aren't open, the database with `key_sorting` if it is new.
+    /// place, and which waits for another server only as long as `ctx` lasts. The files open first if they
+    /// aren't open, the database with `key_sorting` if it is new.
     ///
     /// # Errors
     ///
-    /// [`ShardError::Closed`]: the shard closes, or is deleted, or a change panicked; and those of the files.
+    /// [`ShardError::Closed`]: the shard closes, or is deleted, or a change panicked;
+    /// [`ShardError::Cancelled`]: `ctx` is cancelled already; and those of the files.
     pub(crate) async fn take(
         &self,
+        ctx: CancellationToken,
         key_sorting: Option<Encoder>,
     ) -> Result<ShardState<F, R>, ShardError> {
         // Whoever closes a shard doesn't look for files that open later
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
+        }
+        // Its call is gone. A leader that steps down for it would do so for nothing
+        if ctx.is_cancelled() {
+            return Err(ShardError::Cancelled);
         }
         let is_closed = matches!(&*self.inner.state.borrow(), StatePlace::Closed);
         if is_closed {
@@ -290,6 +273,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 },
                 term: state.term(),
                 log: state.log().clone(),
+                ctx,
             },
             _ => return Err(ShardError::Closed),
         };
@@ -315,6 +299,21 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             count.dec();
         }
         before
+    }
+
+    /// Ends what the change that runs waits for another server for, as a call comes that the shard needs more: a
+    /// later term, whose election may need this member, or its deletion. It would wait for all of a
+    /// snapshot otherwise, from a leader that the coordinator doesn't reach.
+    ///
+    /// It doesn't reach those that wait before that call, such as the next snapshot of that leader. The
+    /// coordinator gives up on its call after 30 s, and the next one finds that snapshot under way.
+    pub(crate) fn interrupt(&self) {
+        match &*self.inner.state.borrow() {
+            StatePlace::Changing { ctx, .. } => ctx.cancel(),
+            // It may wait for a follower that joins, and the term ends anyway
+            StatePlace::Open(ShardState::Leader(leader)) => leader.serving.quorum.ctx().cancel(),
+            StatePlace::Closed | StatePlace::Open(_) => {}
+        }
     }
 
     /// What the leader of the shard in `term` has, for a change that has the control, and that leaves the state

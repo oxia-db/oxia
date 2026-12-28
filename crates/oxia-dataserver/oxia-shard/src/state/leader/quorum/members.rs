@@ -15,6 +15,10 @@
 //! The members that get the entries of a quorum: its followers, whose acks are votes,
 //! and the observers of its shard, such as the members of a split child.
 
+use std::cell::Cell;
+use std::collections::btree_map::Entry;
+use std::rc::Rc;
+
 use buffa::EnumValue;
 use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader};
@@ -22,9 +26,6 @@ use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
-use std::cell::Cell;
-use std::collections::btree_map::Entry;
-use std::rc::Rc;
 
 use super::Quorum;
 use super::downstream::{Downstream, Sending, SnapshotMetrics, Target, split_metadata};
@@ -101,8 +102,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// - [`ShardError::TermInvalid`]: its head entry has a later term than the leader's.
     /// - [`ShardError::FollowerAhead`]: it committed entries that the leader doesn't have.
     /// - [`ShardError::FollowerCallFailed`]: its truncation failed.
-    /// - [`ShardError::Cancelled`], or [`ShardError::Closed`] if the shard closes: `ctx` was
-    ///   cancelled before its answer.
+    /// - [`ShardError::Cancelled`]: `ctx` was cancelled before its answer.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
     /// - [`ShardError::NotLeader`]: the term ended.
     /// - Those of the log.

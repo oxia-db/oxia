@@ -151,7 +151,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             .replication_provider
             .truncate(member, request);
         let truncated = ctx.run_until_cancelled(truncated).await;
-        let head = truncated.ok_or_else(|| shard.interrupted())??.head_entry_id;
+        let head = truncated.ok_or(ShardError::Cancelled)??.head_entry_id;
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,

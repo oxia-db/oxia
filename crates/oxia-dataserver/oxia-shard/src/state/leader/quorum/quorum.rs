@@ -41,7 +41,6 @@ use crate::state::CommitOffset;
 use crate::state::apply_committed::PendingWrite;
 use crate::state::leader::quorum::Committed;
 use crate::state::now_millis;
-
 use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:

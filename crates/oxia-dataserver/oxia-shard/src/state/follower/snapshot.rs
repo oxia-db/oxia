@@ -14,22 +14,34 @@
 
 //! The install of the snapshot of a leader, in place of the log and the database.
 
-use crate::shard::StatePlace;
-use crate::state::State;
-use crate::state::state::check_stream_term;
+use std::time::Duration;
+
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
 use oxia_db::{Database, DatabaseReader, DbError, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
+use oxia_rt::timeout;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
+use crate::state::State;
+use crate::state::state::check_stream_term;
 use crate::state::{OpenFiles, Outcome, ShardState, now_millis};
 use crate::{Shard, SplitRange};
-use oxia_stream::{Replies, Requests};
+
+/// How long the leader may take for the next chunk of a snapshot. An install holds up the other changes of the
+/// shard, also the next stream and the next snapshot of a leader that gave up on this one, and a connection
+/// that is dead is noticed only after two and a half minutes. A leader that is alive has a chunk of 1 MiB
+/// there far sooner.
+///
+/// Before the first chunk the leader flushes its database. If that takes longer, this snapshot is lost, and
+/// the next one finds it flushed.
+const NEXT_CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The stream of a snapshot: its chunks, which wait for the leader no longer than `ctx` lasts, and the
 /// reply to it.
@@ -41,12 +53,13 @@ pub(crate) struct SnapshotStream {
 }
 
 impl SnapshotStream {
-    /// The next chunk, or none once the leader has sent them all. It may never come: it waits as long as
-    /// the context lasts.
+    /// The next chunk, or none once the leader has sent them all. It may never come: it waits
+    /// [so long](NEXT_CHUNK_TIMEOUT) at most, and no longer than the context lasts.
     async fn next_chunk(&mut self, context: &'static str) -> Result<Option<Bytes>, ShardError> {
-        match self.ctx.run_until_cancelled(self.requests.next()).await {
-            Some(Ok(next)) => Ok(next),
-            Some(Err(_)) | None => Err(ShardError::StreamEnded.change_failed(context)),
+        let next = timeout(NEXT_CHUNK_TIMEOUT, self.requests.next());
+        match self.ctx.run_until_cancelled(next).await {
+            Some(Ok(Ok(next))) => Ok(next),
+            Some(Ok(Err(_)) | Err(_)) | None => Err(ShardError::StreamEnded.change_failed(context)),
         }
     }
 }

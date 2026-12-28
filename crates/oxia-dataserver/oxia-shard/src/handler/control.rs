@@ -14,12 +14,12 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
-use crate::state::State;
 use oxia_db::feature;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::state::State;
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
 
 /// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It
@@ -33,13 +33,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let pinned = config.iter().flat_map(|config| &config.features).copied();
         // The election needs this member. A term that the shard would refuse ends nothing
         if feature::unsupported(pinned).is_empty() && term > self.shown().0 {
-            self.end_waits();
+            self.interrupt();
         }
         let shard = self.clone();
         let fenced = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
             let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-            let state = shard.take(key_sorting).await?;
+            let ctx = shard.inner.tasks.ctx().child_token();
+            let state = shard.take(ctx, key_sorting).await?;
             // After the last term, it is one that the shard refuses
             let term = term.unwrap_or(state.term().wrapping_add(1));
             let (next, fenced) = state.new_term(&shard, term, config.as_ref()).await;
@@ -50,17 +51,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
-        let ctx = self.inner.waits.borrow().child_token();
+        let ctx = self.inner.tasks.ctx().child_token();
         // As Go's, it ends with its call
         let _ends_with_its_call = ctx.clone().drop_guard();
         let shard = self.clone();
         let led = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            // A leader that steps down for it would do so for nothing
-            if ctx.is_cancelled() {
-                return Err(shard.interrupted());
-            }
-            let state = shard.take(None).await?;
+            let state = shard.take(ctx.clone(), None).await?;
             let (next, led) = state.become_leader(&shard, &ctx, &leadership).await;
             shard.put(next);
             led
@@ -69,17 +66,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let ctx = self.inner.waits.borrow().child_token();
+        let ctx = self.inner.tasks.ctx().child_token();
         // As Go's, it ends with its call
         let _ends_with_its_call = ctx.clone().drop_guard();
         let shard = self.clone();
         let added = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            if ctx.is_cancelled() {
-                return Err(shard.interrupted());
-            }
             let leader = shard.leader_in(new_follower.term)?;
-            leader.add_follower(&ctx, &new_follower).await
+            let term = leader.quorum.ctx().clone();
+            let added = term.run_until_cancelled(leader.add_follower(&ctx, &new_follower));
+            added.await.unwrap_or(Err(ShardError::Cancelled))
         });
         added.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -126,12 +122,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         // A split that starts over deletes members that may still be installing a snapshot
         if Some(term) >= self.shown().0 {
-            self.end_waits();
+            self.interrupt();
         }
         let shard = self.clone();
         let deleted = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            let state = shard.take(None).await?;
+            let ctx = shard.inner.tasks.ctx().child_token();
+            let state = shard.take(ctx, None).await?;
             let (next, deleted) = state.delete(&shard, term).await;
             shard.put(next);
             deleted

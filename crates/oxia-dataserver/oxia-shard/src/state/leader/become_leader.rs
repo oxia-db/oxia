@@ -68,7 +68,6 @@ pub struct Leadership {
 /// - Those of [`Quorum::add_follower`].
 /// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
 ///   commit its entries.
-/// - [`ShardError::Closed`]: the shard closed meanwhile.
 /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
@@ -167,7 +166,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     for follower in &leadership.followers {
         quorum.add_follower(ctx, follower, db.reader()).await?;
     }
-    commit_log(ctx, shard, log, quorum).await?;
+    commit_log(ctx, log, quorum).await?;
     applying.apply_up_to(db, quorum.committed.get()).await?;
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
@@ -187,7 +186,6 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// are committed with an entry of this term after them.
 async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard: &Shard<F, R>,
     log: &LogReader,
     quorum: &Quorum<F, R>,
 ) -> Result<(), ShardError> {
@@ -197,7 +195,7 @@ async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     if ctx.is_cancelled() {
         // The quorum may have ended too: it would only say that the member doesn't lead
-        return Err(shard.interrupted());
+        return Err(ShardError::Cancelled);
     }
     let no_op = quorum.write(Proposal::NoOp).await?;
     let mut commit = quorum.committed.subscribe();
@@ -205,7 +203,7 @@ async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
         biased;
         () = commit.wait(head_offset + 1) => Ok(()),
         // Ahead of the no-op, which a shard that closes drops too
-        () = ctx.cancelled() => Err(shard.interrupted()),
+        () = ctx.cancelled() => Err(ShardError::Cancelled),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
     }
