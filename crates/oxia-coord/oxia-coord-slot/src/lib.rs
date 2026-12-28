@@ -15,4 +15,20 @@
 //! The slot of the Oxia coordinator, the only thread that it has, with the gRPC servers of its two ports and
 //! what serves on them: the admin and health services, and the leadership.
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
 mod handler;
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::new_without_default
+)]
+#[path = "test/lib/mod.rs"]
+pub mod tests;
