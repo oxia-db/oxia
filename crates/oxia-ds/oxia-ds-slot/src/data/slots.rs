@@ -70,8 +70,13 @@ use crate::route::{ShardPlacement, find_internal_route, find_route};
 #[path = "../test/data/slots.rs"]
 mod tests;
 
-/// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
-const WINDOW_SIZE: u32 = 65_535;
+/// The window that a stream of HTTP/2 starts with, as grpc-go's. It grows as grpc-go's too, up to
+/// 16 MiB, with what the link takes in a round trip: a client sends no more than that before it waits.
+const STREAM_WINDOW_SIZE: u32 = 65_535;
+
+/// The window of a connection of HTTP/2. A call that waits keeps its part of it, where grpc-go gives it
+/// back as the bytes come. So it has room for many of them: one doesn't hold back the others.
+const CONNECTION_WINDOW_SIZE: u32 = 16 << 20;
 
 /// How long a client has to start HTTP/2 on a new connection, before the
 /// server closes it: grpc-go's `connectionTimeout`.
@@ -231,8 +236,9 @@ where
                     register_metrics(v1::SERVICE_NAME);
                     register_metrics(compat::SERVICE_NAME);
                     let mut server = Server::builder()
-                        .initial_stream_window_size(WINDOW_SIZE)
-                        .initial_connection_window_size(WINDOW_SIZE)
+                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+                        .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         // The pings that Go's EnforcementPolicy allows
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
@@ -295,8 +301,9 @@ where
                     register_metrics(oxia_log_replication_server::SERVICE_NAME);
                     // The settings of the public port
                     let mut server = Server::builder()
-                        .initial_stream_window_size(WINDOW_SIZE)
-                        .initial_connection_window_size(WINDOW_SIZE)
+                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+                        .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
