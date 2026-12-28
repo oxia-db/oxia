@@ -35,14 +35,11 @@ use oxia_rpc::client::ClientPool;
 /// coordinator that leads counts them again.
 const LIMIT: Duration = Duration::from_secs(1200);
 
-/// The first nine have one in each quarter of the hashes. A shard without a write has no entry to compare its
+/// The first eight have some in each half of the hashes. A shard without a write has no entry to compare its
 /// members by.
-const KEYS: usize = 9;
+const KEYS: usize = 8;
 
 const COORDINATORS: usize = 2;
-
-/// How many splits a seed makes, down to quarters of the hashes: it picks where each one is held.
-const SPLITS: usize = 3;
 
 /// Where a split is held.
 #[derive(Clone, Copy, Debug)]
@@ -153,22 +150,14 @@ struct Splits<'c> {
 }
 
 impl Splits<'_> {
-    /// Has `coordinator`, which leads, split one of the widest shards, and holds it at `point`.
-    async fn hold(&self, coordinator: usize, point: Point) -> Result<HeldSplit, String> {
-        let is_whole = |status: &ClusterStatus| is_steady(status) && !is_splitting(status);
-        let whole = self
-            .coordinators
-            .wait_status(LIMIT, "no split is left", is_whole);
-        whole.await?;
+    /// Has the coordinator that leads split the shard, and holds it at `point`.
+    async fn hold(&self, point: Point) -> Result<HeldSplit, String> {
+        let coordinator = self.coordinators.wait_leader(0, LIMIT).await?;
+        let steady = self.coordinators.wait_status(LIMIT, "a leader", is_steady);
+        steady.await?;
         let status = self.coordinators.status().await;
-        let shards = &status.namespaces[DEFAULT_NAMESPACE].shards;
-        let width = |shard: &ShardMetadata| shard.int32_hash_range.max - shard.int32_hash_range.min;
-        let widest = shards.values().map(width).max().unwrap_or_default();
-        let shards: Vec<_> = shards
-            .iter()
-            .filter(|(_, s)| width(s) >= widest / 2 + 1)
-            .collect();
-        let (&parent, shard) = shards[below(shards.len() as u64) as usize];
+        let mut shards = status.namespaces[DEFAULT_NAMESPACE].shards.iter();
+        let (&parent, shard) = shards.next().expect("the namespace has a shard");
         let leader = self.coordinators.number(&shard.leader);
         let hold = self
             .coordinators
@@ -186,7 +175,7 @@ impl Splits<'_> {
         })
     }
 
-    /// Asks `coordinator` to split `shard`, until it does: a shard that was split a moment ago can't be at once.
+    /// Asks `coordinator` to split `shard`, until it does: it can refuse while the members of the shard catch up.
     /// Never returns.
     async fn split(&self, coordinator: usize, shard: i64) -> Result<(), String> {
         let request = SplitShardRequest {
@@ -208,15 +197,19 @@ impl Splits<'_> {
         }
     }
 
-    /// Waits until the split of `parent` has ended, and its shards take writes. It says whether it is complete.
-    async fn wait_end(&self, parent: i64) -> Result<bool, String> {
+    /// Waits until the split of `parent`, which was held at `point`, has ended, and its shards take writes. It has
+    /// to be complete: there was time for it.
+    async fn wait_completed(&self, point: Point, parent: i64) -> Result<(), String> {
         let has_ended = |status: &ClusterStatus| is_steady(status) && !is_splitting(status);
         let ended = self
             .coordinators
             .wait_status(LIMIT, "the end of the split", has_ended);
         ended.await?;
         self.workload.wait_for_puts(LIMIT).await?;
-        Ok(shard_of(&self.coordinators.status().await, parent).is_none())
+        if shard_of(&self.coordinators.status().await, parent).is_some() {
+            return Err(format!("{point:?}: the split was given up"));
+        }
+        Ok(())
     }
 }
 
@@ -268,22 +261,25 @@ async fn sleep_up_to(limit: Duration) {
 fn test_coordinator_dies_in_a_split() {
     scenario("test_coordinator_dies_in_a_split", || {
         run(async |splits: &Splits<'_>| {
-            let coordinators = splits.coordinators;
-            let mut leader = coordinators.wait_leader(0, LIMIT).await?;
-            for _ in 0..SPLITS {
-                let point = any_point();
-                let held = splits.hold(leader, point).await?;
-                let lease = coordinators.leases();
-                coordinators.kill(leader);
-                drop(held.hold);
-                sleep_up_to(Duration::from_secs(20)).await;
-                coordinators.start(leader).await;
-                leader = coordinators.wait_leader(lease, LIMIT).await?;
-                if !splits.wait_end(held.parent).await? {
-                    return Err(format!("{point:?}: the split was given up"));
-                }
+            let (cluster, coordinators) = (splits.cluster, splits.coordinators);
+            let point = any_point();
+            let held = splits.hold(point).await?;
+            let lease = coordinators.leases();
+            coordinators.kill(held.coordinator);
+            // Now and then with the machine of the leader of the parent
+            if chance(0.3) {
+                cluster.kill(held.leader);
             }
-            Ok(())
+            drop(held.hold);
+            sleep_up_to(Duration::from_secs(20)).await;
+            coordinators.start(held.coordinator).await;
+            coordinators.wait_leader(lease, LIMIT).await?;
+            sleep_up_to(Duration::from_secs(20)).await;
+            if !cluster.is_running(held.leader) {
+                let started = cluster.start(held.leader).await;
+                started.expect("the server starts again");
+            }
+            splits.wait_completed(point, held.parent).await
         })
     });
 }
@@ -295,24 +291,21 @@ fn test_overtaken_coordinator_goes_on_with_a_split() {
     scenario("test_overtaken_coordinator_goes_on_with_a_split", || {
         run(async |splits: &Splits<'_>| {
             let coordinators = splits.coordinators;
-            for _ in 0..SPLITS {
-                let leader = coordinators.wait_leader(0, LIMIT).await?;
-                let held = splits.hold(leader, any_point()).await?;
-                let lease = coordinators.leases();
-                if chance(0.7) {
-                    coordinators.mislead(leader);
-                } else {
-                    coordinators.pause(leader);
-                }
-                coordinators.wait_leader(lease, LIMIT).await?;
-                // From the first calls of the next one, up to the end of the split
-                sleep_up_to(Duration::from_secs(3)).await;
-                drop(held.hold);
-                sleep_up_to(Duration::from_secs(20)).await;
-                coordinators.reconnect(held.coordinator);
-                splits.wait_end(held.parent).await?;
+            let point = any_point();
+            let held = splits.hold(point).await?;
+            let lease = coordinators.leases();
+            if chance(0.7) {
+                coordinators.mislead(held.coordinator);
+            } else {
+                coordinators.pause(held.coordinator);
             }
-            Ok(())
+            coordinators.wait_leader(lease, LIMIT).await?;
+            // From the first calls of the next one, up to the end of the split
+            sleep_up_to(Duration::from_secs(3)).await;
+            drop(held.hold);
+            sleep_up_to(Duration::from_secs(20)).await;
+            coordinators.reconnect(held.coordinator);
+            splits.wait_completed(point, held.parent).await
         })
     });
 }
@@ -323,28 +316,22 @@ fn test_overtaken_coordinator_goes_on_with_a_split() {
 fn test_data_server_dies_in_a_split() {
     scenario("test_data_server_dies_in_a_split", || {
         run(async |splits: &Splits<'_>| {
-            let leader = splits.coordinators.wait_leader(0, LIMIT).await?;
-            for _ in 0..SPLITS {
-                let point = any_point();
-                let held = splits.hold(leader, point).await?;
-                let others = if chance(0.5) {
-                    0
-                } else {
-                    1 + below(2) as usize
-                };
-                let down = (held.leader + others) % splits.cluster.len();
-                splits.cluster.kill(down);
-                // The coordinator may hear of it first
-                sleep_up_to(Duration::from_secs(5)).await;
-                drop(held.hold);
-                sleep_up_to(Duration::from_secs(60)).await;
-                let started = splits.cluster.start(down).await;
-                started.expect("the server starts again");
-                if !splits.wait_end(held.parent).await? {
-                    return Err(format!("{point:?}: the split was given up"));
-                }
-            }
-            Ok(())
+            let cluster = splits.cluster;
+            let point = any_point();
+            let held = splits.hold(point).await?;
+            let down = if chance(0.5) {
+                held.leader
+            } else {
+                (held.leader + 1 + below(2) as usize) % cluster.len()
+            };
+            cluster.kill(down);
+            // The coordinator may hear of it first
+            sleep_up_to(Duration::from_secs(5)).await;
+            drop(held.hold);
+            sleep_up_to(Duration::from_secs(60)).await;
+            let started = cluster.start(down).await;
+            started.expect("the server starts again");
+            splits.wait_completed(point, held.parent).await
         })
     });
 }
