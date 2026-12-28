@@ -282,40 +282,34 @@ async fn a_snapshot_replaces_entries_of_an_earlier_term() {
 /// has every entry tries. The snapshot is refused once it is whole, and its files go.
 #[compio::test]
 async fn a_later_term_refuses_a_snapshot_that_loads() {
-    // The leader says its term, or only its chunks do
-    for said in [1, INVALID_TERM] {
-        simulate(async move |env| {
-            let fc = env.open().await;
-            new_term(&fc, 1).await.unwrap();
-            let chunks = chunks_after(&env, 1, 0..5).await;
-            let loading = Loading::start(&env, &fc, 1, said, &chunks).await;
-            let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&fc, 2)).await;
-            let fenced = fenced.expect("it waits for the snapshot").unwrap();
-            assert_eq!(head(&fenced), (INVALID_TERM, INVALID_OFFSET));
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&fc, 2)).await;
+        let fenced = fenced.expect("it waits for the snapshot").unwrap();
+        assert_eq!(head(&fenced), (INVALID_TERM, INVALID_OFFSET));
 
-            let err = loading.finish().await.unwrap_err();
-            match said {
-                INVALID_TERM => assert!(matches!(err, ShardError::StreamEnded), "{err}"),
-                _ => assert!(
-                    matches!(
-                        err,
-                        ShardError::TermInvalid {
-                            term: 1,
-                            current: 2
-                        }
-                    ),
-                    "{err}"
-                ),
-            }
-            assert!(!has_files(&env, 1).await);
-            assert_eq!(
-                (fc.settled_role().await, fc.term().await),
-                (Role::Fenced, 2)
-            );
-            fc.close().await;
-        })
-        .await;
-    }
+        let err = loading.finish().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::TermInvalid {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert!(!has_files(&env, 1).await);
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Fenced, 2)
+        );
+        fc.close().await;
+    })
+    .await;
 }
 
 /// A member without a term takes the snapshot of any leader. One that got an earlier term meanwhile, from a

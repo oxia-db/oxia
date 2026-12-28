@@ -30,8 +30,7 @@ use crate::state::storage::Storage;
 use crate::state::{ShardState, now_millis};
 use crate::{Role, Shard, ShardControl, ShardLifecycle, SplitRange};
 
-/// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
-/// doesn't say it, as long as the shard is open. The shard then follows the leader, which gets
+/// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, as long as the shard is open. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
@@ -49,7 +48,6 @@ use crate::{Role, Shard, ShardControl, ShardLifecycle, SplitRange};
 ///
 /// - [`ShardError::TermInvalid`]: the snapshot isn't of the term of the shard.
 /// - [`ShardError::StreamAlreadyOpen`]: a stream of the leader is open.
-/// - [`ShardError::StreamEnded`]: a leader that doesn't say its term isn't the one of the shard any more.
 /// - [`ShardError::SnapshotOutdated`]: the shard has gone past the snapshot.
 /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
@@ -62,11 +60,9 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     replies: Replies,
 ) -> Result<(), ShardError> {
     let ctx = shard.inner.tasks.ctx();
-    let came = shard.inner.state.borrow().clone();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
         let _control = shard.inner.control.lock().await;
-        shard.check_same_leader(term, came.as_deref())?;
         let state = shard.state(None).await?;
         // Before the first chunk, which may never come: the leader of an earlier term may be gone
         let current = check_leader(&state, term)?.cloned();
@@ -94,7 +90,6 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let loaded = load(shard, ctx, &mut loader, split, first, &mut requests).await?;
         let _control = shard.inner.control.lock().await;
         let state = shard.state(None).await?;
-        shard.check_same_leader(term, Some(&came))?;
         check_leader(&state, term)?;
         let split = check_leader(&state, chunk_term)?;
         check_snapshot(&state, &came, split, &loaded).await?;
@@ -189,7 +184,7 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     // A member without a term takes any
     let current = state.term();
-    if ![term, current].contains(&INVALID_TERM) && term != current {
+    if current != INVALID_TERM && term != current {
         return Err(ShardError::TermInvalid { term, current });
     }
     Ok(split)

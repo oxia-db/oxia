@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
-use oxia_ds_db::{Database, DatabaseReader, INVALID_TERM};
+use oxia_ds_db::{Database, DatabaseReader};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -213,18 +213,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        let is_streaming = self.is_streaming();
-        if is_streaming && term == INVALID_TERM {
-            // It may be of an earlier leader than the one whose stream is open
-            return Err(ShardError::StreamAlreadyOpen);
-        }
-        if term != INVALID_TERM && term != self.term {
+        if term != self.term {
             return Err(ShardError::TermInvalid {
                 term,
                 current: self.term,
             });
         }
-        if is_streaming {
+        if self.is_streaming() {
             tracing::warn!(
                 namespace = self.shard.inner.namespace,
                 shard = self.shard.inner.id,

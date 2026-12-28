@@ -315,7 +315,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
                         0 => fc.append_until_end(1, None, requests, replies).await,
                         1 => new_term(&fc, 2).await.map(drop),
                         2 => truncate(&fc, 1, 0).await.map(drop),
-                        _ => install(&fc, None, requests, replies).await,
+                        _ => install(&fc, 1, None, requests, replies).await,
                     }
                 })
             };

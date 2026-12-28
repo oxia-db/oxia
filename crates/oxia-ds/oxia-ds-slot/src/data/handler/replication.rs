@@ -30,8 +30,8 @@ use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use oxia_rpc::headers::{
-    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
-    read_split_parent_hash_range, read_term,
+    METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM, read_header, read_header_int64,
+    read_split_hash_range, read_split_parent_hash_range,
 };
 use oxia_stream::{REPLIES, ReplyStream, stream_apart};
 
@@ -177,7 +177,7 @@ impl Head {
     fn read(headers: &HeaderMap) -> Result<Self, Status> {
         let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
         let namespace = read_header(headers, METADATA_NAMESPACE)?;
-        let term = read_term(headers)?;
+        let term = read_header_int64(headers, METADATA_TERM)?;
         let split = match read_split_hash_range(headers)? {
             Some(hash_range) => Some(SplitRange {
                 hash_range,

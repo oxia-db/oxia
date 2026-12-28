@@ -21,7 +21,7 @@ use oxia_ds_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
     write_entry,
 };
-use oxia_ds_db::{Database, DatabaseReader, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_ds_db::{Database, DatabaseReader, INVALID_OFFSET, TermConfig};
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };
@@ -281,7 +281,7 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
         let (shard, files) = env.open_files().await;
         shard.begin(files);
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let install = shard.install_snapshot(INVALID_TERM, split_test_range(), requests, replies);
+        let install = shard.install_snapshot(1, split_test_range(), requests, replies);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         std::mem::forget(shard);

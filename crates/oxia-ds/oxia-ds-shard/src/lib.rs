@@ -371,8 +371,7 @@ pub trait ShardReplication {
     /// - [`ShardError::ChangeFailed`]: the log failed.
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError>;
 
-    /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
-    /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
+    /// Serves the replication stream of the leader of the shard in `term`, as Go's `AppendEntries`: the shard appends the entries
     /// that the leader sends, and acks them once durable, until the stream ends. It returns once the stream has
     /// begun, for the shard to take other calls: the promise is kept as it ends. A stream of the
     /// leader of the term replaces the one it opened before. A leader of the term steps down first.
@@ -383,8 +382,6 @@ pub trait ShardReplication {
     ///
     /// - [`ShardError::NotMember`]: the shard has no term yet.
     /// - [`ShardError::TermInvalid`]: the term isn't the shard's.
-    /// - [`ShardError::StreamAlreadyOpen`]: a leader without a term opens a stream while another is open.
-    /// - [`ShardError::StreamEnded`]: the leader, which doesn't say its term, is an earlier one.
     ///
     /// With the promise:
     ///
@@ -417,7 +414,6 @@ pub trait ShardReplication {
     /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the snapshot's files
     ///   failed.
     /// - [`ShardError::SnapshotOutdated`]: the shard went past the snapshot as it loaded, or leads the term.
-    /// - [`ShardError::StreamEnded`]: the leader, which doesn't say its term, is an earlier one.
     /// - [`ShardError::Closed`]: the shard was closed, or deleted, meanwhile.
     async fn install_snapshot(
         &self,

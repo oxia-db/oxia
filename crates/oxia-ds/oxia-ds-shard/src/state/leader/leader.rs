@@ -18,7 +18,6 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
-use oxia_ds_db::INVALID_TERM;
 use oxia_ds_db::{DatabaseReader, DbReader, feature};
 use oxia_proto::replication::Feature;
 use oxia_stream::{Replies, Requests};
@@ -293,7 +292,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Lea
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        if term != INVALID_TERM && term != self.inner.term {
+        if term != self.inner.term {
             return Err(ShardError::TermInvalid {
                 term,
                 current: self.inner.term,

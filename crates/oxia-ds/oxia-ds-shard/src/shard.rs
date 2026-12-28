@@ -329,29 +329,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }),
         }
     }
-
-    /// Checks that a stream or a snapshot of a leader that doesn't say its `term`, and that came as the shard
-    /// was in the state `came`, isn't of an earlier leader. It is if the shard has a later term since, or
-    /// leads: a leader calls this member only once the coordinator has had the answer to the new term. If the
-    /// files weren't open as it came, and are now, nothing tells: its leader comes again.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::StreamEnded`]: it is.
-    pub(crate) fn check_same_leader(
-        &self,
-        term: i64,
-        came: Option<&ShardState<F, R>>,
-    ) -> Result<(), ShardError> {
-        let now = self.inner.state.borrow();
-        let now = now.as_deref();
-        let leads = |state: Option<&ShardState<F, R>>| matches!(state, Some(ShardState::Leader(_)));
-        let is_later = now.map(ShardState::term) > came.map(ShardState::term);
-        if term == INVALID_TERM && (is_later || leads(now) && !leads(came)) {
-            return Err(ShardError::StreamEnded);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

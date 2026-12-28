@@ -24,7 +24,6 @@ use std::cell::Cell;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
-use oxia_ds_db::INVALID_TERM;
 use oxia_ds_db::{Database, DatabaseReader, INVALID_OFFSET, Term, TermConfig};
 use oxia_proto::replication::{EntryId, Feature};
 use oxia_stream::{Replies, Requests};
@@ -155,7 +154,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fen
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        if term != INVALID_TERM && term != self.term {
+        if term != self.term {
             return Err(ShardError::TermInvalid {
                 term,
                 current: self.term,

@@ -24,7 +24,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
-use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_ds_db::INVALID_OFFSET;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
@@ -184,7 +184,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
         let shard = self.shard.clone();
         let _timer = shard.inner.append_latency.timer();
-        if request.term != INVALID_TERM && request.term != self.term {
+        if request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::TermInvalid { term, current });
         }

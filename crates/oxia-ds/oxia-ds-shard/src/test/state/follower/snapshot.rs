@@ -156,7 +156,7 @@ async fn test_follower_failed_snapshot_install() {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = fc.clone();
-            spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, 1, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
         a_chunk_is_loaded(&env).await;
@@ -207,7 +207,7 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let installing = {
                 let fc = fc.clone();
-                spawn(async move { install(&fc, None, requests, replies).await })
+                spawn(async move { install(&fc, 1, None, requests, replies).await })
             };
             leader.send(chunks[0].encode_to_vec()).await;
             a_chunk_is_loaded(&env).await;
@@ -286,7 +286,7 @@ async fn test_follower_delete_ends_the_install_of_a_snapshot() {
         let (_leader, requests, replies) = LocalClient::open(AHEAD);
         let installing = {
             let fc = fc.clone();
-            spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, 1, None, requests, replies).await })
         };
         oxia_rt::sleep(Duration::from_millis(10)).await;
 
@@ -325,7 +325,7 @@ async fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_c
 }
 
 /// A term before the shard's ends nothing, even if it comes before the shard knows its own, as it
-/// opens for a leader that doesn't say its term. Not in the Go tests.
+/// opens for the leader of a later one. Not in the Go tests.
 #[compio::test]
 async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
     simulate(async |env| {
@@ -333,7 +333,7 @@ async fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
         let chunks = env.snapshot_chunks(5).await;
         let fc = env.shard();
         let (_leader, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let installing = install(&fc, None, requests, replies);
+        let installing = install(&fc, 5, None, requests, replies);
         let (installed, late) = tokio::join!(biased; installing, new_term(&fc, 4));
         installed.unwrap();
         let err = late.unwrap_err();
@@ -419,7 +419,7 @@ async fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = fc.clone();
-            spawn(async move { install(&fc, None, requests, replies).await })
+            spawn(async move { install(&fc, 1, None, requests, replies).await })
         };
         caller.send(Bytes::from_static(&[0xff])).await;
         let err = install.await.unwrap().unwrap_err();
@@ -580,7 +580,7 @@ fn crash_as_it_installs(last: i64) {
             // The leader of the next term doesn't have all of them
             new_term(&shard, 2).await.unwrap();
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let install = shard.install_snapshot(INVALID_TERM, None, requests, replies);
+            let install = shard.install_snapshot(2, None, requests, replies);
             let installed = env.fs.stop_at(n, install).await;
             acknowledged = installed.is_some();
             env.fs.crash();
@@ -707,7 +707,7 @@ async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails(
         new_term(&fc, 1).await.unwrap();
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         drop(caller);
-        let err = install(&fc, None, requests, replies).await.unwrap_err();
+        let err = install(&fc, 1, None, requests, replies).await.unwrap_err();
         assert!(
             matches!(
                 &err,

@@ -43,10 +43,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        let (shard, came) = (self.clone(), self.inner.state.borrow().clone());
+        let shard = self.clone();
         let started = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            shard.check_same_leader(term, came.as_deref())?;
             shard
                 .state(None)
                 .await?

@@ -18,7 +18,7 @@ use super::fixtures::*;
 use crate::Role;
 use crate::error::ShardError;
 use oxia_ds_db::tests::record_term;
-use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_ds_db::{Database, INVALID_OFFSET, TermConfig};
 
 #[compio::test]
 async fn test_follower_duplicate_entry_ack_after_reconnect() {
@@ -112,7 +112,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
 
-        let stream = env.append_entries(&fc, INVALID_TERM);
+        let stream = env.append_entries(&fc, 5);
         stream
             .add_request(add_request(1, 0, &[("a", "1"), ("b", "1")], INVALID_OFFSET))
             .await;
@@ -130,7 +130,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         assert_eq!(fc.settled_role().await, Role::Fenced);
         assert_eq!(fc.term().await, 5);
 
-        let stream = env.append_entries(&fc, INVALID_TERM);
+        let stream = env.append_entries(&fc, 5);
         stream
             .add_request(add_request(5, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
             .await;
@@ -140,7 +140,7 @@ async fn test_follower_controller_reject_entries_with_different_term() {
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
 
         let fc = env.open().await;
-        let stream = env.append_entries(&fc, INVALID_TERM);
+        let stream = env.append_entries(&fc, 5);
         stream
             .add_request(add_request(6, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
             .await;
@@ -229,30 +229,24 @@ async fn test_follower_controller_append_entries_replaces_stale_stream() {
 
 #[compio::test]
 async fn test_follower_controller_append_entries_keeps_stream_of_current_term() {
-    for stream_term in [1, INVALID_TERM] {
-        simulate(async move |env| {
-            let fc = env.open().await;
-            new_term(&fc, 2).await.unwrap();
-            let current = env.append_entries(&fc, 2);
-            env.eventually(async || is_streaming(&fc).await).await;
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        let current = env.append_entries(&fc, 2);
+        env.eventually(async || is_streaming(&fc).await).await;
 
-            let stale = env.append_entries(&fc, stream_term);
-            let err = stale.join().await.unwrap_err();
-            if stream_term == 1 {
-                assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
-            } else {
-                assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
-            }
+        let stale = env.append_entries(&fc, 1);
+        let err = stale.join().await.unwrap_err();
+        assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
 
-            current
-                .add_request(add_request(2, 0, &[("a", "0")], INVALID_OFFSET))
-                .await;
-            assert_eq!(current.get_response().await, 0);
-            fc.close().await;
-            assert!(matches!(current.join().await, Err(ShardError::StreamEnded)));
-        })
-        .await;
-    }
+        current
+            .add_request(add_request(2, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(current.get_response().await, 0);
+        fc.close().await;
+        assert!(matches!(current.join().await, Err(ShardError::StreamEnded)));
+    })
+    .await;
 }
 
 #[compio::test]
@@ -371,7 +365,7 @@ async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
         sender.await.unwrap();
         drop(caller);
 
-        let err = install(&fc, None, requests, replies).await.unwrap_err();
+        let err = install(&fc, 1, None, requests, replies).await.unwrap_err();
         let context = "failed to send snapshot response";
         assert!(
             matches!(&err, ShardError::ChangeFailed { context: c, .. } if c == context),

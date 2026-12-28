@@ -228,47 +228,6 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
     .await;
 }
 
-/// A stream or a snapshot of a leader that doesn't say its term, and that waits as this member becomes a
-/// leader, or gets a later term, is of an earlier leader: it ends, rather than take a place in the later term,
-/// whose leader could then not truncate the log.
-#[compio::test]
-async fn a_change_of_the_leader_ends_the_calls_without_a_term_that_wait() {
-    simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        let electing = elect(&env, &lc).await;
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut streaming = pin!(lc.append_until_end(INVALID_TERM, None, requests, replies));
-        assert!(poll_now(streaming.as_mut()).is_pending());
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut installing = pin!(lc.install_snapshot(INVALID_TERM, None, requests, replies));
-        assert!(poll_now(installing.as_mut()).is_pending());
-        oxia_rt::sleep(Duration::from_millis(10)).await;
-        commit(&env);
-        electing.await.unwrap().unwrap();
-        for ended in [streaming.await, installing.await] {
-            let err = ended.unwrap_err();
-            assert!(matches!(err, ShardError::StreamEnded), "{err}");
-        }
-        assert_eq!(lc.settled_role().await, Role::Leader);
-
-        let mut fencing = pin!(new_term(&lc, 3));
-        assert!(poll_now(fencing.as_mut()).is_pending());
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let streaming = lc.append_until_end(INVALID_TERM, None, requests, replies);
-        let (_deposed, requests, replies) = LocalClient::open(1);
-        let installing = lc.install_snapshot(INVALID_TERM, None, requests, replies);
-        let (streamed, installed, fenced) = tokio::join!(streaming, installing, fencing);
-        fenced.unwrap();
-        for ended in [streamed, installed] {
-            let err = ended.unwrap_err();
-            assert!(matches!(err, ShardError::StreamEnded), "{err}");
-        }
-        lc.truncate(3, 1).await.unwrap();
-        lc.close().await;
-    })
-    .await;
-}
-
 /// A snapshot whose leader sends no chunk, as it may be gone, holds up nothing: not the status, nor a
 /// change of the shard, nor the next one.
 #[compio::test]

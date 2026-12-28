@@ -21,8 +21,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::{TryStreamExt, stream};
+use oxia_ds_db::INVALID_OFFSET;
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
-use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_ds_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
 use oxia_stream::LocalClient;
@@ -104,8 +104,7 @@ async fn test_shards_director_get_or_create_follower() {
     .await;
 }
 
-/// A leader steps down for a stream, or a snapshot, of another leader of its term, or of one
-/// that doesn't say its term.
+/// A leader steps down for a stream, or a snapshot, of another leader of its term.
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_for_a_stream() {
     simulate(async |env| {
@@ -137,15 +136,15 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
         );
         assert_eq!(sd.settled_role().await, Role::Leader);
 
-        for term in [2, INVALID_TERM] {
-            replicate(term).await.unwrap();
+        for _ in 0..2 {
+            replicate(2).await.unwrap();
             assert_eq!(
                 (sd.settled_role().await, sd.term().await),
                 (Role::Fenced, 2)
             );
             lead_again(&sd, 2).await.unwrap();
             // It leads until a snapshot is whole
-            install(term).await.unwrap();
+            install(2).await.unwrap();
             assert_eq!(
                 (sd.settled_role().await, sd.term().await),
                 (Role::Leader, 2)
