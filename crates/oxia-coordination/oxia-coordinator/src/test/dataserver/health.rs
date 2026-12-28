@@ -492,7 +492,7 @@ async fn test_data_server_controller_new_controller_reports_running_gauge() {
         let value = series.next().map(|line| line.rsplit(' ').next().unwrap());
         value.map(str::to_owned)
     };
-    let running = || value_of("oxia_coordinator_node_running");
+    let running = || value_of("oxia_coordinator_node_running_count");
     eventually(|| server.handshakes() > 0).await;
     assert_eq!(running().as_deref(), Some("0"));
 
@@ -503,7 +503,7 @@ async fn test_data_server_controller_new_controller_reports_running_gauge() {
     server.health.set(Ok(ServingStatus::NOT_SERVING));
     eventually(|| !controller.is_available()).await;
     assert_eq!(running().as_deref(), Some("0"));
-    let failed = value_of("oxia_coordinator_node_health_checks_failed");
+    let failed = value_of("oxia_coordinator_node_health_checks_failed_count");
     assert_eq!(failed.as_deref(), Some("1"));
 
     // One that drains doesn't run, available or not
