@@ -15,6 +15,7 @@
 //! The tests of a shard's close, and of the calls to a closed shard.
 
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
@@ -22,7 +23,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{NewTermConfig, ShardControl, ShardReplication};
+use crate::{NewTermConfig, ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -140,6 +141,43 @@ async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
         sd.close().await;
         assert!(weak.upgrade().is_none());
         assert!(!sd.settle().await, "its files are open");
+    })
+    .await;
+}
+
+/// A server that is dropped without its close, as by a panic or a simulated crash, drops its director: the
+/// shards refuse their calls at once, and count no more as leaders, and their files go with their last tasks.
+/// A handle that is dropped ends nothing.
+#[compio::test]
+async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let role_counts = Rc::clone(&sd.inner.role_counts);
+        drop(sd);
+        let sd = env.director.get(1).unwrap();
+        sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
+        assert_eq!(role_counts.leaders.get(), 1);
+        let db = sd.db().await.unwrap().downgrade();
+        assert!(db.upgrade().is_some());
+
+        drop(env);
+        assert_eq!(role_counts.leaders.get(), 0);
+        for err in [
+            sd.reading().await.unwrap_err(),
+            sd.new_term(Some(2), None).await.unwrap_err(),
+            sd.get_status().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        let shard = Rc::downgrade(&sd.inner);
+        drop(sd);
+        let gone = async {
+            while db.upgrade().is_some() || shard.strong_count() > 0 {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let gone = oxia_rt::timeout(Duration::from_secs(5), gone).await;
+        gone.expect("neither the files nor the shard stay");
     })
     .await;
 }
