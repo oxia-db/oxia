@@ -20,10 +20,13 @@ use std::time::{Duration, Instant};
 use oxia_error::Code;
 use oxia_metadata::{MemoryProvider, MetadataProvider};
 use oxia_metrics::MetricOptions;
+use oxia_proto::io::oxia::proto::v1::{
+    ClusterStatus, CreateNamespaceRequest, CreateNamespaceResponse, Namespace,
+};
 use oxia_tls::TlsOptions;
 
 use crate::config::{Config, PROVIDER_CONFIGMAP, PROVIDER_FILE};
-use crate::tests::fixtures::{Fixture, boot, is_free, run};
+use crate::tests::fixtures::{Fixture, boot, is_free, namespace, run};
 use crate::{CancellationToken, Coordinator};
 
 #[compio::test]
@@ -136,8 +139,8 @@ async fn test_new_in_a_context_that_has_ended() {
     let coordinator = fixture.coordinator(ctx, fixture.config());
     run(coordinator).await.unwrap();
     // Nobody has led
-    let config: oxia_proto::io::oxia::proto::v1::ClusterStatus = fixture.stored().await;
-    assert!(config.instance_id.is_empty());
+    let status: ClusterStatus = fixture.stored().await;
+    assert!(status.instance_id.is_empty());
 }
 
 /// A standby coordinator serves its metrics while it waits for the leadership, and reports whether it holds
@@ -168,8 +171,8 @@ async fn test_new_serves_metrics_as_standby() {
     assert!(is_free(&address));
 }
 
-/// Its files are there again for the next coordinator, and a configuration that can't be read keeps the
-/// coordinator from leading, not from serving, until someone repairs it.
+/// Its files are there for the next coordinator. A configuration that can't be read keeps the first one from
+/// leading, but not from serving, until someone repairs it.
 #[compio::test]
 async fn test_new_on_files() {
     let fixture = Fixture::new();
@@ -185,7 +188,8 @@ async fn test_new_on_files() {
     let first = boot(config.clone(), Coordinator::new).await;
     let refusal = first.refusal().await.unwrap();
     assert_eq!(refusal.code(), Code::Unavailable);
-    std::fs::write(&path, "servers: [{ public: 'a:1', internal: 'a:2' }]\n").unwrap();
+    let servers = "servers: [{ public: 'a:1', internal: 'a:2' }]\n";
+    std::fs::write(&path, servers).unwrap();
     first.wait_until_it_leads().await;
     // The lock on the file has one leader at a time
     let mut standby = config.clone();
@@ -197,6 +201,35 @@ async fn test_new_on_files() {
     standby.wait_until_it_leads().await;
     let status = std::fs::read_to_string(dir.0.join("cluster-status.json")).unwrap();
     assert!(status.contains("instanceId: "), "{status}");
+
+    // Once the file is broken, the admins still see the last configuration, and change nothing on top of it
+    std::fs::write(&path, "servers: [").unwrap();
+    let request = CreateNamespaceRequest {
+        namespace: Namespace {
+            key_sorting: "natural".to_owned(),
+            ..namespace("default", 1, 1)
+        }
+        .into(),
+        ..Default::default()
+    };
+    let create = || standby.call::<CreateNamespaceResponse>("CreateNamespace", &request);
+    let start = Instant::now();
+    loop {
+        let refused = create().await.unwrap_err();
+        if refused.code() == Code::Internal {
+            let expected = "the Configuration isn't valid";
+            assert!(refused.message().contains(expected), "{refused}");
+            break;
+        }
+        // The coordinator hasn't heard of the change yet, but nothing is stored over it
+        assert_eq!(refused.code(), Code::Aborted, "{refused}");
+        assert!(start.elapsed() < Duration::from_secs(30));
+        oxia_rt::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(standby.refusal().await.map(|refusal| refusal.code()), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "servers: [");
+    std::fs::write(&path, servers).unwrap();
+    create().await.unwrap();
     standby.close().await.unwrap();
 }
 

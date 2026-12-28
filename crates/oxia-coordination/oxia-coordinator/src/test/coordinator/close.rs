@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant};
 
 use oxia_metadata::error::MetadataError;
-use oxia_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider, Version, Versioned};
+use oxia_metadata::{Document, MemoryProvider, MetadataProvider, Version, Versioned};
 
 use crate::rpc::tests::FakeDataServers;
 use crate::tests::fixtures::{Fixture, boot, is_free};
@@ -84,7 +84,9 @@ async fn test_coordinator_drop_closes() {
 #[compio::test]
 async fn test_coordinator_panics_once_its_slot_fails() {
     let fixture = Fixture::new();
-    let store = MemoryStore::new();
+    let holder = MemoryProvider::new(&fixture.store, "holder");
+    holder.become_leader().await.unwrap();
+    let store = fixture.store.clone();
     let coordinator = boot(fixture.config(), |ctx, config| {
         Coordinator::with_providers(
             ctx,
@@ -123,7 +125,7 @@ impl MetadataProvider for BuggyProvider {
     }
 
     async fn become_leader(&self) -> Result<(), MetadataError> {
-        std::future::pending().await
+        self.0.become_leader().await
     }
 
     async fn leadership_lost(&self) {
