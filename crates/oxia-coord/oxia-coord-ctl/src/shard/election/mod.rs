@@ -15,6 +15,53 @@
 //! The election of the leader of a shard in a new term, as `controller/shard/election` is in Go.
 //! `tlaplus/OxiaReplication.tla` models it.
 //!
+//! # The steps
+//!
+//! ```text
+//!            +----------------------+
+//!            | 1. new term          |--x ShardNotElectable: the shard is being deleted,
+//!            |    (`term`)          |    or the parent of a split past the point of no
+//!            |    stores term+1,    |    return, or in a split while its ensemble changes,
+//!            |    status Election   |    or its pending change isn't of its ensemble
+//!            +----------------------+
+//!                       |                the change of the ensemble, if any, is made on what
+//!                       |                the election has from here on, not on what is stored
+//!            +----------------------+
+//!            | 2. pin the features  |    those that the whole ensemble supports, and those that
+//!            |                      |    an election that failed found enabled
+//!            +----------------------+
+//!                       |
+//!            +----------------------+
+//!            | 3. fence (`fence`)   |--x QuorumMissing: no majority of the ensemble, or not half,
+//!            |    NewTerm to the    |    rounded up, of the one before a pending change, which has
+//!            |    ensemble, and to  |    `from` instead of `to`
+//!            |    `from` of a       |
+//!            |    pending change    |
+//!            +----------------------+
+//!                       |
+//!            +----------------------+
+//!            | 4. check the features|--x an enabled feature isn't pinned, which the next election
+//!            |    (`pinned`)        |    pins, or a member doesn't support one
+//!            +----------------------+
+//!                       |
+//!            +----------------------+
+//!            | 5. choose the leader |    the fenced member with the highest head entry, which has
+//!            |    (`choice`)        |    every committed entry
+//!            +----------------------+
+//!                       |
+//!            +----------------------+
+//!            | 6. store it          |    with the ensemble and its change, before the leader is
+//!            |    status SteadyState|    told: if 7 fails, the next election starts from them
+//!            +----------------------+
+//!                       |
+//!            +----------------------+
+//!            | 7. BecomeLeader      |    the other fenced members of the ensemble follow
+//!            +----------------------+
+//! ```
+//!
+//! A step that fails (x) fails the election, and another one starts from what is stored, a second later,
+//! unless the shard can't be elected.
+//!
 //! # A change of the ensemble
 //!
 //! It replaces one member of the ensemble, `from`, with `to`, and stays pending in the status. A committed
@@ -38,6 +85,9 @@
 //!   `to` is deleted.
 
 mod choice;
+mod election;
 mod fence;
 mod pinned;
 mod term;
+
+pub(super) use self::term::registered;

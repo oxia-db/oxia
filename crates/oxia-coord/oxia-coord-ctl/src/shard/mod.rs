@@ -14,29 +14,45 @@
 
 //! The controller of a shard, as `oxiad/coordinator/controller/shard` is in Go: it elects the leader of the
 //! shard, changes the members of its ensemble, splits it, and deletes it.
+//!
+//! A [`ShardController`] has a method for each change. There is no event loop, and no state of its own: what
+//! the shard is, is in the stored status. The changes of a shard take turns, in the order in which they
+//! came, and each looks at the status as it is by then. The shards don't wait for each other:
+//!
+//! ```text
+//! the owner: a data server failed,
+//!   or has another address
+//!              |
+//!              v
+//!            the turn, one change of the shard at a time (`shard_controller`)
+//!              |
+//!              v
+//!            the election (`election`)
+//! ```
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod election;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod ensemble;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
+mod features;
 mod metrics;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod shard_controller;
 
-use self::shard_controller::ShardController;
+pub use self::shard_controller::{ShardController, ShardPeriods};
+
+use crate::feature::Features;
+
+/// What a [`ShardController`] asks of its owner, and what it tells it, as Go's `ShardEventListener` and
+/// `feature.Supplier`.
+///
+/// The controller calls it from its tasks, which its [close](ShardController::close) waits for: an owner
+/// that closes the controller on one of these calls does so in a task of its own.
+pub trait ShardOwner {
+    /// The features that the data server of this name supports: none before its first handshake, and `None`
+    /// if the coordinator has no such data server.
+    fn supported_features(&self, data_server: &str) -> Option<Features>;
+
+    /// A leader was elected for `shard`, and is stored: the assignments change.
+    fn leader_elected(&self, shard: i64);
+}
 
 #[cfg(test)]
 #[path = "../test/shard/mod.rs"]

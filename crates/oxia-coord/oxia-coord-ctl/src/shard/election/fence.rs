@@ -16,6 +16,7 @@
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use oxia_coord_metadata::MetadataProvider;
 use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata};
 use oxia_proto::replication::{EntryId, NewTermRequest, NewTermResponse};
 use tracing::{debug, info, warn};
@@ -51,7 +52,7 @@ pub(super) struct FencedMember {
     pub(super) commit_offset: Option<i64>,
 }
 
-impl<C: CoordinationProvider> ShardController<C> {
+impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// Fences the members of `shard`, and the one that its pending change removes, with `request`. Once there
     /// is a [quorum](is_quorum) of them, the others get a little time more, to include all the healthy ones.
     pub(in crate::shard) async fn fence(
