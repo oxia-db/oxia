@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use compio_sim::rand::below;
 use oxia_integration::{
-    Cluster, Coordinators, Method, Step, Workload, is_steady, namespace, scenario,
+    Cluster, Coordinators, Loss, Method, Step, Workload, is_steady, namespace, scenario,
 };
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{ClusterStatus, DataServerState, ShardMetadata};
@@ -106,6 +106,24 @@ impl Point {
     }
 }
 
+/// The points of a change of members, in their order.
+const CHANGE: [Point; 6] = [
+    Point::NewTermStored,
+    Point::Fenced,
+    Point::Change,
+    Point::ChangeStored,
+    Point::Led,
+    Point::CaughtUp,
+];
+
+/// The points of a drain, in their order.
+const DRAIN: [Point; 4] = [
+    Point::Draining,
+    Point::CopyDeleted,
+    Point::Drained,
+    Point::DrainedStored,
+];
+
 fn shards(status: &ClusterStatus) -> impl Iterator<Item = (i64, &ShardMetadata)> {
     let namespaces = status.namespaces.values();
     let shards = namespaces.flat_map(|namespace| &namespace.shards);
@@ -122,14 +140,16 @@ fn state_of(status: &ClusterStatus, name: &str) -> Option<DataServerState> {
 #[test]
 fn test_coordinator_dies_in_a_change_of_members() {
     scenario("test_coordinator_dies_in_a_change_of_members", || {
-        replace_data_servers(&[
-            Point::NewTermStored,
-            Point::Fenced,
-            Point::Change,
-            Point::ChangeStored,
-            Point::Led,
-            Point::CaughtUp,
-        ])
+        replace_data_servers(&CHANGE, &[Loss::Killed])
+    });
+}
+
+/// As [`test_coordinator_dies_in_a_change_of_members`], but the coordinator goes on with the change once the next one
+/// leads: as after a pause, or as if it still led.
+#[test]
+fn test_overtaken_change_of_members() {
+    scenario("test_overtaken_change_of_members", || {
+        replace_data_servers(&CHANGE, &[Loss::Paused, Loss::Misled])
     });
 }
 
@@ -138,19 +158,22 @@ fn test_coordinator_dies_in_a_change_of_members() {
 #[test]
 fn test_coordinator_dies_in_a_drain() {
     scenario("test_coordinator_dies_in_a_drain", || {
-        replace_data_servers(&[
-            Point::Draining,
-            Point::CopyDeleted,
-            Point::Drained,
-            Point::DrainedStored,
-        ])
+        replace_data_servers(&DRAIN, &[Loss::Killed])
     });
 }
 
-/// Has a data server take the place of another one for each of `points`, where the coordinator that leads dies. One of
-/// the two data servers can die with it: the one that joins is back later, and the one that leaves is drained without
-/// it.
-async fn replace_data_servers(points: &[Point]) -> Vec<String> {
+/// As [`test_overtaken_change_of_members`], in a drain.
+#[test]
+fn test_overtaken_drain() {
+    scenario("test_overtaken_drain", || {
+        replace_data_servers(&DRAIN, &[Loss::Paused, Loss::Misled])
+    });
+}
+
+/// Has a data server take the place of another one for each of `points`, where the coordinator that leads loses the
+/// leadership by one of `losses`. One of the two data servers can die then: the one that joins is back later, and the
+/// one that leaves is drained without it.
+async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> {
     let cluster = Cluster::new(4, NonZeroUsize::MIN);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, 2).await;
@@ -191,13 +214,12 @@ async fn replace_data_servers(points: &[Point]) -> Vec<String> {
             let reached = hold.reached(LIMIT).await;
             reached.map_err(|failure| format!("{point:?}: {failure}"))?;
             lease = coordinators.leases();
-            coordinators.kill(leader);
-            drop(hold);
             let down = [Some(joins), Some(leaves), None][below(3) as usize];
             if let Some(down) = down {
                 cluster.kill(down);
             }
-            coordinators.start(leader).await;
+            let loss = losses[below(losses.len() as u64) as usize];
+            coordinators.lose(leader, hold, loss, LIMIT).await?;
 
             if down == Some(joins) {
                 sleep_up_to(Duration::from_secs(60)).await;
@@ -207,7 +229,9 @@ async fn replace_data_servers(points: &[Point]) -> Vec<String> {
                 state_of(status, &name) == Some(DataServerState::DATA_SERVER_STATE_DRAINED)
             });
             let drained = drained.await;
-            drained.map_err(|failure| format!("{point:?}, with {down:?} down: {failure}"))?;
+            drained.map_err(|failure| {
+                format!("{loss:?} at {point:?}, with {down:?} down: {failure}")
+            })?;
             if down == Some(leaves) {
                 cluster
                     .start(leaves)

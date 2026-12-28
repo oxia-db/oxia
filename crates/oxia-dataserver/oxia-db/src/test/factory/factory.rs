@@ -182,7 +182,6 @@ async fn test_factory_new_kv_fails_when_marker_cannot_be_created() {
         // After the backup, the marks of a removal and of an install, the marker and the files of
         // the directory were looked for, and the directory that holds it all
         fs.fail_at(7);
-        fs.fail_at(6);
         let err = factory
             .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
             .await

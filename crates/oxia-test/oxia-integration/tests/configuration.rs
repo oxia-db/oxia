@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use compio_sim::rand::{below, chance};
 use oxia_integration::{
-    Cluster, Coordinators, Method, Step, Workload, is_steady, namespace, scenario,
+    Cluster, Coordinators, Loss, Method, Step, Workload, is_steady, namespace, scenario,
 };
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
@@ -84,6 +84,15 @@ fn shards_of(status: &ClusterStatus) -> BTreeSet<i64> {
     shards.copied().collect()
 }
 
+/// The ids of the shards of [`NAMESPACES`] that aren't being deleted.
+fn kept_shards(status: &ClusterStatus) -> BTreeSet<i64> {
+    let namespaces = NAMESPACES.iter();
+    let namespaces = namespaces.filter_map(|name| status.namespaces.get(*name));
+    let shards = namespaces.flat_map(|namespace| &namespace.shards);
+    let kept = shards.filter(|(_, shard)| shard.status != ShardStatus::Deleting);
+    kept.map(|(id, _)| *id).collect()
+}
+
 fn add_namespaces(config: &mut ClusterConfiguration) {
     // One with replicas everywhere, and one without
     let replicas = [3, 2];
@@ -99,82 +108,99 @@ fn remove_namespaces(config: &mut ClusterConfiguration) {
         .retain(|namespace| is_kept(&namespace.name));
 }
 
-/// Two namespaces are made and deleted, and the coordinator dies at each point of the deletion. A data server can be
-/// down for a while, and the namespaces can be there again before they are gone: with other shards.
+/// The coordinator dies at each point of the deletion of two namespaces, and the next one ends it.
 #[test]
 fn test_coordinator_dies_in_a_deletion() {
-    scenario("test_coordinator_dies_in_a_deletion", || async move {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
-        cluster.start_all().await.expect("the servers start");
-        let coordinators = Coordinators::new(&cluster, 2).await;
-        coordinators
-            .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 2, 3)))
-            .await;
-        coordinators.start_all().await;
-        let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
-        let deletions = async {
-            let mut lease = 0;
-            for point in [
-                Point::Deleting,
-                Point::CopyDeleted,
-                Point::ShardDeleted,
-                Point::NamespaceDeleted,
-            ] {
-                let leader = coordinators.wait_leader(lease, LIMIT).await?;
-                coordinators.configure(add_namespaces).await;
-                let made = coordinators.wait_status(LIMIT, "the namespaces", |status| {
-                    shards_of(status).len() == 4 && is_steady(status)
-                });
-                made.await?;
-                workload.wait_for_puts(LIMIT).await?;
-
-                let shards = shards_of(&coordinators.status().await);
-                let at = shards.clone();
-                let hold = coordinators.hold(leader, move |step| point.is_at(step, &at));
-                coordinators.configure(remove_namespaces).await;
-                let reached = hold.reached(LIMIT).await;
-                reached.map_err(|failure| format!("{point:?}: {failure}"))?;
-                lease = coordinators.leases();
-                coordinators.kill(leader);
-                drop(hold);
-                let down = chance(0.5).then(|| below(cluster.len() as u64) as usize);
-                if let Some(down) = down {
-                    cluster.kill(down);
-                }
-                coordinators.start(leader).await;
-                let is_back = chance(0.5);
-                if is_back {
-                    sleep_up_to(Duration::from_secs(20)).await;
-                    coordinators.configure(add_namespaces).await;
-                }
-                sleep_up_to(Duration::from_secs(20)).await;
-                if let Some(down) = down {
-                    cluster.start(down).await.expect("the server starts again");
-                }
-                if is_back {
-                    let made = coordinators.wait_status(LIMIT, "the namespaces again", |status| {
-                        let now = shards_of(status);
-                        now.len() == 4 && now.is_disjoint(&shards) && is_steady(status)
-                    });
-                    made.await
-                        .map_err(|failure| format!("{point:?}: {failure}"))?;
-                    coordinators.configure(remove_namespaces).await;
-                }
-                let gone = coordinators.wait_status(LIMIT, "the end of the namespaces", |status| {
-                    let mut names = NAMESPACES.iter();
-                    names.all(|name| !status.namespaces.contains_key(*name))
-                });
-                gone.await
-                    .map_err(|failure| format!("{point:?}: {failure}"))?;
-                workload.wait_for_puts(LIMIT).await?;
-            }
-            Ok::<_, String>(())
-        };
-        let mut failures = Vec::new();
-        failures.extend(workload.during(deletions).await.err());
-        failures.extend(coordinators.verify(&workload, LIMIT).await);
-        failures
+    scenario("test_coordinator_dies_in_a_deletion", || {
+        delete_namespaces(&[Loss::Killed])
     });
+}
+
+/// As [`test_coordinator_dies_in_a_deletion`], but the coordinator goes on with the deletion once the next one leads:
+/// as after a pause, or as if it still led.
+#[test]
+fn test_overtaken_deletion() {
+    scenario("test_overtaken_deletion", || {
+        delete_namespaces(&[Loss::Paused, Loss::Misled])
+    });
+}
+
+/// Makes two namespaces and deletes them, and the coordinator loses the leadership by one of `losses` at each point of
+/// the deletion. A data server can be down for a while then, and the namespaces can be there again before they are
+/// gone: with other shards than those that were being deleted.
+async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
+    let cluster = Cluster::new(3, NonZeroUsize::MIN);
+    cluster.start_all().await.expect("the servers start");
+    let coordinators = Coordinators::new(&cluster, 2).await;
+    coordinators
+        .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 2, 3)))
+        .await;
+    coordinators.start_all().await;
+    let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
+    let deletions = async {
+        let mut lease = 0;
+        for point in [
+            Point::Deleting,
+            Point::CopyDeleted,
+            Point::ShardDeleted,
+            Point::NamespaceDeleted,
+        ] {
+            let leader = coordinators.wait_leader(lease, LIMIT).await?;
+            coordinators.configure(add_namespaces).await;
+            let made = coordinators.wait_status(LIMIT, "the namespaces", |status| {
+                shards_of(status).len() == 4 && is_steady(status)
+            });
+            made.await?;
+            workload.wait_for_puts(LIMIT).await?;
+
+            let shards = shards_of(&coordinators.status().await);
+            let at = shards.clone();
+            let hold = coordinators.hold(leader, move |step| point.is_at(step, &at));
+            coordinators.configure(remove_namespaces).await;
+            let reached = hold.reached(LIMIT).await;
+            reached.map_err(|failure| format!("{point:?}: {failure}"))?;
+            lease = coordinators.leases();
+            let down = chance(0.5).then(|| below(cluster.len() as u64) as usize);
+            if let Some(down) = down {
+                cluster.kill(down);
+            }
+            let loss = losses[below(losses.len() as u64) as usize];
+            coordinators.lose(leader, hold, loss, LIMIT).await?;
+            let failed = |failure| format!("{loss:?} at {point:?}, with {down:?} down: {failure}");
+
+            let is_back = chance(0.5);
+            let mut deleted = BTreeSet::new();
+            if is_back {
+                sleep_up_to(Duration::from_secs(20)).await;
+                // One whose deletion isn't stored yet can stay as it is
+                deleted = &shards - &kept_shards(&coordinators.status().await);
+                coordinators.configure(add_namespaces).await;
+            }
+            sleep_up_to(Duration::from_secs(20)).await;
+            if let Some(down) = down {
+                cluster.start(down).await.expect("the server starts again");
+            }
+            if is_back {
+                let made = coordinators.wait_status(LIMIT, "the namespaces again", |status| {
+                    let now = shards_of(status);
+                    now.len() == 4 && now.is_disjoint(&deleted) && is_steady(status)
+                });
+                made.await.map_err(failed)?;
+                coordinators.configure(remove_namespaces).await;
+            }
+            let gone = coordinators.wait_status(LIMIT, "the end of the namespaces", |status| {
+                let mut names = NAMESPACES.iter();
+                names.all(|name| !status.namespaces.contains_key(*name))
+            });
+            gone.await.map_err(failed)?;
+            workload.wait_for_puts(LIMIT).await?;
+        }
+        Ok::<_, String>(())
+    };
+    let mut failures = Vec::new();
+    failures.extend(workload.during(deletions).await.err());
+    failures.extend(coordinators.verify(&workload, LIMIT).await);
+    failures
 }
 
 /// Nobody can read the configuration any more, then the coordinator that leads dies. The next one leads with the last
