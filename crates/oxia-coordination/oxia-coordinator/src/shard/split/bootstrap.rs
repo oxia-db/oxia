@@ -14,7 +14,7 @@
 
 //! The start of the streams from the parent to its children.
 
-use futures_util::future::{join_all, try_join_all};
+use futures_util::future::join_all;
 use oxia_metadata::MetadataProvider;
 use oxia_proto::io::oxia::proto::v1::{
     DataServerIdentity, HashRange, Int32HashRange, ShardMetadata, ShardStatus,
@@ -25,7 +25,7 @@ use oxia_proto::replication::{
 };
 use tracing::{info, warn};
 
-use super::step::{Split, Step};
+use super::step::{NEVER_BEGUN, Split, Step};
 use crate::error::CoordinatorError;
 use crate::rpc::CoordinationProvider;
 use crate::shard::ShardController;
@@ -47,42 +47,56 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         self.bootstrap_term.set(Some(split.parent.term));
         // Those of an earlier try. A member that was emptied under its stream would go on in the middle
         self.remove_observers(split).await?;
-        let split = stored;
+        // By what was stored before: Go's children don't start in this term, so it can't tell either
+        let has_begun = split.children.iter().any(|(_, c)| c.term != NEVER_BEGUN);
+        let Split { parent, children } = &stored;
         let config = self.metadata.config().await?;
         let options = config.term_options(&self.namespace);
-        let children = split.children.iter();
-        let children =
-            children.map(|(id, child)| self.bootstrap_child(&split.parent, *id, child, &options));
-        let leaders = try_join_all(children).await?;
-        self.store_step(&split, Step::CatchUp { leaders }).await?;
+        // All of them first: a stream starts with a snapshot, for nothing if another member can't be emptied
+        let emptied = children
+            .iter()
+            .map(|(id, child)| self.empty_members(parent.term, *id, child, &options, has_begun));
+        let emptied = join_all(emptied).await.into_iter();
+        let emptied = emptied.collect::<Result<Vec<_>, _>>()?;
+        let mut leaders = Vec::new();
+        for ((id, child), observers) in children.iter().zip(&emptied) {
+            self.add_observers(parent, *id, child, observers).await?;
+            // Any of them. The id spreads those of the children
+            let leader = observers[id.unsigned_abs() as usize % observers.len()];
+            leaders.push(leader.clone());
+        }
+        self.store_step(&stored, Step::CatchUp { leaders }).await?;
         Ok(())
     }
 
-    /// Has the members of the child `id` observe the leader of `parent`, and returns one that does. Those that
-    /// can't be emptied don't: they may tell of data that the stream is about to replace, as if they had it.
-    /// They get theirs from the leader of the child, once it has one.
-    async fn bootstrap_child(
+    /// Takes the members of the child `id` to `term`, that of the parent, without any data, and returns them.
+    ///
+    /// In the first bootstrap of a split, a majority is enough: the others have no data. Once a split `has_begun`,
+    /// it takes all of them. One that keeps entries of an earlier term could lead the child in the end, with
+    /// entries that the parent never committed.
+    async fn empty_members<'a>(
         &self,
-        parent: &ShardMetadata,
+        term: i64,
         id: i64,
-        child: &ShardMetadata,
+        child: &'a ShardMetadata,
         options: &NewTermOptions,
-    ) -> Result<DataServerIdentity, CoordinatorError> {
+        has_begun: bool,
+    ) -> Result<Vec<&'a DataServerIdentity>, CoordinatorError> {
         let request = NewTermRequest {
             namespace: self.namespace.clone().into(),
             shard: id,
             // The streams of the parent are of its term, and only open to a member that is in it
-            term: parent.term,
+            term,
             options: options.clone().into(),
             ..Default::default()
         };
         let members = child.ensemble.iter();
         let emptied = members.map(|member| self.empty_member(member, &request));
         let emptied = join_all(emptied).await;
-        let (mut observers, mut errors) = (Vec::new(), Vec::new());
+        let (mut empty, mut errors) = (Vec::new(), Vec::new());
         for (member, emptied) in child.ensemble.iter().zip(emptied) {
             match emptied {
-                Ok(()) => observers.push(member),
+                Ok(()) => empty.push(member),
                 Err(error) => {
                     let data_server = member.name_or_default();
                     warn!(shard = id, data_server, %error, "Failed to empty a member of the child");
@@ -90,14 +104,31 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 }
             }
         }
-        if observers.len() < majority(child.ensemble.len()) {
+        if has_begun && !errors.is_empty() {
+            return Err(CoordinatorError::SplitNotReady(
+                "a member of a child may still have entries of an earlier term of the parent",
+            ));
+        }
+        if empty.len() < majority(child.ensemble.len()) {
             return Err(CoordinatorError::QuorumMissing(errors));
         }
+        Ok(empty)
+    }
 
+    /// Has `observers`, members of the child `id`, observe the leader of `parent`. Those that couldn't be emptied
+    /// aren't among them: they may tell of data that the stream is about to replace, as if they had it. They get
+    /// theirs from the leader of the child, once it has one.
+    async fn add_observers(
+        &self,
+        parent: &ShardMetadata,
+        id: i64,
+        child: &ShardMetadata,
+        observers: &[&DataServerIdentity],
+    ) -> Result<(), CoordinatorError> {
         // The child gets the features that are enabled on the parent, and no election of the child would
         // succeed past the point of no return if a member lacked one: the leader refuses the child now
         let supported = self.common_features(child);
-        for member in &observers {
+        for member in observers {
             let request = AddFollowerRequest {
                 namespace: self.namespace.clone().into(),
                 shard: self.shard,
@@ -130,9 +161,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             observers = ?observers.iter().map(|m| m.name_or_default()).collect::<Vec<_>>(),
             "The members of the child observe the parent"
         );
-        // Any of them. The id spreads those of the children
-        let leader = observers[id.unsigned_abs() as usize % observers.len()];
-        Ok(leader.clone())
+        Ok(())
     }
 
     /// Takes `member` to the term of `request`, without any data. It may have some of an earlier term of the

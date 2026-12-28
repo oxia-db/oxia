@@ -28,6 +28,10 @@ use crate::shard::ShardController;
 #[path = "../../test/shard/split/step.rs"]
 mod tests;
 
+/// The term of the children of a split of which no bootstrap has begun, before that of any parent. Those of a split
+/// that Go's coordinator started are in the term 0, which can be that of a parent.
+pub(super) const NEVER_BEGUN: i64 = -1;
+
 /// The parent of a split and its children, as they are stored.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Split {

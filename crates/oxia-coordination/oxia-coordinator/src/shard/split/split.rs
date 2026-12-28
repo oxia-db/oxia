@@ -25,7 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use tracing::{info, warn};
 
-use super::step::split_of;
+use super::step::{NEVER_BEGUN, split_of};
 use crate::error::CoordinatorError;
 use crate::rpc::CoordinationProvider;
 use crate::shard::ShardController;
@@ -115,8 +115,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                     let child = ShardMetadata {
                         // As Go's, though it has no leader
                         status: ShardStatus::SteadyState.into(),
-                        // Before that of any parent: no bootstrap has begun
-                        term: -1,
+
+                        term: NEVER_BEGUN,
                         ensemble,
                         int32_hash_range: HashRange {
                             min,

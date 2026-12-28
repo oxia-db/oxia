@@ -216,6 +216,9 @@ What the ported tests define (D5). Some things worth knowing beforehand:
     could still do, after the next one has frozen it.
   - One coordinator only empties the members of the children in a term of the parent:
     another one elects the parent first.
+  - Once a term of the parent has passed, the split needs every member of the children
+    emptied before it starts over, and not a majority: one that is down could come back with
+    entries that the parent never committed. A split that Go began needs them all too.
   - The children are elected once they have taken the place of the parent, as any shard,
     where Go's split elects them before that. Their data is safe by then: a majority of
     each child has all of it.
