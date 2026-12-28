@@ -15,21 +15,16 @@
 //! A director whose one shard keeps what the calls give it, and answers what the test chose: the
 //! messages of the calls are checked against it, whole.
 
+use oxia_async::CancellationToken;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use futures_util::{Stream, stream};
 use grpc_compio::server::{SlotContext, Slots};
-use oxia_proto::io::oxia::proto::v1::__buffa::view::{
-    ListRequestView, RangeScanRequestView, ReadRequestView,
-};
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_shard::error::ShardError;
 use oxia_shard::{
-    FencedHead, Gets, Keys, Leadership, NewFollower, NewTermConfig, Notifications, Promise,
-    Records, SequenceUpdates, ShardControl, ShardDirector, ShardReader, ShardReplication,
-    ShardSession, ShardStatus, ShardWriter, SplitRange,
+    FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardControl, ShardDirector,
+    ShardReader, ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 use oxia_stream::{Replies, Requests};
 use roble::sim::SimFs;
@@ -67,6 +62,7 @@ pub(super) async fn with_fake_shard(
 pub(super) struct FakeDirector(FakeShard);
 
 impl ShardDirector for FakeDirector {
+    type Fs = SimFs;
     type Shard = FakeShard;
 
     fn get(&self, _: i64) -> Result<FakeShard, ShardError> {
@@ -94,6 +90,17 @@ pub(super) struct FakeShard {
     pub(super) status: Rc<RefCell<Option<ShardStatus>>>,
 }
 
+impl ShardRole for FakeShard {
+    fn role(&self) -> Role {
+        unimplemented!()
+    }
+}
+
+// Nobody calls it as a client
+impl ShardWriter for FakeShard {}
+impl ShardReader<SimFs> for FakeShard {}
+impl ShardSession for FakeShard {}
+
 impl ShardControl for FakeShard {
     async fn new_term(
         &self,
@@ -104,7 +111,11 @@ impl ShardControl for FakeShard {
         self.head.borrow().clone().ok_or(ShardError::NotMember)
     }
 
-    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
+    async fn become_leader(
+        &self,
+        _: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
         self.leadership.replace(Some(leadership));
         Ok(())
     }
@@ -131,60 +142,6 @@ impl ShardControl for FakeShard {
     }
 }
 
-impl ShardWriter for FakeShard {
-    async fn write(&self, _: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        unimplemented!()
-    }
-
-    fn write_stream<E: From<ShardError>>(
-        &self,
-        _: impl Stream<Item = Result<WriteRequest, E>>,
-    ) -> impl Stream<Item = Result<WriteResponse, E>> {
-        stream::poll_fn(|_| unimplemented!())
-    }
-}
-
-impl ShardReader for FakeShard {
-    type Fs = SimFs;
-
-    async fn read<'request>(
-        &self,
-        _: &'request ReadRequestView<'request>,
-    ) -> Result<Gets<'request, SimFs>, ShardError> {
-        unimplemented!()
-    }
-
-    async fn list(&self, _: &ListRequestView<'_>) -> Result<Keys<SimFs>, ShardError> {
-        unimplemented!()
-    }
-
-    async fn range_scan(&self, _: &RangeScanRequestView<'_>) -> Result<Records<SimFs>, ShardError> {
-        unimplemented!()
-    }
-
-    async fn sequence_updates(&self, _: &[u8]) -> Result<SequenceUpdates, ShardError> {
-        unimplemented!()
-    }
-
-    async fn notifications(&self, _: Option<i64>) -> Result<Notifications<SimFs>, ShardError> {
-        unimplemented!()
-    }
-}
-
-impl ShardSession for FakeShard {
-    async fn create_session(&self, _: u32, _: &[u8]) -> Result<i64, ShardError> {
-        unimplemented!()
-    }
-
-    async fn keep_alive(&self, _: i64) -> Result<(), ShardError> {
-        unimplemented!()
-    }
-
-    async fn close_session(&self, _: i64) -> Result<(), ShardError> {
-        unimplemented!()
-    }
-}
-
 impl ShardReplication for FakeShard {
     async fn truncate(&self, _: i64, _: i64) -> Result<i64, ShardError> {
         unimplemented!()
@@ -196,17 +153,7 @@ impl ShardReplication for FakeShard {
         _: Option<SplitRange>,
         _: Requests,
         _: Replies,
-    ) -> Result<(), ShardError> {
-        unimplemented!()
-    }
-
-    async fn install_snapshot(
-        &self,
-        _: i64,
-        _: Option<SplitRange>,
-        _: Requests,
-        _: Replies,
-    ) -> Result<(), ShardError> {
+    ) -> Result<oxia_async::Promise<Result<(), ShardError>>, ShardError> {
         unimplemented!()
     }
 }

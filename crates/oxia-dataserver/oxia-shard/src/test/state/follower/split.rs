@@ -16,7 +16,6 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_async::CancellationToken;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
@@ -32,10 +31,8 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::TempDir;
-use crate::state::ShardState;
-use crate::state::follower::snapshot::SnapshotStream;
 use crate::state::leader::tests::become_leader;
-use crate::{Role, ShardControl, SplitRange};
+use crate::{Role, ShardControl, ShardReplication, SplitRange};
 
 #[compio::test]
 async fn test_follower_split_hash_range_filtering() {
@@ -178,6 +175,14 @@ async fn test_follower_split_hash_range_ends_at_new_term() {
         .await;
 
         stream.end().await.unwrap();
+        delete(&fc, 2).await.unwrap();
+
+        // Nor does a snapshot of the next term have the range
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
+            .await;
+        new_term(&fc, 2).await.unwrap();
         env.install_split_test_snapshot(&fc, None, 2, &TermConfig::default())
             .await;
         let all: Vec<_> = SPLIT_TEST_KEYS
@@ -274,19 +279,14 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
         let (shard, files) = env.open_files().await;
-        let state = ShardState::new(&shard, files);
+        shard.begin(files);
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let stream = SnapshotStream {
-            ctx: CancellationToken::new(),
-            requests,
-            replies,
-        };
-        let install = state.install_snapshot(&shard, 1, split_test_range(), stream);
+        let install = shard.install_snapshot(1, split_test_range(), requests, replies);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
+        std::mem::forget(shard);
         let completed = installed.is_some();
-        if let Some((state, installed)) = installed {
-            std::mem::forget(state);
+        if let Some(installed) = installed {
             installed.unwrap();
         }
         completed

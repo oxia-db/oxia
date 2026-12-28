@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::replication::ReplicationProvider;
 use std::pin::pin;
 
 use buffa::MessageView;
@@ -27,7 +28,7 @@ use crate::state::leader::tests::{SHARD, simulate};
 use crate::tests::files::{close_files, record_term};
 
 /// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
-pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
+pub(crate) async fn append_value<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
 ) -> Promise<Committed> {
@@ -35,7 +36,7 @@ pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
     quorum.append(value, Instant::now(), None).unwrap()
 }
 
-impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// How many writes it has room for.
     pub(in crate::state::leader::quorum) fn room(&self) -> usize {
         self.room.available_permits()
@@ -134,7 +135,7 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
 
         quorum.ctx().cancel();
         settling.await;
-        quorum.close().await;
+        quorum.close().await.unwrap();
         close_files(log, db).await.unwrap();
     })
     .await;

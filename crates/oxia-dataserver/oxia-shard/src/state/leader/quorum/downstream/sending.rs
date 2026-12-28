@@ -36,12 +36,19 @@ use super::snapshot_metrics::SnapshotMetrics;
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
-use crate::replication::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::replication::ReplicationProvider;
+use crate::replication::{ReplicateClient, SendSnapshotClient};
 use crate::state::leader::quorum::Voter;
 
-/// What a [`Downstream`](super::Downstream) has: who gets the entries of the leader's log, and how far
-/// they are.
-pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
+/// Leader → another member: it sends the durable entries of the log after the last ack of the member, a stream
+/// after another. A member that needs entries that the log trimmed gets a snapshot first.
+///
+/// The quorum has it [run](Self::send_to_member) in a [`Tasks`](oxia_async::Tasks) of its own, for each member. Their close
+/// cancels the stream, and waits until the files of a snapshot that it sends are gone.
+pub(in crate::state::leader::quorum) struct Sending<
+    F: Fs + 'static,
+    R: ReplicationProvider + 'static,
+> {
     pub(in crate::state::leader::quorum) ctx: CancellationToken,
     pub(in crate::state::leader::quorum) shard: Shard<F, R>,
     pub(in crate::state::leader::quorum) term: i64,
@@ -63,9 +70,9 @@ pub(in crate::state::leader::quorum) struct Sending<F: Fs, R> {
     pub(in crate::state::leader::quorum) metrics: SnapshotMetrics,
 }
 
-impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Sending<F, R> {
     /// Sends a stream after another, until it is cancelled.
-    pub(super) async fn send_to_member(self) {
+    pub(in crate::state::leader::quorum) async fn send_to_member(self) {
         let (shard, term) = (&self.shard, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;

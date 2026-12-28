@@ -14,60 +14,88 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
-use oxia_db::{INVALID_TERM, feature};
+use std::rc::Rc;
+
+use oxia_async::CancellationToken;
+use oxia_db::Database;
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardStatus};
+use crate::{
+    FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardLifecycle,
+    ShardStatus,
+};
 
-/// They change the shard, in their turn, but for the status, which doesn't wait for the changes.
+/// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It
+/// has the control of the shard first, one after the other, in the order in which they came, and calls the state
+/// that the shard is in then. The deletion is here, as the shard deletes what it opened. Those that only a leader
+/// takes call the state that the shard has now.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-        self.ensure_open(key_sorting).await?;
-        let pinned = config.iter().flat_map(|config| &config.features).copied();
-        // The election needs this member. A term that the shard would refuse ends nothing
-        if feature::unsupported(pinned).is_empty() && term > self.shown_term() {
-            self.end_waits();
-        }
-        let turn = self.turn().await?;
-        let said = term.unwrap_or(INVALID_TERM);
-        let fenced = self.with_state(turn, "NewTerm", said, async move |state, shard| {
-            state.new_term(shard, term, config.as_ref()).await
+        let shard = self.clone();
+        let fenced = self.inner.tasks.run(async move {
+            let _control = shard.inner.control.lock().await;
+            let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+            shard.state(key_sorting).await?.new_term(term, config).await
         });
-        fenced.await
+        fenced.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    async fn become_leader(&self, leadership: Leadership) -> Result<(), ShardError> {
-        self.ensure_open(None).await?;
-        let ctx = self.inner.waits.borrow().child_token();
-        // As Go's, it ends with its call
-        let _ends_with_its_call = ctx.clone().drop_guard();
-        let turn = self.turn().await?;
-        // A leader that steps down for it would do so for nothing
-        if ctx.is_cancelled() {
-            return Err(self.interrupted());
-        }
-        let term = leadership.term;
-        let led = self.with_state(turn, "BecomeLeader", term, async move |state, shard| {
-            state.become_leader(shard, &ctx, &leadership).await
+    async fn become_leader(
+        &self,
+        ctx: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
+        let (shard, ctx, term) = (self.clone(), ctx.clone(), leadership.term);
+        let led = self.inner.tasks.run(async move {
+            let _control = shard.inner.control.lock().await;
+            // Its call is gone. A leader that steps down for it would do so for nothing
+            if ctx.is_cancelled() {
+                return Err(ShardError::Cancelled);
+            }
+            let state = shard.state(None).await?;
+            // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
+            // of a stack without optimizations
+            let led = Box::pin(state.become_leader(&ctx, leadership)).await;
+            // Its caller logs a failure, but this one has gone
+            if let Err(error) = &led
+                && ctx.is_cancelled()
+            {
+                let (namespace, shard) = (&shard.inner.namespace, shard.inner.id);
+                tracing::warn!(namespace, shard, term, %error, "BecomeLeader failed");
+            }
+            led
         });
-        led.await
+        led.await.unwrap_or(Err(ShardError::Closed))
     }
 
+    /// Once it has its turn, it goes on without its caller: the follower truncates its log all the same, and
+    /// refuses to do it again in the term. The term ends it, and so does the time that the follower has for
+    /// its answer.
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let ctx = self.inner.waits.borrow().child_token();
-        let turn = self.turn().await?;
-        let term = new_follower.term;
-        let added = self.with_leader(turn, "AddFollower", term, async move |leader| {
-            leader.add_follower(&ctx, &new_follower).await
+        let state = self.current()?;
+        let caller = CancellationToken::new();
+        let _gone_with_the_call = caller.clone().drop_guard();
+        let (shard, term) = (self.inner.id, new_follower.term);
+        let added = self.inner.tasks.run(async move {
+            let added = async {
+                let _joining = state.joining(term, &caller).await?;
+                state.add_follower(new_follower).await
+            };
+            let added = added.await;
+            if let Err(error) = &added
+                && caller.is_cancelled()
+            {
+                tracing::warn!(shard, term, %error, "AddFollower failed");
+            }
+            added
         });
-        added.await
+        added.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn remove_observer(
@@ -76,46 +104,63 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let (turn, follower) = (self.turn().await?, follower.to_owned());
-        let removed = self.with_leader(turn, "RemoveObserver", term, async move |leader| {
-            let quorum = leader.quorum();
-            quorum.remove_observer(&follower, target_shard).await
+        let (state, follower) = (self.current()?, follower.to_owned());
+        let caller = CancellationToken::new();
+        let _gone_with_the_call = caller.clone().drop_guard();
+        let removed = self.inner.tasks.run(async move {
+            let _joining = state.joining(term, &caller).await?;
+            state.remove_observer(term, &follower, target_shard).await
         });
-        removed.await
+        removed.await.unwrap_or(Err(ShardError::Closed))
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        let turn = self.turn().await?;
-        let head_offset = self.with_leader(turn, "FreezeShard", term, async move |leader| {
-            leader.freeze(frozen).await
-        });
-        head_offset.await
+        self.current()?.freeze(term, frozen).await
     }
 
     /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
-    /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
-    /// leave the install of a snapshot halfway.
+    /// 3 s to say that it is in its place, and elects a leader otherwise.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let mut status = self.status()?;
-        if let Ok(leader) = self.leader() {
-            status.stats = Some(leader.reader.stats().await);
-        }
-        Ok(status)
+        let state = self.inner.state.borrow().as_ref().map(Rc::clone);
+        state.ok_or(ShardError::NotMember)?.get_status().await
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        self.ensure_open(None).await?;
-        // A split that starts over deletes members that may still be installing a snapshot
-        if Some(term) >= self.shown_term() {
-            self.end_waits();
-        }
-        let turn = self.turn().await?;
-        let deleted = self.with_state(turn, "DeleteShard", term, async move |state, shard| {
-            state.delete(shard, term).await
+        let shard = self.clone();
+        let deleted = self.inner.tasks.run(async move {
+            let _control = shard.inner.control.lock().await;
+            let state = shard.state(None).await?;
+            let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
+            if term < current {
+                tracing::warn!(
+                    namespace,
+                    shard = id,
+                    term = current,
+                    new_term = term,
+                    "Invalid term when deleting shard"
+                );
+                return Err(ShardError::TermInvalid { term, current });
+            }
+            tracing::info!(namespace, shard = id, term = current, "Deleting shard");
+            let storage = state.close().await?;
+            // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
+            // it adds this member again, would take them for the new one, caught up
+            shard.become_closed();
+            // The log first, then the database, once its readers have ended, even if the log doesn't go
+            let log = storage.log.delete().await;
+            let db = storage.db.delete().await.map_err(ShardError::from);
+            db.and(log)
+                .map_err(|error| error.change_failed("delete shard failed"))?;
+            shard.inner.tasks.ctx().cancel();
+            Ok(())
         });
-        deleted.await
+        deleted.await.unwrap_or(Err(ShardError::Closed))?;
+        // Not in the task, which it waits for too: the snapshots that load remove their files, where the next
+        // shard of this id has its own, before the slot forgets this one
+        self.inner.tasks.close().await;
+        Ok(())
     }
 }

@@ -31,7 +31,6 @@ use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
 use crate::{
     Leadership, NewTermConfig, Role, ShardControl, ShardDirector, ShardReader, ShardReplication,
-    ShardWriter,
 };
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
@@ -114,7 +113,7 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
         let replicate = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.append_entries(term, None, requests, replies);
+            let ended = sd.append_until_end(term, None, requests, replies);
             ended.await
         };
         let install = async |term| {
@@ -143,12 +142,12 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
                 (Role::Fenced, 2)
             );
             lead_again(&sd, 2).await.unwrap();
+            // It leads until a snapshot is whole
             install(2).await.unwrap();
             assert_eq!(
                 (sd.settled_role().await, sd.term().await),
-                (Role::Fenced, 2)
+                (Role::Leader, 2)
             );
-            lead_again(&sd, 2).await.unwrap();
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await;
@@ -171,7 +170,7 @@ async fn it_counts_the_shards_that_lead() {
             lead_again(&sd, term).await.unwrap_err();
             assert_eq!(director.leaders(), 1);
             // As a call that goes on after the term
-            let held = sd.leader().unwrap();
+            let held = sd.current().unwrap();
             sd.new_term(Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
             drop(held);
@@ -222,7 +221,7 @@ fn streams(sd: &Sd) -> [Stream<'_>; 3] {
         Ok(())
     };
     let writes = async {
-        let responses = sd.write_stream(stream::pending::<Result<_, ShardError>>());
+        let responses = sd.write_each(stream::pending::<Result<_, ShardError>>());
         responses.try_for_each(async |_| Ok(())).await
     };
     [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]
@@ -453,7 +452,7 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await
+    sd.lead(leadership).await
 }
 
 /// A shard stays in the namespace of the call that made it. A call that names another one is logged,

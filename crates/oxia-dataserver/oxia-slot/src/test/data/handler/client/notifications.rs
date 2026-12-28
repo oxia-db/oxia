@@ -98,7 +98,7 @@ async fn test_public_rpc_server_get_notifications_not_enabled() {
             replication_factor: 1,
             ..Leadership::default()
         };
-        let leading = led.become_leader(leadership);
+        let leading = led.lead(leadership);
         leading.await.unwrap();
 
         let request = NotificationsRequest {

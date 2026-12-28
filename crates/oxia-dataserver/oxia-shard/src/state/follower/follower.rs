@@ -11,25 +11,29 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! A shard that follows the leader of its term.
 
-use oxia_async::Promise;
-use oxia_db::{Database, DatabaseReader, DbReader};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use oxia_async::{CancellationToken, Promise};
+use oxia_db::{Database, DatabaseReader};
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
-use super::snapshot;
 use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::Stream;
+use crate::shard::Storage;
+use crate::state::CommitOffset;
 use crate::state::apply_committed::{ApplyWorker, Applying};
-use crate::state::fenced::truncate;
-use crate::state::follower::snapshot::SnapshotStream;
-use crate::state::state::check_term;
-use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState};
-use crate::{Role, Shard, SplitRange};
+use crate::state::leader::become_leader;
+use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::{
+    FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
+    ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
+};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -37,173 +41,184 @@ use crate::{Role, Shard, SplitRange};
 /// The leader opens one stream after another, as its connections break: the last one counts. Each has a
 /// worker of its own, which appends to the log until the stream has ended, and its last entry is durable, or
 /// dropped: so the next stream starts from where the log then ends.
-pub(crate) struct Follower<F: Fs> {
+pub(crate) struct Follower<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    shard: Shard<F, R>,
+    term: i64,
     log: Log,
-    stream: FollowerStream,
-    /// It applies what the leader committed.
-    pub(in crate::state) worker: ApplyWorker<F>,
     /// The range of the split child that the member observes the parent for, in this term.
-    pub(in crate::state) split: Option<SplitRange>,
+    pub(super) split: Option<SplitRange>,
+    /// Whether it has something of its leader, and the others see it follow: a stream alone makes no
+    /// follower, as in Go. Its first entry does, for which the worker of the stream has it too, or a
+    /// truncation, or a snapshot.
+    follows: Rc<Cell<bool>>,
+    /// The stream, and what applies the entries. None once it has closed.
+    running: RefCell<Option<(FollowerStream, ApplyWorker<F>)>>,
 }
 
 /// Who moves what is committed of the log of a follower.
 enum FollowerStream {
-    /// Nobody: no stream came yet.
+    /// Nobody: it has no stream.
     None(CommitOffset),
-    /// The worker of the last stream.
-    Last(EntriesWorker),
+    /// The worker of the stream.
+    Taken(EntriesWorker),
 }
 
-impl<F: Fs + 'static> Follower<F> {
-    /// The follower of `files`, whose state ended: it has nothing of the leader yet, and keeps
-    /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new<R: 'static>(
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
+    /// The follower of `storage`, whose state has closed: see [`follow`](crate::state::follow). Without a
+    /// `stream`, it waits for one.
+    pub(in crate::state) fn new(
         shard: &Shard<F, R>,
-        files: OpenFiles<F>,
+        storage: Storage<F>,
         split: Option<SplitRange>,
+        follows: bool,
+        stream: Option<LeaderStream>,
     ) -> Self {
-        let (log, db, commit) = files;
+        let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
-        // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a
-        // snapshot
-        shard.become_fenced(term, log.clone());
-        let ctx = shard.inner.tasks.ctx().child_token();
+        let ctx = shard.inner.tasks.ctx();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(shard, term, &log, commit.committed());
-        let worker = ApplyWorker::new(ctx, applying.filter(hash_range), db);
-        Follower {
-            log,
-            stream: FollowerStream::None(commit),
-            worker,
-            split,
-        }
-    }
-
-    /// The database, for everyone who reads it.
-    pub(crate) fn reader(&self) -> &DbReader<F> {
-        &self.worker.reader
-    }
-
-    /// Drops the entries of the log after `head_offset`, as [`truncate`] does, in the range that it has. No
-    /// stream may be open, and nothing of its leader may be here yet.
-    pub(in crate::state) async fn truncate<R: ReplicationProvider + 'static>(
-        self,
-        shard: &Shard<F, R>,
-        term: i64,
-        head_offset: i64,
-    ) -> Outcome<F, R, i64> {
-        let role = shard.role();
-        let refused = if self.is_streaming() {
-            Err(ShardError::StreamAlreadyOpen)
-        } else if role == Role::Follower {
-            Err(ShardError::RoleInvalid { role })
-        } else {
-            check_term(term, self.reader().term().number)
-        };
-        if let Err(error) = refused {
-            return ShardState::Follower(self).refuse(error);
-        }
-        let split = self.split.clone();
-        let files = self.stop().await;
-        let truncated = truncate(&files.0, shard, head_offset).await;
-        let follower = Follower::new(shard, files, split);
-        if truncated.is_ok() {
-            shard.become_follower();
-        }
-        (Some(ShardState::Follower(follower)), truncated)
-    }
-
-    /// Takes the entries of `stream`, of the leader of `term`, in place of the one before. One that names
-    /// no range keeps the one before.
-    pub(in crate::state) async fn replicate<R: ReplicationProvider + 'static>(
-        self,
-        shard: &Shard<F, R>,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: Stream,
-    ) -> Outcome<F, R, Promise<Result<(), ShardError>>> {
-        if let Err(error) = check_term(term, self.reader().term().number) {
-            return ShardState::Follower(self).refuse(error);
-        }
-        if self.is_streaming() {
-            tracing::warn!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+        let worker = ApplyWorker::new(ctx.child_token(), applying.filter(hash_range), db);
+        let follows = Rc::new(Cell::new(follows));
+        let stream = match stream {
+            None => FollowerStream::None(commit),
+            Some(stream) => FollowerStream::Taken(EntriesWorker::new(
+                ctx.child_token(),
+                shard.clone(),
                 term,
-                "Replacing the replication stream of the leader"
-            );
-        }
-        let follower = if split.is_none() || split == self.split {
-            self
-        } else {
-            // Once its stream has ended, whose first entry makes it a follower
-            let files = self.stop().await;
-            let role = shard.role();
-            let follower = Follower::new(shard, files, split);
-            if role == Role::Follower {
-                shard.become_follower();
-            }
-            follower
+                log.clone(),
+                commit,
+                stream,
+                Rc::clone(&follows),
+            )),
         };
-        let (follower, ended) = follower.follow(shard, stream).await;
-        (Some(ShardState::Follower(follower)), Ok(ended))
-    }
-
-    /// Replaces the log and the database with the snapshot of `stream`, in the range that it has if the
-    /// leader names none. No stream may be open.
-    pub(in crate::state) async fn install_snapshot<R: ReplicationProvider + 'static>(
-        self,
-        shard: &Shard<F, R>,
-        term: i64,
-        split: Option<SplitRange>,
-        stream: SnapshotStream,
-    ) -> Outcome<F, R, ()> {
-        let split = split.or_else(|| self.split.clone());
-        let is_streaming = self.is_streaming();
-        let state = ShardState::Follower(self);
-        if is_streaming {
-            return state.refuse(ShardError::StreamAlreadyOpen);
+        Follower {
+            shard: shard.clone(),
+            term,
+            log,
+            split,
+            follows,
+            running: RefCell::new(Some((stream, worker))),
         }
-        snapshot::install(shard, state, term, split, stream).await
-    }
-
-    /// Takes the entries of `stream`, in place of the one before, which ends at once. It waits for the
-    /// entries of that one that are on their way to the disk, as the log can still drop them. The
-    /// promise is kept once `stream` ends, with how it does, for the leader.
-    pub(crate) async fn follow<R: 'static>(
-        self,
-        shard: &Shard<F, R>,
-        stream: Stream,
-    ) -> (Self, Promise<Result<(), ShardError>>) {
-        let term = self.reader().term().number;
-        let commit = self.stream.stop().await;
-        let (stream, ended) = LeaderStream::new(stream);
-        let ctx = shard.inner.tasks.ctx().child_token();
-        let shard = shard.clone();
-        let worker = EntriesWorker::new(ctx, shard, term, self.log.clone(), commit, stream);
-        let stream = FollowerStream::Last(worker);
-        (Follower { stream, ..self }, ended)
     }
 
     /// Whether a stream of the leader is open.
     pub(crate) fn is_streaming(&self) -> bool {
-        matches!(&self.stream, FollowerStream::Last(worker) if worker.is_streaming())
+        let running = self.running.borrow();
+        matches!(&*running, Some((FollowerStream::Taken(receiver), _)) if receiver.is_streaming())
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for Follower<F, R> {
+    fn role(&self) -> Role {
+        if self.follows.get() {
+            Role::Follower
+        } else {
+            Role::Fenced
+        }
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Follower<F, R> {
+    fn term(&self) -> i64 {
+        self.term
+    }
+
+    fn log(&self) -> &Log {
+        &self.log
+    }
+
+    fn has_followed(&self) -> bool {
+        self.follows.get()
     }
 
     /// Ends the stream, if one is open, and waits for the entries in flight. The log then ends where the
     /// member says it does.
-    pub(crate) async fn stop(self) -> OpenFiles<F> {
-        let commit = self.stream.stop().await;
-        (self.log, self.worker.stop().await, commit)
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
+        let running = self.running.take();
+        let (stream, worker) = running.ok_or(ShardError::Closed)?;
+        let commit = match stream {
+            FollowerStream::None(commit) => Ok(commit),
+            FollowerStream::Taken(receiver) => receiver.close().await,
+        };
+        let (log, db) = (self.log.clone(), worker.close().await?);
+        let commit = commit?;
+        Ok(Storage { log, db, commit })
     }
 }
 
-impl FollowerStream {
-    /// What is committed, once the worker of the stream, if there is one, has stopped.
-    async fn stop(self) -> CommitOffset {
-        match self {
-            FollowerStream::None(commit) => commit,
-            FollowerStream::Last(worker) => worker.stop().await,
+/// It refuses the clients, who go to the leader.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Follower<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Follower<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Follower<F, R> {}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Follower<F, R> {
+    async fn new_term(
+        &self,
+        term: Option<i64>,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError> {
+        let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
+        fence(&self.shard, self.close().await?, term, config.as_ref()).await
+    }
+
+    async fn become_leader(
+        &self,
+        ctx: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
+        check_term(leadership.term, self.term)?;
+        become_leader(ctx, &self.shard, self.close().await?, &leadership).await
+    }
+
+    async fn get_status(&self) -> Result<ShardStatus, ShardError> {
+        Ok(ShardStatus::of_member(self.role(), self.term, &self.log))
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Follower<F, R> {
+    /// It keeps the range that it has. No stream may be open, and nothing of its leader may be here yet.
+    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+        if self.is_streaming() {
+            return Err(ShardError::StreamAlreadyOpen);
         }
+        if self.follows.get() {
+            let role = Role::Follower;
+            return Err(ShardError::RoleInvalid { role });
+        }
+        check_term(term, self.term)?;
+        let storage = self.close().await?;
+        truncate(&self.shard, storage, self.split.clone(), head_offset).await
+    }
+
+    /// The stream takes the place of the one before, which ends first. One that names no range keeps the one
+    /// before.
+    async fn append_entries(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+        check_term(term, self.term)?;
+        if self.is_streaming() {
+            tracing::warn!(
+                namespace = self.shard.inner.namespace,
+                shard = self.shard.inner.id,
+                term,
+                "Replacing the replication stream of the leader"
+            );
+        }
+        let storage = self.close().await?;
+        let split = split.or_else(|| self.split.clone());
+        // Once its stream has ended, whose first entry makes it a follower
+        let follows = self.follows.get();
+        Ok(follow(
+            &self.shard,
+            storage,
+            split,
+            follows,
+            (requests, replies),
+        ))
     }
 }

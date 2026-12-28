@@ -16,6 +16,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use buffa::Message;
+use compio::driver::{AsyncifyPool, DriverType, ProactorBuilder};
+use compio::runtime::RuntimeBuilder;
 use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
 use oxia_rt::{JoinHandle, spawn};
 use roble::{Access, Disk, ReadBuf};
@@ -33,11 +35,11 @@ use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::OpenFiles;
+use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
-    DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
-    ShardStatus, SplitRange,
+    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
+    ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -92,6 +94,13 @@ impl<F: Fs + 'static> Env<F> {
         let fc = self.shard_in(namespace);
         fc.open(None).await.unwrap();
         fc
+    }
+
+    /// A director that has the shard assigned.
+    pub(super) fn director(&self) -> Director<F, FakeReplicationProvider> {
+        let director = Director::new(config(&self.databases, &self.wal, &self.log_buffer));
+        director.assign(SHARD);
+        director
     }
 
     /// The shard, which no call opened yet.
@@ -187,7 +196,7 @@ impl<F: Fs + 'static> Env<F> {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = fc.clone();
         let handler = spawn(async move {
-            let ended = fc.append_entries(term, split, requests, replies);
+            let ended = fc.append_until_end(term, split, requests, replies);
             ended.await
         });
         ReplicateStream { caller, handler }
@@ -389,6 +398,13 @@ pub(super) async fn run_on<F: Fs + 'static, T>(
 /// As [`run_on`], as one life of the process, on a runtime of its own: none of its tasks outlives
 /// it. The logs are in `wal_dir`, where the next life finds them: a crash of `fs` loses nothing of
 /// them.
+///
+/// The process dies as `test` returns. compio runs its tasks once more then, which can start one more
+/// operation on the logs each, and never again. What the disk was asked ends first, for the next life to
+/// find the logs at rest. A thread asks the disk, not io_uring: as its runtime is dropped, compio
+/// frees the buffers of the operations that the kernel still works on, which then writes into memory of
+/// others. There is one thread, to know when it has ended, so that no two operations on the logs are
+/// under way at the crash.
 pub(super) fn run_a_life<F: Fs + 'static, T>(
     fs: F,
     base_dir: &Path,
@@ -397,8 +413,17 @@ pub(super) fn run_a_life<F: Fs + 'static, T>(
 ) -> T {
     let _logged = log_to_nowhere();
     let life = async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await };
-    let runtime = compio::runtime::Runtime::new().unwrap();
-    runtime.block_on(life)
+    let disk = AsyncifyPool::new(1, Duration::from_secs(60));
+    let mut driver = ProactorBuilder::new();
+    driver.driver_type(DriverType::Poll);
+    driver.reuse_thread_pool(disk.clone());
+    let runtime = RuntimeBuilder::new().with_proactor(driver).build().unwrap();
+    let output = runtime.block_on(life);
+    // The one thread takes nothing until it has done what it took before
+    while disk.dispatch(|| {}).is_err() {
+        std::thread::yield_now();
+    }
+    output
 }
 
 pub(super) fn entry(term: i64, offset: i64) -> LogEntry {
@@ -583,6 +608,7 @@ fn config<F: Fs + 'static>(
         log_buffer: log_buffer.clone(),
         replication_provider: Rc::default(),
         checksum_interval: None,
+        leaders: LeaderCount::default(),
     }
 }
 

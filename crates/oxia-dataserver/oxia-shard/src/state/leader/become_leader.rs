@@ -14,6 +14,7 @@
 
 //! How a fenced shard becomes the leader of its term.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
@@ -23,18 +24,18 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
+use tokio::sync::Mutex;
 
-use super::Serving;
-use super::leader::Leader;
+use super::leader::{Leader, Running};
 use super::session::Sessions;
 use super::{checksums, split_filter};
-use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::shard::Storage;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
-use crate::state::{OpenFiles, Outcome, ShardState};
+use crate::{Shard, ShardLifecycle};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -53,36 +54,41 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `files`, whose state ended, in its term, as Go's `BecomeLeader`: it
+/// Has `shard`, whose state has closed and left `storage`, lead its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
-/// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
-/// context of its call.
+/// shard is fenced again. It waits for the followers as long as `ctx` lasts, which ends with its call, and
+/// no longer than the shard is open.
 ///
 /// # Errors
 ///
 /// - Those of [`Quorum::add_follower`].
 /// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
 ///   commit its entries.
-/// - [`ShardError::Closed`]: the shard closed meanwhile.
 /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
     shard: &Shard<F, R>,
-    files: OpenFiles<F>,
+    storage: Storage<F>,
     leadership: &Leadership,
-) -> Outcome<F, R, ()> {
-    let (log, mut db, commit) = files;
-    let head = match log.last_entry_id().await {
+) -> Result<(), ShardError> {
+    let head = match storage.log.last_entry_id().await {
         Ok(head) => head,
         Err(error) => {
-            let files = (log, db, commit);
-            return (Some(ShardState::new(shard, files)), Err(error));
+            shard.become_fenced(storage);
+            return Err(error);
         }
     };
-    let term = db.reader().term().number;
+    let heard = storage.commit.heard();
+    let Storage {
+        log,
+        mut db,
+        commit,
+    } = storage;
+    let config = db.reader().term();
+    let term = config.number;
     let committed = commit.committed().clone();
     let tasks = Tasks::new(shard.inner.tasks.ctx().child_token());
     let (quorum, writes) = Quorum::new(
@@ -104,40 +110,55 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         &mut applying,
         leadership,
     );
-    let stored_sessions = match caught_up.await {
-        Ok(stored_sessions) => stored_sessions,
-        Err(error) => {
-            let commit = quorum.close().await;
-            let files = (log, db, commit);
-            return (Some(ShardState::new(shard, files)), Err(error));
-        }
-    };
     let StoredSessions {
         sessions,
         orphaned_records,
-    } = stored_sessions;
+    } = match caught_up.await {
+        Ok(stored_sessions) => stored_sessions,
+        Err(error) => {
+            let commit = quorum.close().await?;
+            shard.become_fenced(Storage { log, db, commit });
+            // The quorum ends first as the shard closes, and only says that the member doesn't lead
+            return Err(if shard.inner.tasks.is_closing() {
+                ShardError::Closed
+            } else {
+                error
+            });
+        }
+    };
     let quorum = Rc::new(quorum);
-    let ctx = tasks.ctx().child_token();
-    let sessions = Sessions::new(ctx, shard, Rc::clone(&quorum), sessions);
+    let sessions = Sessions::new(
+        tasks.ctx().child_token(),
+        shard,
+        Rc::clone(&quorum),
+        sessions,
+    );
+    let worker = ApplyWorker::new(tasks.ctx().child_token(), applying, db);
     let leader = Leader {
         shard: shard.clone(),
-        worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
+        term,
+        log,
         quorum,
-        sessions: Rc::new(sessions),
-        tasks,
+        sessions,
+        joins: Mutex::default(),
+        notifications_enabled: config.config.notifications_enabled,
+        running: RefCell::new(Some(Running { worker, tasks })),
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
-        let files = leader.close().await;
-        return (Some(ShardState::new(shard, files)), Err(error));
+        let mut storage = leader.close().await?;
+        // It never led: it still knows what the leaders before told it
+        storage.commit.hear(heard);
+        shard.become_fenced(storage);
+        return Err(error);
     }
-    shard.become_leader_with(Serving::new(&leader));
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term,
         "Started leading the shard"
     );
-    (Some(ShardState::Leader(leader)), Ok(()))
+    shard.become_leading(leader);
+    Ok(())
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
@@ -154,7 +175,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     for follower in &leadership.followers {
         quorum.add_follower(ctx, follower, db.reader()).await?;
     }
-    commit_log(ctx, shard, log, quorum).await?;
+    commit_log(ctx, log, quorum).await?;
     applying.apply_up_to(db, quorum.committed.get()).await?;
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
@@ -172,9 +193,8 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
 
 /// Commits every entry of `log`. The votes for those of an earlier term don't: they
 /// are committed with an entry of this term after them.
-async fn commit_log<F: Fs + 'static, R: 'static>(
+async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard: &Shard<F, R>,
     log: &Log,
     quorum: &Quorum<F, R>,
 ) -> Result<(), ShardError> {
@@ -184,7 +204,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     }
     if ctx.is_cancelled() {
         // The quorum may have ended too: it would only say that the member doesn't lead
-        return Err(shard.interrupted());
+        return Err(ShardError::Cancelled);
     }
     let no_op = quorum.write(Proposal::NoOp).await?;
     let mut commit = quorum.committed.subscribe();
@@ -192,7 +212,9 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
         biased;
         () = commit.wait(head_offset + 1) => Ok(()),
         // Ahead of the no-op, which a shard that closes drops too
-        () = ctx.cancelled() => Err(shard.interrupted()),
+        () = ctx.cancelled() => Err(ShardError::Cancelled),
+        // The shard closes
+        () = quorum.ctx().cancelled() => Err(ShardError::Closed),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
     }
@@ -201,7 +223,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
 /// Checks that the ensemble, which supports the features `supported`, supports those that
 /// the database `db` enabled: a member without them would apply the entries
 /// differently.
-fn check_features<F: Fs + 'static, R>(
+fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     db: &DbReader<F>,
     supported: &[EnumValue<Feature>],
@@ -229,25 +251,30 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let (shard, db) = (&self.shard, &self.worker.reader);
-        let applied_offset = self.quorum.log.applied_offset();
-        self.enable_features(&leadership.features_supported).await?;
+        let (quorum, db) = (&self.quorum, self.db()?);
+        let applied_offset = self.log.applied_offset();
+        self.enable_features(&db, &leadership.features_supported)
+            .await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
-        if let Some(interval) = shard.inner.config.checksum_interval {
-            let records =
-                checksums::record_checksums(Rc::clone(&self.quorum), db.clone(), interval);
-            self.tasks.spawn(records);
+        let running = self.running.borrow();
+        let tasks = &running.as_ref().ok_or(ShardError::Closed)?.tasks;
+        if let Some(interval) = self.shard.inner.config.checksum_interval {
+            let records = checksums::record_checksums(Rc::clone(quorum), db.clone(), interval);
+            tasks.spawn(records);
         }
-        let filter =
-            split_filter::filter_split_child(Rc::clone(&self.quorum), db.clone(), applied_offset);
-        self.tasks.spawn(filter);
+        let filter = split_filter::filter_split_child(Rc::clone(quorum), db, applied_offset);
+        tasks.spawn(filter);
         Ok(())
     }
 
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
-    async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
-        let enabled = self.worker.reader.features();
+    async fn enable_features(
+        &self,
+        db: &DbReader<F>,
+        supported: &[EnumValue<Feature>],
+    ) -> Result<(), ShardError> {
+        let enabled = db.features();
         let disabled =
             |f: &EnumValue<_>| feature::supported(*f).is_some_and(|f| !enabled.contains(f));
         let features: Vec<_> = supported.iter().copied().filter(disabled).collect();
@@ -273,7 +300,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let (shard, term) = (&self.shard, self.quorum.term());
+        let (shard, term) = (&self.shard, self.term);
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,

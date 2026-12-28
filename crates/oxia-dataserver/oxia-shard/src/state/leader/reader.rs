@@ -18,9 +18,7 @@ use std::mem;
 
 use buffa::Message;
 use oxia_async::CancellationToken;
-use oxia_db::{
-    DatabaseReader, DbReader, Gets, INVALID_OFFSET, Keys, NotificationsReader, Records, Stats,
-};
+use oxia_db::{DatabaseReader, Gets, INVALID_OFFSET, Keys, NotificationsReader, Records};
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
 };
@@ -29,59 +27,26 @@ use roble::Fs;
 use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::log::WatchedOffset;
+use crate::replication::ReplicationProvider;
 
-/// What a leader serves the reads with: those of the clients, through their shard, and of the status
-/// of the shard. It keeps the database open, as each read of it does.
-#[derive(Debug)]
-pub(crate) struct LeaderReader<F: Fs> {
-    shard: i64,
-    db: DbReader<F>,
-    committed: WatchedOffset,
-    /// Whether the term has notifications.
-    notifications_enabled: bool,
-    /// The context of the term: the streams of the clients end with it.
-    ctx: CancellationToken,
-}
-
-impl<F: Fs> LeaderReader<F> {
-    /// Reads what `leader` applied, in its term.
-    pub(super) fn new<R>(leader: &Leader<F, R>) -> Self {
-        let (shard, db) = (&leader.shard, &leader.worker.reader);
-        LeaderReader {
-            shard: shard.inner.id,
-            db: db.clone(),
-            committed: leader.quorum.committed.clone(),
-            notifications_enabled: db.term().config.notifications_enabled,
-            ctx: leader.tasks.ctx().clone(),
-        }
-    }
-
-    /// The statistics of the database.
-    pub(crate) async fn stats(&self) -> Stats {
-        self.db.stats().await
-    }
-}
-
-impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
-    type Fs = F;
-
+/// Each read has the database open until it is done, or dropped.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leader<F, R> {
     async fn read<'request>(
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        tracing::debug!(shard = self.shard, "Received read request");
-        Ok(self.db.read(request))
+        tracing::debug!(shard = self.shard.inner.id, "Received read request");
+        Ok(self.db()?.read(request))
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard,
+            shard = self.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received list request"
         );
-        Ok(self.db.list(request).await?)
+        Ok(self.db()?.list(request).await?)
     }
 
     async fn range_scan(
@@ -89,38 +54,39 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard,
+            shard = self.shard.inner.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received range-scan request"
         );
-        Ok(self.db.range_scan(request).await?)
+        Ok(self.db()?.range_scan(request).await?)
     }
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
-            shard = self.shard,
+            shard = self.shard.inner.id,
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
         Ok(SequenceUpdates {
-            ctx: self.ctx.clone(),
-            updates: self.db.sequence_updates(key).await?,
+            ctx: self.quorum.ctx().clone(),
+            updates: self.db()?.sequence_updates(key).await?,
         })
     }
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
+        let db = self.db()?;
         if !self.notifications_enabled {
             return Err(ShardError::NotificationsNotEnabled);
         }
         let offset = match after {
-            Some(offset) => match self.db.trimmed_notifications_offset() {
+            Some(offset) => match db.trimmed_notifications_offset() {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.committed.get(),
+            None => self.quorum.committed.get(),
         };
-        let shard = self.shard;
+        let shard = self.shard.inner.id;
         tracing::debug!(shard, offset, "Sending first dummy notification");
         // It tells the client that it gets those after `offset`
         let confirmation = NotificationBatch {
@@ -130,10 +96,10 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
         };
         Ok(Notifications {
             shard,
-            ctx: self.ctx.clone(),
+            ctx: self.quorum.ctx().clone(),
             first: (offset, confirmation.encode_to_vec()),
             is_confirmed: false,
-            reader: self.db.notifications(offset),
+            reader: db.notifications(offset),
             given: 0,
         })
     }

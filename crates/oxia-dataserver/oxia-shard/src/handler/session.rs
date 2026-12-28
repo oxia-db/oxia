@@ -14,27 +14,23 @@
 
 //! The sessions of the clients of a shard: its [`ShardSession`].
 
-use std::rc::Rc;
-
 use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::{Shard, ShardSession};
 
-/// The sessions of the clients are those of the term that the shard leads.
+/// They go to the state that the shard has now. Those of a leader end with its term.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Shard<F, R> {
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
-        let sessions = Rc::clone(&self.writer()?.sessions);
-        sessions.create_session(timeout_ms, identity).await
+        self.current()?.create_session(timeout_ms, identity).await
     }
 
     async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.leader()?.sessions.keep_alive(session_id)
+        self.current()?.keep_alive(session_id).await
     }
 
     async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        let sessions = Rc::clone(&self.writer()?.sessions);
-        sessions.close_session(session_id).await
+        self.current()?.close_session(session_id).await
     }
 }

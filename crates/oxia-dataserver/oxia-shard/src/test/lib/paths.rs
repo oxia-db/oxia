@@ -36,7 +36,7 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
             let mut fencing = pin!(sd.new_term(Some(term), None));
             assert!(poll_now(fencing.as_mut()).is_pending());
             let (_leader, requests, replies) = LocalClient::open(1);
-            let stream = sd.append_entries(2, None, requests, replies);
+            let stream = sd.append_until_end(2, None, requests, replies);
             let mut stream = pin!(stream);
             assert!(poll_now(stream.as_mut()).is_pending());
             assert_eq!(fencing.await.is_ok(), term == 2);
@@ -104,9 +104,10 @@ async fn a_change_has_its_turn_before_a_later_term_that_fails() {
         let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let mut fencing = pin!(sd.new_term(Some(2), None));
+        // Nothing of the truncation of an empty log needs this disk
+        env.fs.fail_at(1);
         assert!(poll_now(fencing.as_mut()).is_pending());
         assert_eq!(truncating.await.unwrap(), INVALID_OFFSET);
-        env.fs.fail_at(1);
         let err = fencing.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         env.fs.stop_failing();

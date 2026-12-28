@@ -27,7 +27,6 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::{LeaderCount, ShardDirector};
 
 use super::CtlSlot;
-use super::ctl::FsOf;
 use super::handler::{CtlService, HealthService};
 use super::manifest::Manifest;
 use crate::Bridge;
@@ -44,7 +43,7 @@ pub struct CtlSlots<'a, D: ShardDirector + 'static> {
     bridge: &'a Bridge<D>,
     health: ServerBridge,
     /// None if the server has initial shards.
-    member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
+    member: Option<(Manifest<D::Fs>, ServerBridge)>,
 }
 
 impl<D: ShardDirector + 'static> fmt::Debug for CtlSlots<'_, D> {
@@ -55,7 +54,7 @@ impl<D: ShardDirector + 'static> fmt::Debug for CtlSlots<'_, D> {
 
 impl<'a, D: ShardDirector + 'static> CtlSlots<'a, D>
 where
-    Manifest<FsOf<D>>: Send,
+    Manifest<D::Fs>: Send,
 {
     /// The ctl slot of a server in the context `ctx`, which is joined to its data slots by
     /// `bridge`, reads how many `leaders` each has, gives them the `assignments`, and follows the file
@@ -70,7 +69,7 @@ where
         assignments: Publisher<Arc<Assignments>>,
         bridge: &'a Bridge<D>,
         health: ServerBridge,
-        member: Option<(Manifest<FsOf<D>>, ServerBridge)>,
+        member: Option<(Manifest<D::Fs>, ServerBridge)>,
     ) -> Self {
         CtlSlots {
             ctx,

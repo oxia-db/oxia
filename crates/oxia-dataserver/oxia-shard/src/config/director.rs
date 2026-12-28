@@ -21,7 +21,7 @@ use fanwal::Buffer;
 use oxia_db::Factory;
 use roble::Fs;
 
-use crate::LogConfig;
+use crate::{LeaderCount, LogConfig};
 
 /// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
@@ -37,4 +37,6 @@ pub struct DirectorConfig<F: Fs, R> {
     /// How often a leader has the members of its shard record the checksums of their databases,
     /// or none if it doesn't.
     pub checksum_interval: Option<Duration>,
+    /// Where each shard counts itself while it leads.
+    pub leaders: LeaderCount,
 }

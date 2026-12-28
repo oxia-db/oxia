@@ -24,7 +24,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, Publisher, Tasks};
 use oxia_config::DataServerConfig;
 use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignments};
-use oxia_shard::{LeaderCount, ShardDirector, ShardReader};
+use oxia_shard::{LeaderCount, ShardDirector};
 use tokio::sync::Mutex;
 
 use super::ToCtl;
@@ -39,10 +39,6 @@ use crate::error::SlotError;
 #[cfg(test)]
 #[path = "../test/ctl/ctl.rs"]
 pub(super) mod tests;
-
-/// The file system of the shards of `D`, the directors of the data slots, which the `MANIFEST` is
-/// on too.
-pub(super) type FsOf<D> = <<D as ShardDirector>::Shard as ShardReader>::Fs;
 
 /// The ctl slot, the only one of its set.
 pub(crate) const CTL_SLOT: SlotId = SlotId::new(0);
@@ -60,7 +56,7 @@ pub struct CtlSlot<D: ShardDirector> {
     /// only after the data slots, whose calls it still answers.
     pub(crate) tasks: Tasks,
     /// The instance that the server is bound to. None if the server has initial shards.
-    pub(super) manifest: Option<Manifest<FsOf<D>>>,
+    pub(super) manifest: Option<Manifest<D::Fs>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
     /// over from the other, and the write of the `MANIFEST` waits for the disk.
     binding: Mutex<()>,
@@ -82,7 +78,7 @@ impl<D: ShardDirector> CtlSlot<D> {
         server_ctx: CancellationToken,
         config: &DataServerConfig,
         leaders: Arc<[LeaderCount]>,
-        manifest: Option<Manifest<FsOf<D>>>,
+        manifest: Option<Manifest<D::Fs>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
         let tasks = Tasks::new(server_ctx.child_token());

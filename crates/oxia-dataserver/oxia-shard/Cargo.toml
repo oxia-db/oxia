@@ -25,6 +25,7 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 bytes.workspace = true
+enum_dispatch.workspace = true
 fanwal.workspace = true
 futures-util.workspace = true
 grpc-compio.workspace = true

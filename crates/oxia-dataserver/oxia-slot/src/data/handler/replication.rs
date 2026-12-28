@@ -118,8 +118,9 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
                 tracing::info!(%namespace, shard, "Received Replicate request");
                 let replicated = async {
                     let follower = director.get_or_create(shard, &namespace)?;
-                    let ended = follower.append_entries(term, split, requests, replies);
-                    ended.await
+                    let started = follower.append_entries(term, split, requests, replies);
+                    // None tells how it ends if what serves it panicked
+                    started.await?.await.unwrap_or(Err(ShardError::StreamEnded))
                 };
                 replicated.await.map_err(|error| {
                     if !matches!(error, ShardError::StreamEnded) {

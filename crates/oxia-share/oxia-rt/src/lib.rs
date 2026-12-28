@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! What Oxia adds to compio, which runs its threads: a task that gives way to the others
-//! ([`yield_now`]), and a [`timeout`] that a simulation replays.
+//! ([`yield_now`]), a [`timeout`] that a simulation replays, and the time of the system in
+//! milliseconds ([`now_millis`]).
 //!
 //! The rest is compio's own: [`spawn`], which starts a task on the thread that calls it, and the
 //! timers, [`sleep`] and [`sleep_until`]. The clocks are std's, [`std::time::Instant`] and
@@ -38,7 +39,7 @@ pub use compio::runtime::{JoinHandle, spawn};
 pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
 pub use task::yield_now;
-pub use time::timeout;
+pub use time::{now_millis, timeout};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 crate::test_global_allocator!();

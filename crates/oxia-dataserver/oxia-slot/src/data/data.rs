@@ -92,8 +92,9 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             log_buffer,
             replication_provider,
             checksum_interval: config.checksum_interval,
+            leaders,
         };
-        let director = Rc::new(Director::new(director_config, leaders));
+        let director = Rc::new(Director::new(director_config));
         let assignments = Rc::new(SlotAssignments::new());
         let ctx = tasks.ctx().clone();
         let (followed, latest) = (Rc::clone(&assignments), shared.assignments.clone());
@@ -129,7 +130,10 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     }
 
     /// Closes the shards that are left, as the initial ones of a server
-    /// that failed to start, then waits for the tasks of the slot.
+    /// that failed to start, and waits for those that still close, then
+    /// for the tasks of the slot. grpc-compio cuts it 5 s after a slot has
+    /// failed: a shard that still closes then loses nothing that it
+    /// acknowledged, as its log has that.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
         self.tasks.close().await;

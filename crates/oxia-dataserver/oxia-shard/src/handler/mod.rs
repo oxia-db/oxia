@@ -19,19 +19,18 @@
 //! | [`ShardWriter`](crate::ShardWriter) (`writer`) | a client | directly |
 //! | [`ShardReader`](crate::ShardReader) (`reader`) | a client | directly |
 //! | [`ShardSession`](crate::ShardSession) (`session`) | a client | directly |
-//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | in turn, but for the status |
-//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | the leader of the shard, on another server | in turn |
+//! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | in turn, if it changes the shard |
+//! | [`ShardReplication`](crate::ShardReplication) (`replication`) | a leader on another server | in turn |
 //!
-//! A call that changes the shard [opens](crate::Shard::ensure_open) its files, if they aren't open, and
-//! ends what others wait for another server for, if the shard needs it more. It then waits for its
-//! [turn](crate::Shard::turn), and takes the shard from its [state](crate::Shard::with_state) to the next,
-//! or uses its [leader](crate::Shard::with_leader), for which nothing opens. A direct one doesn't wait: it
-//! takes what the shard [shows](crate::shard::View), and goes on with that while the shard changes.
+//! A call that changes the shard runs in a task of the shard, which goes on to its end also if the caller goes
+//! away. It takes the `control`, which orders the changes, then calls the [state](crate::Shard::state) of the
+//! shard by the same trait, for which the files open if they aren't open. The state has the shard become the
+//! next one. A direct call doesn't wait: it goes to the state that the shard has [now](crate::Shard::current),
+//! and goes on with that while the shard changes. So do the calls of the coordinator that only a leader takes.
+//! A snapshot loads beside the others, and takes the `control` only once it is whole.
 
 mod control;
 mod reader;
 mod replication;
 mod session;
 mod writer;
-
-pub use self::writer::MAX_WRITE_STREAM_PENDING_WRITES;

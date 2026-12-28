@@ -14,6 +14,9 @@
 
 //! The shared fixtures of the leader's tests: the environment of a test, and its simulation.
 
+use crate::replication::ReplicationProvider;
+use crate::state::leader::quorum::Quorum;
+use crate::state::leader::session::Sessions;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,7 +25,6 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Log as Wal};
-use oxia_async::CancellationToken;
 use oxia_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
@@ -32,18 +34,18 @@ use oxia_rt::{JoinHandle, spawn};
 use roble::Fs;
 use roble::sim::SimFs;
 
-use super::requests::{become_leader, become_leader_request, get, new_term, write};
+use super::requests::{become_leader, get, new_term, write};
 use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::ShardState;
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
+use crate::tests::files::Leading;
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LogConfig, Shard};
+use crate::{DirectorConfig, LeaderCount, LogConfig, Shard};
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -62,14 +64,19 @@ pub(crate) struct Env {
     pub(in crate::state::leader) checksum_interval: Option<Duration>,
 }
 
-/// The leader that `state` is.
-pub(in crate::state::leader) fn leader_of(
-    state: &ShardState<SimFs, FakeReplicationProvider>,
-) -> &Leader<SimFs, FakeReplicationProvider> {
-    match state {
-        ShardState::Leader(leader) => leader,
-        _ => panic!("the shard doesn't lead"),
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
+    pub(crate) fn quorum(&self) -> &Rc<Quorum<F, R>> {
+        &self.quorum
     }
+
+    pub(crate) fn sessions(&self) -> &Sessions {
+        &self.sessions
+    }
+}
+
+/// The leader that `shard` is.
+pub(in crate::state::leader) fn leader_of(shard: &Lc) -> Leading<SimFs, FakeReplicationProvider> {
+    shard.leader()
 }
 
 impl Env {
@@ -80,6 +87,7 @@ impl Env {
             log_buffer: self.log_buffer.clone(),
             replication_provider: Rc::clone(&self.replication_provider),
             checksum_interval: self.checksum_interval,
+            leaders: LeaderCount::default(),
         }
     }
 
@@ -101,22 +109,15 @@ impl Env {
         (shard, opened.unwrap())
     }
 
-    /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
-    /// other task runs.
-    pub(in crate::state::leader) async fn lead_files(
-        &self,
-    ) -> ShardState<SimFs, FakeReplicationProvider> {
+    /// The leader of term 1, alone.
+    pub(in crate::state::leader) async fn lead_alone(&self) -> Lc {
         let (shard, files) = self.open_files().await;
-        let state = ShardState::new(&shard, files);
-        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
-        fenced.unwrap();
-        let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
-        let (state, led) = state
-            .unwrap()
-            .become_leader(&shard, &ctx, &leadership)
-            .await;
-        led.unwrap();
-        state.unwrap()
+        shard.begin(files);
+        super::requests::new_term(&shard, 1).await.unwrap();
+        super::requests::become_leader(&shard, 1, 1, &[])
+            .await
+            .unwrap();
+        shard
     }
 
     pub(crate) async fn open(&self) -> Lc {

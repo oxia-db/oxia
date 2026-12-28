@@ -401,6 +401,13 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   a process that dies in between comes back with the commit offset of the snapshot, and
   the records of the other child too. The split, which waits for that offset, can then
   complete before the parent has sent its snapshot again, and the child keeps them.
+- **Refused** by a leader, if the snapshot is of its own term. So a shard splits onto a Rust
+  server only under a coordinator of v0.18.0 or later: those of v0.17.0 and v0.17.1 elect
+  a leader of the empty child first, then send that leader the snapshot of the parent in
+  the same term.
+- **Not installed** by a member that has all of it already, and nothing that the leader may
+  not have: from this leader, whose acks were lost, or as it has applied all that it has. It
+  answers the offset of the snapshot, and the leader sends the entries after it again.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
@@ -454,7 +461,7 @@ member holds, and later its writes fail. So a Rust server that was killed, or lo
 starts once more before its node goes back to the Go server (§5).
 
 **An installation that ends before the snapshot is in its place**, as its leader is
-gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+gone, as the shard has gone on meanwhile (D53), or as it fails, leaves the follower all that it
 had: its store, its log, and the commit offset that its leader told it. The next
 election counts on them. A member that answered with less than it acknowledged could
 have the coordinator elect a leader without an entry that is committed: of the Go

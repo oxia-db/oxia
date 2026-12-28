@@ -32,6 +32,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
+use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Committed;
 
 /// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
@@ -65,7 +66,7 @@ impl PendingWrite {
 /// Applies the committed entries of the log of a shard to its database, one at a time and in the
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
 /// then in an [`ApplyWorker`]. Each state with a term makes its own.
-pub(crate) struct Applying<F: Fs, R> {
+pub(crate) struct Applying<F: Fs + 'static, R: ReplicationProvider + 'static> {
     shard: Shard<F, R>,
     term: i64,
     log: Log,
@@ -81,7 +82,7 @@ pub(crate) struct Applying<F: Fs, R> {
     cursor: Option<Cursor>,
 }
 
-impl<F: Fs + 'static, R: 'static> Applying<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applying<F, R> {
     /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
     pub(crate) fn new(
         shard: &Shard<F, R>,
@@ -258,7 +259,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 }
 
 /// The worker of a state that applies the entries as they are committed. It has the database, which it
-/// alone changes, until it [stops](Self::stop).
+/// alone changes, until it [closes](Self::close).
 pub(crate) struct ApplyWorker<F: Fs> {
     /// For everyone who reads the database meanwhile.
     pub(crate) reader: DbReader<F>,
@@ -269,7 +270,7 @@ pub(crate) struct ApplyWorker<F: Fs> {
 
 impl<F: Fs + 'static> ApplyWorker<F> {
     /// Has a task go on with `applying`, on `db`, in the context `ctx`.
-    pub(crate) fn new<R: 'static>(
+    pub(crate) fn new<R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
         applying: Applying<F, R>,
         db: Db<F>,
@@ -290,13 +291,12 @@ impl<F: Fs + 'static> ApplyWorker<F> {
     /// that it has goes with it: its cursor on the log, and the writes that it hasn't finished, which
     /// fail.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If it panicked: the database went with it.
-    pub(crate) async fn stop(self) -> Db<F> {
+    /// [`ShardError::Closed`]: it panicked, and the database went with it.
+    pub(crate) async fn close(self) -> Result<Db<F>, ShardError> {
         self.tasks.close().await;
-        let db = self.db.await;
-        db.expect("the task that had the database panicked")
+        self.db.await.map_err(|_| ShardError::Closed)
     }
 }
 

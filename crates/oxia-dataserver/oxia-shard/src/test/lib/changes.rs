@@ -67,15 +67,15 @@ Replicate 1            |member No  |member     |term       |term       |term    
 Replicate 2            |member No  |member     |ok         |ok         |ok         |ok         |ok         |ok Fe2
 Replicate 3            |member No  |member     |term       |term       |term       |term       |term       |term
 InstallSnapshot 1      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
-InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok Fe2
+InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok
 InstallSnapshot 3      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
-AddFollower 1          |leader     |leader     |term       |term       |term       |term       |term       |term
+AddFollower 1          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 AddFollower 2          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |full
 AddFollower 3          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
-RemoveObserver 1       |leader     |leader     |term       |term       |term       |term       |term       |term
+RemoveObserver 1       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 RemoveObserver 2       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |ok
 RemoveObserver 3       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
-Freeze 1               |leader     |leader     |term       |term       |term       |term       |term       |term
+Freeze 1               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 Freeze 2               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |ok
 Freeze 3               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 Delete 1               |ok gone    |ok gone    |term       |term       |term       |term       |term       |term
@@ -108,7 +108,7 @@ impl Started {
             let streaming = oxia_rt::spawn({
                 let sd = sd.clone();
                 async move {
-                    let ended = sd.append_entries(2, None, requests, replies);
+                    let ended = sd.append_until_end(2, None, requests, replies);
                     let _ = ended.await;
                 }
             });
@@ -162,7 +162,7 @@ async fn lead(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await
+    sd.lead(leadership).await
 }
 
 /// The reason of `error`, of a shard that has `role`, which it says too.
@@ -200,7 +200,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         "Replicate" => {
             let (_client, requests, replies) = LocalClient::open(1);
-            let mut streaming = pin!(sd.append_entries(term, None, requests, replies));
+            let mut streaming = pin!(sd.append_until_end(term, None, requests, replies));
             assert!(poll_now(streaming.as_mut()).is_pending());
             // It waits for its turn in its own call
             tokio::select! {
