@@ -2498,35 +2498,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-coord"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "futures-util",
- "getrandom 0.4.3",
- "grpc-compio",
- "http",
- "oxia-async",
- "oxia-backoff",
- "oxia-coord-balancer",
- "oxia-coord-metadata",
- "oxia-error",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-tls",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-coord-balancer"
 version = "0.0.0-dev"
 dependencies = [
@@ -2555,6 +2526,35 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-ctl"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "getrandom 0.4.3",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "thiserror",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2599,8 +2599,8 @@ dependencies = [
  "futures-util",
  "oxia-async",
  "oxia-backoff",
- "oxia-coord",
  "oxia-coord-balancer",
+ "oxia-coord-ctl",
  "oxia-coord-metadata",
  "oxia-error",
  "oxia-proto",
@@ -2622,8 +2622,8 @@ dependencies = [
  "jsonwebtoken",
  "oxia-async",
  "oxia-auth",
- "oxia-coord",
  "oxia-coord-config",
+ "oxia-coord-ctl",
  "oxia-coord-metadata",
  "oxia-coord-slot",
  "oxia-error",
@@ -2654,8 +2654,8 @@ dependencies = [
  "oxia-async",
  "oxia-auth",
  "oxia-backoff",
- "oxia-coord",
  "oxia-coord-config",
+ "oxia-coord-ctl",
  "oxia-coord-metadata",
  "oxia-coord-reconciler",
  "oxia-error",
@@ -2747,8 +2747,8 @@ dependencies = [
  "oxia-async",
  "oxia-backoff",
  "oxia-config",
- "oxia-coord",
  "oxia-coord-config",
+ "oxia-coord-ctl",
  "oxia-coord-metadata",
  "oxia-coord-server",
  "oxia-error",
