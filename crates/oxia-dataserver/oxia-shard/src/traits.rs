@@ -365,7 +365,7 @@ pub trait ShardReplication {
     /// - [`ShardError::TermInvalid`]: the snapshot's term isn't the shard's.
     /// - [`ShardError::ChangeFailed`]: the stream, the log, the database, or the snapshot's files
     ///   failed.
-    /// - [`ShardError::SnapshotOutdated`]: the shard went past the snapshot as it loaded.
+    /// - [`ShardError::SnapshotOutdated`]: the shard went past the snapshot as it loaded, or leads the term.
     /// - [`ShardError::StreamEnded`]: the leader, which doesn't say its term, is an earlier one.
     /// - [`ShardError::Closed`]: the shard was closed, or deleted, meanwhile.
     async fn install_snapshot(
