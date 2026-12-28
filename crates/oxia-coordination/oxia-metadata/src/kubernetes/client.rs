@@ -26,7 +26,7 @@ use http::{Method, StatusCode};
 use oxia_rt::timeout;
 use oxia_tls::TlsOptions;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::api_server::ApiServer;
 use super::lease::Lease;
@@ -128,18 +128,19 @@ impl Client {
         self.call(call, REQUEST_TIMEOUT).await?.object_if_any()
     }
 
-    /// Creates the `ConfigMap` `name` with `value` at `key`, and returns its version, or `None` if there is
-    /// one already.
+    /// Creates the `ConfigMap` `name` with `annotations`, and with `value` at `key`, and returns its version, or
+    /// `None` if there is one already.
     pub async fn create_config_map(
         &self,
         name: &str,
+        annotations: &Value,
         key: &str,
         value: &str,
     ) -> Result<Option<String>, MetadataError> {
         let config_map = json!({
             "apiVersion": "v1",
             "kind": "ConfigMap",
-            "metadata": { "name": name },
+            "metadata": { "name": name, "annotations": annotations },
             "data": { key: value },
         });
         let call = Call {
@@ -155,22 +156,24 @@ impl Client {
         }
     }
 
-    /// Stores `value` at `key` of the `ConfigMap` `name`, if its version is still `version`, and returns its
-    /// new version, or `None` if it has another one.
+    /// Stores `annotations`, and `value` at `key`, in the `ConfigMap` `name`, if its version is still `version`,
+    /// and returns its new version, or `None` if it has another one.
     ///
     /// It is a server-side apply, as Go's: what others added to the `ConfigMap`, such as labels, stays. The
-    /// API server creates one that was deleted again, whatever `version` is.
+    /// API server creates one that was deleted again, whatever `version` is, and keeps the version of one that it
+    /// doesn't change.
     pub async fn apply_config_map(
         &self,
         name: &str,
         version: &str,
+        annotations: &Value,
         key: &str,
         value: &str,
     ) -> Result<Option<String>, MetadataError> {
         let config_map = json!({
             "apiVersion": "v1",
             "kind": "ConfigMap",
-            "metadata": { "name": name, "resourceVersion": version },
+            "metadata": { "name": name, "resourceVersion": version, "annotations": annotations },
             "data": { key: value },
         });
         let url = &self.config_maps;

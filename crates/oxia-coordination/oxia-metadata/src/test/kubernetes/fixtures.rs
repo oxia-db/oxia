@@ -267,11 +267,17 @@ impl State {
                         .head
                         .contains("content-type: application/apply-patch+yaml\r\n")
                 );
-                let mut object = stored;
+                let mut object = stored.clone();
                 for (key, value) in request.body["data"].as_object().unwrap() {
                     object["data"][key] = value.clone();
                 }
-                (200, self.put(&request.path, object))
+                object["metadata"]["annotations"] = request.body["metadata"]["annotations"].clone();
+                // One that changes nothing isn't a change: the version stays
+                if object == stored {
+                    (200, stored)
+                } else {
+                    (200, self.put(&request.path, object))
+                }
             }
             "PUT" if stored.is_null() => return refused(404, "not found"),
             "PUT" => (200, self.put(&request.path, request.body.clone())),

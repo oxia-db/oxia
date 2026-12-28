@@ -13,9 +13,12 @@
 // limitations under the License.
 
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
+use oxia_rt::spawn;
 
 use super::*;
-use crate::metadata::tests::fixtures::{config, leader, put, standby, status, store_with, stored};
+use crate::metadata::tests::fixtures::{
+    config, leader, put, settle, standby, status, store_with, stored,
+};
 use crate::{DocumentKind, MemoryStore};
 
 /// A coordinator that takes over loads the documents that it loaded before again, before its first
@@ -44,6 +47,61 @@ async fn test_metadata_wait_to_become_leader_reloads_metadata() {
     assert_eq!(stored::<ClusterStatus>(&store).await.document, *loaded);
     assert_eq!(metadata.leader().as_deref(), Some("coordinator-0"));
     metadata.close().await;
+}
+
+/// A store of the last leader is on its way as the next one takes over, which has nothing to change: the next one
+/// stores the status all the same, and what the last one stores is outdated.
+#[compio::test]
+async fn test_metadata_become_leader_outdates_the_stores_of_the_last_leader() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (last, held) = leader(&store).await;
+    held.hold_stores();
+    let late = {
+        let last = Rc::clone(&last);
+        spawn(async move { last.allocate_shard_ids(1).await })
+    };
+    settle().await;
+    assert_eq!(held.stores.get(), 1);
+    store.revoke_leadership();
+
+    let (next, faults) = standby(&store);
+    next.become_leader().await.unwrap();
+    assert_eq!(faults.stores.get(), 1);
+    held.release_stores();
+    let error = late.await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, MetadataError::VersionOutdated(DocumentKind::Status)),
+        "{error}"
+    );
+    assert_eq!(stored::<ClusterStatus>(&store).await.document, status());
+    // It knows the version that it stored
+    assert_eq!(next.allocate_shard_ids(1).await.unwrap(), 0);
+    last.close().await;
+    next.close().await;
+}
+
+/// The last store of the last leader lands between the load and the store of the next one, which loads the status
+/// again.
+#[compio::test]
+async fn test_metadata_become_leader_loads_a_status_stored_meanwhile() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (next, faults) = standby(&store);
+    faults.hold_stores();
+    let leads = {
+        let next = Rc::clone(&next);
+        spawn(async move { next.become_leader().await })
+    };
+    settle().await;
+    assert_eq!(faults.stores.get(), 1);
+    let mut newer = status();
+    newer.shard_id_generator = 7;
+    put(&store, &newer).await;
+    faults.release_stores();
+    leads.await.unwrap().unwrap();
+    assert_eq!(faults.stores.get(), 2);
+    assert_eq!(*next.status().await.unwrap(), newer);
+    assert_eq!(stored::<ClusterStatus>(&store).await.document, newer);
+    next.close().await;
 }
 
 /// A coordinator that loses the leadership while it loads the documents doesn't store the instance id.

@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Tasks};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing::info;
 
@@ -33,6 +34,11 @@ use crate::{Document, DocumentKind, MetadataProvider, Version, Versioned};
 #[cfg(test)]
 #[path = "../test/kubernetes/provider.rs"]
 mod tests;
+
+/// The annotation of the status that says which leadership stored it, with a number that no other one has. The API
+/// server keeps the version of a `ConfigMap` that a store doesn't change, so the first store of a leadership changes
+/// this at least, for the stores of the last one to be outdated. Go knows nothing of it, and its next store removes it.
+const LEADERSHIP_ANNOTATION: &str = "oxia-db.github.io/leadership";
 
 /// Keeps the documents in two `ConfigMap`s, as Go's Kubernetes `Provider`. The coordinator that holds the
 /// Lease named after the `ConfigMap` of the status leads.
@@ -50,6 +56,8 @@ pub struct KubernetesProvider {
     election: Rc<Election>,
     /// Cancelled while this coordinator doesn't lead.
     leadership: RefCell<CancellationToken>,
+    /// Those that the status is stored with, null before this coordinator has led.
+    status_annotations: RefCell<Value>,
     /// The watch of the configuration, and the renewal of the Lease while this coordinator leads.
     tasks: Tasks,
     status_size: SyncGauge,
@@ -109,6 +117,7 @@ impl KubernetesProvider {
             config_changed,
             name: name.to_owned(),
             leadership: RefCell::new(leadership),
+            status_annotations: RefCell::default(),
             tasks,
             status_size: new_sync_gauge(
                 "oxia_coordinator_metadata_size",
@@ -172,14 +181,22 @@ impl MetadataProvider for KubernetesProvider {
             config_map, key, ..
         } = self.stored_document(D::KIND);
         let yaml = document.to_yaml()?;
+        let annotations = match D::KIND {
+            DocumentKind::Configuration => Value::Null,
+            DocumentKind::Status => self.status_annotations.borrow().clone(),
+        };
         let client = &self.client;
         let stored = match version {
-            Version::Missing => client.create_config_map(config_map, key, &yaml).await?,
+            Version::Missing => {
+                client
+                    .create_config_map(config_map, &annotations, key, &yaml)
+                    .await?
+            }
             // An apply without a version replaces any document
             Version::Stored(version) if version.is_empty() => None,
             Version::Stored(version) => {
                 client
-                    .apply_config_map(config_map, version, key, &yaml)
+                    .apply_config_map(config_map, version, &annotations, key, &yaml)
                     .await?
             }
         };
@@ -209,6 +226,10 @@ impl MetadataProvider for KubernetesProvider {
             return Err(MetadataError::Closed);
         }
         info!(name = self.name, "The coordinator leads");
+        let number = getrandom::u64().expect("the system gives random numbers");
+        let leadership = format!("{}/{number:016x}", self.name);
+        self.status_annotations
+            .replace(json!({ LEADERSHIP_ANNOTATION: leadership }));
         let leadership = CancellationToken::new();
         self.leadership.replace(leadership.clone());
         let (election, ctx) = (Rc::clone(&self.election), ctx.clone());

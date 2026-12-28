@@ -97,6 +97,8 @@ impl<P: MetadataProvider> Metadata<P> {
     /// Waits until this coordinator leads, with the documents as the leader before it left them, as Go's
     /// `WaitToBecomeLeader`. A new cluster gets its instance id.
     ///
+    /// It stores the status once, whatever is in it: what the leader before it still stores is outdated then.
+    ///
     /// # Errors
     ///
     /// The documents can't be loaded, or the configuration is gone. The coordinator may keep the leadership
@@ -115,21 +117,29 @@ impl<P: MetadataProvider> Metadata<P> {
             }
             warn!(%error, "Leading with the last configuration that could be read");
         }
-        let status = self.reload_status().await?;
-        // The status only gets a namespace from a configuration, so this one was deleted: an empty one
-        // would drain every data server, and delete every namespace
-        if self.config.borrow().version() == Some(Version::Missing) && !status.namespaces.is_empty()
-        {
-            return Err(MetadataError::ConfigurationMissing);
-        }
-        self.change_status(|status| {
-            if !status.instance_id.is_empty() {
-                return Outcome::Unchanged(());
+        loop {
+            let status = self.reload_status().await?;
+            // The status only gets a namespace from a configuration, so this one was deleted: an empty one
+            // would drain every data server, and delete every namespace
+            if self.config.borrow().version() == Some(Version::Missing)
+                && !status.namespaces.is_empty()
+            {
+                return Err(MetadataError::ConfigurationMissing);
             }
-            status.instance_id = new_instance_id();
-            Outcome::Changed(())
-        })
-        .await
+            // Also one that doesn't change: a store of the last leader that is still on its way is for the version
+            // before this one, and fails from here on. It would leave a shard in a term that nobody goes on with
+            let stored = self.change_status(|status| {
+                if status.instance_id.is_empty() {
+                    status.instance_id = new_instance_id();
+                }
+                Outcome::Changed(())
+            });
+            match stored.await {
+                // One that was still on its way
+                Err(MetadataError::VersionOutdated(_)) => {}
+                stored => return stored,
+            }
+        }
     }
 
     /// Has a new token say that this coordinator leads, until it no longer does.

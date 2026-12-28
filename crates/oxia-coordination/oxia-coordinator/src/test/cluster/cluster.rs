@@ -81,6 +81,8 @@ async fn test_new_starts_once_the_status_can_be_read() {
 async fn test_close_before_the_controllers_start() {
     let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
     let leader = fixture.lead().await;
+    let debug = format!("{:?}", **leader);
+    assert!(debug.starts_with("Cluster"), "{debug}");
     leader.close().await;
     assert_eq!(fixture.server("s1").handshakes(), 0);
 }

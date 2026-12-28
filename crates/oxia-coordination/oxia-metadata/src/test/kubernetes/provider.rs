@@ -209,16 +209,13 @@ async fn test_provider_load_fails_on_undecodable_document() {
     close(provider, api).await;
 }
 
-/// Go's TestProviderReportsMetadataSize, of the status, whose size Go's gauge shows. No other test stores
-/// a status: the metrics are those of the process.
+/// Go's TestProviderReportsMetadataSize, of the status, whose size Go's gauge shows. The metrics
+/// are those of the process: every test that stores a status stores this one.
 #[compio::test]
 async fn test_provider_reports_metadata_size() {
     let api = FakeApi::start().await;
     let provider = provider(&api, "coordinator-0");
-    let status = ClusterStatus {
-        instance_id: "an-instance".to_owned(),
-        ..ClusterStatus::default()
-    };
+    let status = status();
     let version = provider.store(&status, &Version::Missing).await.unwrap();
     let size = status.to_yaml().unwrap().len();
     let series = "oxia_coordinator_metadata_size_bytes{otel_scope_name=\"oxia\"}";
@@ -235,6 +232,40 @@ async fn test_provider_reports_metadata_size() {
         1
     );
     close(provider, api).await;
+}
+
+fn status() -> ClusterStatus {
+    ClusterStatus {
+        instance_id: "an-instance".to_owned(),
+        ..ClusterStatus::default()
+    }
+}
+
+/// The API server keeps the version of a `ConfigMap` that a store doesn't change. The first store of a leadership
+/// changes it, also with the same status, and of the same coordinator, which was started again: a store of the last
+/// leadership that comes later is outdated.
+#[compio::test]
+async fn test_provider_store_of_a_new_leadership_outdates_the_last_one() {
+    let api = FakeApi::start().await;
+    let last = provider(&api, "coordinator-0");
+    last.become_leader().await.unwrap();
+    let version = last.store(&status(), &Version::Missing).await.unwrap();
+    let same = last.store(&status(), &version).await.unwrap();
+    assert_eq!(same, version);
+
+    let next = provider(&api, "coordinator-0");
+    next.become_leader().await.unwrap();
+    let taken_over = next.store(&status(), &version).await.unwrap();
+    assert_ne!(taken_over, version);
+    let config_map = api.config_map("status");
+    let leadership = &config_map["metadata"]["annotations"][LEADERSHIP_ANNOTATION];
+    assert!(leadership.as_str().unwrap().starts_with("coordinator-0/"));
+    let late = last.store(&status(), &version).await;
+    let outdated = MetadataError::VersionOutdated(DocumentKind::Status);
+    assert_eq!(late.unwrap_err().to_string(), outdated.to_string());
+    last.close().await;
+    drop(last);
+    close(next, api).await;
 }
 
 #[compio::test]
