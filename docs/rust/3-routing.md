@@ -353,11 +353,18 @@ each client does in the Go server. The calls read the reference of their slot, w
 other core touches ([architecture](2-architecture.md) §2). The last that has a version
 frees it, whichever slot that is.
 
-**The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each on a connection of its own. Both streams end on the ctl
-slot, which stores one update at a time, without waiting in between, and the watch only has
-the last one: so the slots all end up with the same assignments. In the Go server, the
-dispatcher's lock does it.
+**The updates get one order, and only the newest stream counts.** A coordinator that was
+deposed and doesn't know it yet can push while the new one does, each on a connection of its
+own. Both streams end on the ctl slot, which stores one update at a time, without waiting in
+between, and the watch only has the last one: so the slots all end up with the same
+assignments. In the Go server, the dispatcher's lock does it.
+
+As a stream opens, the ctl slot ends the one before with `Aborted`, so that a late update of a
+deposed coordinator doesn't overwrite those of the one that leads, which opened its stream
+last. If the deposed one opens another by mistake, the stream of the leader ends, and it opens
+a new one, on which it sends its assignments again: a coordinator does so at each end of its
+stream, Go's since v0.17. One before that notices the end only as it sends the next update.
+The Go server takes the updates of all the streams, and the last one wins.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
 update was applied. Until the task of a core takes a version, the core answers as the Go
