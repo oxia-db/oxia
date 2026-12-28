@@ -139,7 +139,8 @@ impl<F: Fs + 'static> ShardReader for LeaderReader<F> {
     }
 }
 
-/// The last keys of a sequence, as a client gets them. They end with the term that the shard leads. They hold nothing of it while they wait for the next write.
+/// The last keys of a sequence, as a client gets them. They end with the term that the shard leads, and
+/// hold nothing of it while they wait for the next write.
 #[derive(Debug)]
 pub struct SequenceUpdates {
     ctx: CancellationToken,

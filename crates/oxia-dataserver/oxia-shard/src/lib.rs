@@ -96,8 +96,9 @@ pub trait ShardWriter {
     ///
     /// It ends after the last response, or with the first error: of `requests`, or of a write, as
     /// [`write`](Self::write) and its promise give it. The shard ends it, with
-    /// [`ShardError::NotLeader`], with the term that it leads, also if it leads the next one. Dropped, it
-    /// leaves the writes that it took to the shard, which goes on with them.
+    /// [`ShardError::NotLeader`], with the term that it leads, also if it leads the next one: after the
+    /// responses to the writes that the term applied. Dropped, it leaves the writes that it took to the
+    /// shard, which goes on with them.
     fn write_stream<E: From<ShardError>>(
         &self,
         requests: impl Stream<Item = Result<WriteRequest, E>>,

@@ -47,33 +47,45 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Shard<F,
         let started = async move {
             let term = self.leader()?.quorum.ctx().clone();
             // One future for the whole stream: each takes a lock
-            let ended = Box::pin(term.cancelled_owned());
-            let state = (Box::pin(taken.fuse()), VecDeque::new(), ended);
+            let ended = Box::pin(term.clone().cancelled_owned());
+            let state = (Box::pin(taken.fuse()), VecDeque::new(), ended, term);
             Ok(stream::try_unfold(
                 state,
-                async |(mut taken, mut promises, mut ended)| {
+                async |(mut taken, mut promises, mut ended, term)| {
+                    let not_leader = || {
+                        let role = Role::Leader;
+                        ShardError::NotLeader { role }.into()
+                    };
                     loop {
                         let has_room = promises.len() < MAX_WRITE_STREAM_PENDING_WRITES;
                         let first: Option<&mut Promise<_>> = promises.front_mut();
-                        if first.is_none() && taken.is_done() {
+                        let is_waiting = first.is_some();
+                        if !is_waiting && taken.is_done() {
                             return Ok(None);
                         }
+                        let takes = has_room && !taken.is_done() && !term.is_cancelled();
                         tokio::select! {
                             biased;
-                            () = &mut ended => {
-                                let role = Role::Leader;
-                                return Err(ShardError::NotLeader { role }.into());
-                            }
                             // In the order of the writes, so only the first is waited for. They go
                             // before the writes: one that gives way to the other tasks would go on
-                            // at once otherwise, while there are responses to give
+                            // at once otherwise, while there are responses to give. And before the
+                            // end of the term, which settles each: a client that doesn't hear of a
+                            // write that is committed makes it again
                             Some(response) = OptionFuture::from(first) => {
                                 promises.pop_front();
-                                return Ok(Some((response?, (taken, promises, ended))));
+                                return match response {
+                                    Err(_) if term.is_cancelled() => Err(not_leader()),
+                                    response => {
+                                        Ok(Some((response?, (taken, promises, ended, term))))
+                                    }
+                                };
                             }
-                            promise = taken.next(), if has_room && !taken.is_done() => {
-                                promises.extend(promise.transpose()?);
-                            }
+                            () = &mut ended, if !is_waiting => return Err(not_leader()),
+                            promise = taken.next(), if takes => match promise.transpose() {
+                                // It isn't in the log. Those before it are answered first
+                                Err(_) if term.is_cancelled() => {}
+                                promise => promises.extend(promise?),
+                            },
                         }
                     }
                 },
