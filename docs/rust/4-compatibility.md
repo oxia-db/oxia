@@ -86,7 +86,8 @@ stops the server, which logs it. Where it differs:
   as in Go. But once the server has started, a program that binds the port with
   `SO_REUSEPORT`, as the same user on Linux, can take some of its connections, where
   Go's socket refuses the bind.
-- The port is a number: Go takes the name of a service too, such as `http`.
+- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
+  An IPv6 address with a zone isn't taken.
 - grpc-go's 120 s cover the client's first frame too, its SETTINGS.
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
