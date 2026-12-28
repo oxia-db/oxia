@@ -25,9 +25,10 @@
 mod factory;
 mod provider;
 
+use bytes::Bytes;
 use oxia_error::Status;
 use oxia_proto::replication::{
-    Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
+    Ack, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
 
 pub use self::factory::ReplicationProviderFactory;
@@ -104,12 +105,12 @@ pub trait ReplicationProvider: ReplicateStreamProvider {
 /// The stream of `Replicate`, as Go's `OxiaLogReplication_ReplicateClient`.
 /// One task may send while another receives. Dropped, it cancels the call.
 pub trait ReplicateClient {
-    /// Sends `append`.
+    /// Sends `append`, an encoded `Append`: the leader puts the entry in it as the log holds it.
     ///
     /// # Errors
     ///
     /// The status that the call ended with, once it has.
-    fn send(&self, append: &Append) -> impl Future<Output = Result<(), Status>>;
+    fn send(&self, append: Bytes) -> impl Future<Output = Result<(), Status>>;
 
     /// The next acknowledgement, or None once the follower has ended the call
     /// with `Ok`, where Go returns `io.EOF`.

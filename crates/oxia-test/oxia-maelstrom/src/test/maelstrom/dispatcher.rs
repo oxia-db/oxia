@@ -15,6 +15,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use buffa::Message as _;
 use oxia_async::CancellationToken;
 use oxia_ds_shard::transport::{ReplicateClient, ReplicateStreamProvider};
 use oxia_error::Code;
@@ -210,7 +211,7 @@ async fn test_dispatcher_received_message_routes_replicate_streams() {
             .into(),
             ..pb::Append::default()
         };
-        client.send(&append).await.unwrap();
+        client.send(append.encode_to_bytes()).await.unwrap();
         follower.deliver(&leader_output.lines()[0]).unwrap();
         let ack_line = follower.wait_for_lines(1).await.pop().unwrap();
         assert_eq!(follower.fake.appends.borrow().len(), 1);

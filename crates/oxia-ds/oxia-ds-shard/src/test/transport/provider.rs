@@ -97,7 +97,7 @@ async fn test_replication_rpc_provider_ack_that_does_not_decode() {
     let follower = target(&server);
     let stream = provider.get_replicate_stream(&follower, "ns", 1, 1, &[]);
     let stream = stream.await.unwrap();
-    ReplicateClient::send(&stream, &Append::default())
+    ReplicateClient::send(&stream, Append::default().encode_to_bytes())
         .await
         .unwrap();
     let status = ReplicateClient::recv(&stream).await.unwrap_err();
@@ -132,7 +132,9 @@ async fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_
             commit_offset: offset,
             ..Default::default()
         };
-        ReplicateClient::send(&stream, &append).await.unwrap();
+        ReplicateClient::send(&stream, append.encode_to_bytes())
+            .await
+            .unwrap();
         assert_eq!(
             ReplicateClient::recv(&stream)
                 .await
@@ -202,7 +204,9 @@ async fn test_replicate_client_drop_cancels_the_call() {
         commit_offset: 1,
         ..Default::default()
     };
-    ReplicateClient::send(&stream, &append).await.unwrap();
+    ReplicateClient::send(&stream, append.encode_to_bytes())
+        .await
+        .unwrap();
     assert!(ReplicateClient::recv(&stream).await.unwrap().is_some());
     drop(stream);
     for _ in 0..10_000 {
