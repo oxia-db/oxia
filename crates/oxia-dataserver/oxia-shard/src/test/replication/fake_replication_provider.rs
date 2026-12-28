@@ -159,10 +159,12 @@ async fn test_fake_replication_provider_truncate_returns_the_head_by_default() {
         .into(),
         ..Default::default()
     };
-    let response = provider.truncate(FOLLOWER, &request).await.unwrap();
+    let truncated = provider.truncate(FOLLOWER, request.clone());
+    let response = truncated.await.unwrap();
     assert_eq!(response.head_entry_id, request.head_entry_id);
     *provider.truncate.borrow_mut() = Box::new(|_, _| Err(Status::new(Code::Internal, "failed")));
-    let status = provider.truncate(FOLLOWER, &request).await.unwrap_err();
+    let refused = provider.truncate(FOLLOWER, request.clone());
+    let status = refused.await.unwrap_err();
     assert_eq!(status.code(), Code::Internal);
     assert_eq!(provider.truncates.borrow().len(), 2);
     assert_eq!(
