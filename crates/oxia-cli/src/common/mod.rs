@@ -14,5 +14,6 @@
 
 //! What the commands share, as Go's `cmd/common`.
 
+pub(crate) mod open_files;
 pub(crate) mod tls_version;
 pub(crate) mod version;

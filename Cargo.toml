@@ -217,7 +217,7 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # syncs of the log, and the reads of its files into a reused buffer, and from
 # 0.3.4, for nanometer 0.2.
 roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
-# The limit on the files of a process, which a test of the transport lowers, and the
+# The limit of a process's open files, which the servers raise and tests lower, and the
 # signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with
