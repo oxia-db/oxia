@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of the modules share.
+//! The tests of the crate through its API, on a cluster that lives. And what the tests of its modules share.
 
 pub(crate) mod fixtures;
+mod simulation;

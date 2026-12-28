@@ -20,15 +20,19 @@
 //!
 //! # A plan
 //!
-//! [`plan`] gives the moves of a round, at most one of each shard and one onto each data server: a member
-//! of a shard is replaced with another data server.
+//! [`plan`] gives the moves of a round, at most one of each shard and one onto each data server. They
+//! are all of one kind, the first of these that has any:
+//!
+//! 1. the replicas: a member of a shard is replaced with another data server;
+//! 2. the leaders, once no replica moves: a leader is one of the replicas, and replacing one runs an
+//!    election, which may move the leader.
 //!
 //! The moves are picked one after the other, each the best on the load that those before it leave. The
 //! best improves the first [`Tier`] the most, then the next one. A tier has a potential, the sum of the
 //! squares of the loads of its data servers, and a move improves it if it lowers that, without raising
-//! the potential of a tier before it. So the data servers end within one replica of each other, as far as
-//! the anti-affinities allow. And as no potential goes below zero, the rounds settle: a cluster whose plan
-//! has no moves is balanced.
+//! the potential of a tier before it. So the data servers end within one replica, or one leader, of each
+//! other, as far as the anti-affinities allow. And as no potential goes below zero, the rounds settle:
+//! a cluster whose plan has no moves is balanced.
 //!
 //! # A new shard
 //!

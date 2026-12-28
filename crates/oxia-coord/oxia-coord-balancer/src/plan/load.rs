@@ -21,8 +21,8 @@ use crate::stats::ShardRef;
 #[path = "../test/plan/load.rs"]
 mod tests;
 
-/// How many replicas each data server has, as the moves picked so far leave them. A removed one counts
-/// none, as what is still on it doesn't weigh on the others.
+/// How many replicas, or leaders, each data server has, as the moves picked so far leave them. A removed
+/// one counts none, as what is still on it doesn't weigh on the others.
 #[derive(Debug)]
 pub(super) struct Load<'a> {
     stats: &'a ClusterStats,
@@ -44,6 +44,17 @@ impl<'a> Load<'a> {
         load
     }
 
+    /// The leaders of `stats`.
+    pub(super) fn of_leaders(stats: &'a ClusterStats) -> Self {
+        let mut load = Self::empty(stats);
+        for shard in stats.shards() {
+            if let Some(leader) = shard.stats.leader {
+                load.add(shard.namespace_index, leader, 1);
+            }
+        }
+        load
+    }
+
     fn empty(stats: &'a ClusterStats) -> Self {
         let none = vec![0; stats.data_servers.len()];
         Self {
@@ -60,7 +71,7 @@ impl<'a> Load<'a> {
         }
     }
 
-    /// Moves a replica of `shard`.
+    /// Moves a replica, or the leader, of `shard`.
     pub(super) fn apply(&mut self, shard: ShardRef<'_>, from: usize, to: usize) {
         self.add(shard.namespace_index, from, -1);
         self.add(shard.namespace_index, to, 1);

@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The plan.
+//! The plan, and its phases.
 
 use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
 
 use super::blocked::{Blocked, blocked_replicas};
+use super::leaders::transfer_leaders;
 use super::replicas::replace_replicas;
 use crate::ClusterStats;
 
@@ -27,7 +28,7 @@ mod tests;
 /// What a round does.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Plan {
-    /// The moves to start, best first.
+    /// The moves to start, best first, all of one kind.
     pub moves: Vec<Move>,
     /// The replicas on removed data servers that no data server can take, whatever the round moves.
     pub blocked: Vec<Blocked>,
@@ -56,6 +57,13 @@ pub enum Change {
         /// The data server that takes its place.
         to: DataServerIdentity,
     },
+    /// Another member leads it, by an election that prefers it.
+    TransferLeader {
+        /// The leader.
+        from: DataServerIdentity,
+        /// The member to lead it.
+        to: DataServerIdentity,
+    },
 }
 
 /// The objectives of a plan, the first one first, as Go's package `tier`.
@@ -67,14 +75,23 @@ pub enum Tier {
     NamespaceReplicas,
     /// The replicas of all the namespaces together are even.
     TotalReplicas,
+    /// The leaders of each namespace are even.
+    NamespaceLeaders,
+    /// The leaders of all the namespaces together are even.
+    TotalLeaders,
 }
 
 /// Plans a round on `stats`, as Go's `Plan`. The moves of the round before have ended, so `stats` shows
 /// them.
 #[must_use]
 pub fn plan(stats: &ClusterStats) -> Plan {
+    let mut moves = replace_replicas(stats);
+    // A replica that moves may take the leader along
+    if moves.is_empty() && !stats.shards().any(|shard| shard.stats.is_changing) {
+        moves = transfer_leaders(stats);
+    }
     Plan {
-        moves: replace_replicas(stats),
+        moves,
         blocked: blocked_replicas(stats),
     }
 }

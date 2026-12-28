@@ -14,11 +14,20 @@
 
 use super::*;
 use crate::plan::load::Load;
-use crate::tests::fixtures::{add_shard, apply, cluster, describe, index};
+use crate::tests::fixtures::{add_shard, apply, cluster, describe, index, one_per_zone, set_zones};
 
 /// The moves planned on `stats`, as their descriptions.
 fn moves(stats: &ClusterStats) -> Vec<String> {
     describe(&plan(stats).moves)
+}
+
+/// n0 leads shards 1 and 2 of namespace a, and n1 shard 3: the replicas are even.
+fn uneven_leaders(removed: &[&str]) -> ClusterStats {
+    let mut stats = cluster(&["n0", "n1", "n2"], removed);
+    add_shard(&mut stats, "a", 1, &["n0", "n1"]).leader = Some(0);
+    add_shard(&mut stats, "a", 2, &["n0", "n2"]).leader = Some(0);
+    add_shard(&mut stats, "a", 3, &["n1", "n2"]).leader = Some(1);
+    stats
 }
 
 /// The gap between the most and the least loaded data servers of the configuration, the first `count`.
@@ -59,10 +68,11 @@ fn test_planner_plan_settles_balanced() {
 
         let members = || stats.shards().flat_map(|shard| &shard.stats.ensemble);
         assert!(!members().any(|&member| member == index(&stats, "r")));
-        let load = Load::of_replicas(&stats);
-        assert!(spread(&load.namespaces[0], count) <= 1);
-        assert!(spread(&load.namespaces[1], count) <= 1);
-        assert!(spread(&load.total, count) <= 1);
+        for load in [Load::of_replicas(&stats), Load::of_leaders(&stats)] {
+            assert!(spread(&load.namespaces[0], count) <= 1);
+            assert!(spread(&load.namespaces[1], count) <= 1);
+            assert!(spread(&load.total, count) <= 1);
+        }
     }
 }
 
@@ -103,10 +113,55 @@ fn test_planner_plan_respects_the_limits() {
     targets.sort_unstable();
     assert_eq!(targets, [Some("n1"), Some("n2"), Some("n3"), Some("n4")]);
 
+    // One leader onto each: n0 leads 4 shards, n1 none
+    let mut stats = cluster(&["n0", "n1"], &[]);
+    for id in 0..4 {
+        add_shard(&mut stats, "a", id, &["n0", "n1"]).leader = Some(0);
+    }
+    assert_eq!(moves(&stats), ["transfer 0 n1"]);
+
     // One move of each shard
     let mut stats = cluster(&["n0", "n1", "n2", "n3"], &["r0", "r1"]);
     add_shard(&mut stats, "a", 1, &["r0", "r1", "n0"]);
     assert_eq!(moves(&stats).len(), 1);
+}
+
+#[test]
+fn test_planner_plan_transfers_the_leaders_once_the_replicas_settle() {
+    assert_eq!(moves(&uneven_leaders(&[])), ["transfer 2 n2"]);
+}
+
+/// n0 and n1 share zone a, so no shard has both: n0 can't pass a leader to n1, and no transfer improves
+/// the leaders alone. n2 passes one to n1, and n0 one to n2.
+#[test]
+fn test_planner_plan_passes_a_leader_through_another_zone() {
+    let mut stats = cluster(&["n0", "n1", "n2"], &[]);
+    set_zones(&mut stats, &["a", "a", "b"]);
+    add_shard(&mut stats, "a", 1, &["n0", "n2"]).leader = Some(0);
+    add_shard(&mut stats, "a", 2, &["n0", "n2"]).leader = Some(0);
+    add_shard(&mut stats, "a", 3, &["n1", "n2"]).leader = Some(2);
+    stats.namespaces.get_mut("a").unwrap().anti_affinities = one_per_zone();
+
+    let planned = plan(&stats).moves;
+    assert_eq!(describe(&planned), ["transfer 3 n1", "transfer 1 n2"]);
+
+    for of in &planned {
+        apply(&mut stats, of);
+    }
+    assert!(moves(&stats).is_empty());
+}
+
+#[test]
+fn test_planner_plan_holds_the_leaders_while_the_replicas_move() {
+    // A replacement is left
+    let mut stats = uneven_leaders(&["r"]);
+    add_shard(&mut stats, "b", 4, &["r", "n0"]);
+    assert_eq!(moves(&stats), ["replace 4 r n1"]);
+
+    // A change is under way
+    let mut stats = uneven_leaders(&[]);
+    add_shard(&mut stats, "b", 4, &["n1", "n2"]).is_changing = true;
+    assert!(moves(&stats).is_empty());
 }
 
 #[test]
@@ -121,16 +176,21 @@ fn test_planner_plan_prefers_moving_a_follower() {
 /// The moves name their data servers as the configuration does.
 #[test]
 fn test_plan_add_returns_the_action_of_each_kind() {
-    let mut stats = cluster(&["n0", "n1"], &["r"]);
+    let mut stats = uneven_leaders(&["r"]);
     let identities: Vec<_> = stats
         .data_servers
         .iter()
         .map(|of| of.identity.clone())
         .collect();
+    let transfer = Change::TransferLeader {
+        from: identities[0].clone(),
+        to: identities[2].clone(),
+    };
+    assert_eq!(plan(&stats).moves[0].change, transfer);
 
     add_shard(&mut stats, "b", 4, &["r", "n0"]);
     let replace = Change::ReplaceReplica {
-        from: identities[2].clone(),
+        from: identities[3].clone(),
         to: identities[1].clone(),
     };
     let expected = Move {
