@@ -27,5 +27,6 @@ mod objects;
 #[cfg(test)]
 #[path = "../test/kubernetes/mod.rs"]
 mod tests;
+mod watch;
 
 pub use self::api_server::ApiServer;

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A fake API server: enough of Kubernetes for the provider, over HTTP/1.1 and TLS, with the resource
-//! versions and the conflicts of the real one, and the failures that a test asks for.
+//! versions, the conflicts and the watches of the real one, and the failures that a test asks for.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -29,6 +29,7 @@ use oxia_rt::{sleep, timeout};
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::kubernetes::ApiServer;
 
@@ -63,6 +64,9 @@ struct State {
     /// The objects by their paths.
     objects: RefCell<BTreeMap<String, Value>>,
     version: Cell<u32>,
+    /// What the watches send: the path of the object, and the event, or nothing to end the watch.
+    events: RefCell<Vec<(String, Option<String>)>>,
+    event_added: Notify,
     faults: RefCell<Option<Faults>>,
     /// Each request, such as `GET /api/v1/..`.
     requests: RefCell<Vec<String>>,
@@ -143,6 +147,17 @@ impl FakeApi {
             .count()
     }
 
+    /// Stores a `ConfigMap`, as `kubectl apply` does.
+    pub fn put_config_map(&self, name: &str, data: Value) {
+        let object = json!({"metadata": {"name": name}, "data": data});
+        self.state.put(&format!("{CONFIG_MAPS}/{name}"), object);
+    }
+
+    /// Deletes a `ConfigMap`, as `kubectl delete` does.
+    pub fn delete_config_map(&self, name: &str) {
+        self.state.delete(&format!("{CONFIG_MAPS}/{name}"));
+    }
+
     /// The `ConfigMap` `name`, or null.
     pub fn config_map(&self, name: &str) -> Value {
         self.state.get(&format!("{CONFIG_MAPS}/{name}"))
@@ -162,6 +177,12 @@ impl FakeApi {
     /// The Lease `name`, or null.
     pub fn lease(&self, name: &str) -> Value {
         self.state.get(&format!("{LEASES}/{name}"))
+    }
+
+    /// Sends `line` to the watches of the `ConfigMap` `name`, or ends them.
+    pub fn send_event(&self, name: &str, line: Option<&str>) {
+        let path = format!("{CONFIG_MAPS}/{name}");
+        self.state.add_event(path, line.map(str::to_owned));
     }
 }
 
@@ -184,14 +205,23 @@ impl State {
     fn put(&self, path: &str, mut object: Value) -> Value {
         self.version.set(self.version.get() + 1);
         object["metadata"]["resourceVersion"] = json!(self.version.get().to_string());
-        self.objects
+        let last = self
+            .objects
             .borrow_mut()
             .insert(path.to_owned(), object.clone());
+        let kind = if last.is_none() { "ADDED" } else { "MODIFIED" };
+        self.add_event(path.to_owned(), Some(event(kind, &object)));
         object
     }
 
     fn delete(&self, path: &str) {
-        self.objects.borrow_mut().remove(path).unwrap();
+        let object = self.objects.borrow_mut().remove(path).unwrap();
+        self.add_event(path.to_owned(), Some(event("DELETED", &object)));
+    }
+
+    fn add_event(&self, path: String, event: Option<String>) {
+        self.events.borrow_mut().push((path, event));
+        self.event_added.notify_waiters();
     }
 
     /// Answers `request` as the API server does: a status and a body.
@@ -252,6 +282,10 @@ impl State {
     }
 }
 
+fn event(kind: &str, object: &Value) -> String {
+    json!({"type": kind, "object": {"metadata": object["metadata"]}}).to_string()
+}
+
 fn refused(status: u16, message: &str) -> (u16, Value) {
     (
         status,
@@ -292,12 +326,59 @@ async fn serve(stream: &mut TlsStream<TcpStream>, state: &State) -> Option<()> {
                 read_more(stream, &mut received).await?;
             }
             Some(Fault::Cut) => return None,
+            None if request.query.starts_with("watch=true") => {
+                watch(stream, state, &request).await?
+            }
             None => {
                 let (status, body) = state.answer(&request);
                 respond(stream, status, &body.to_string()).await?;
             }
         }
     }
+}
+
+/// Sends the events of the `ConfigMap` that `request` watches, until one ends the watch.
+async fn watch(stream: &mut TlsStream<TcpStream>, state: &State, request: &Request) -> Option<()> {
+    let name = request
+        .query
+        .split("metadata.name%3D")
+        .nth(1)?
+        .split('&')
+        .next()?;
+    let path = format!("{}/{name}", request.path);
+    let mut next = state.events.borrow().len();
+    write(
+        stream,
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_owned(),
+    )
+    .await?;
+    let stored = state.get(&path);
+    if !stored.is_null() {
+        write_line(stream, &event("ADDED", &stored)).await?;
+    }
+    loop {
+        let added = state.event_added.notified();
+        let event = state.events.borrow().get(next).cloned();
+        let Some((of, event)) = event else {
+            added.await;
+            continue;
+        };
+        next += 1;
+        if of != path {
+            continue;
+        }
+        match event {
+            Some(line) => write_line(stream, &line).await?,
+            None => return write(stream, "0\r\n\r\n".to_owned()).await,
+        }
+    }
+}
+
+/// Writes `line` in two chunks, as the API server may.
+async fn write_line(stream: &mut TlsStream<TcpStream>, line: &str) -> Option<()> {
+    let (first, second) = line.split_at(line.len() / 2);
+    write(stream, format!("{:x}\r\n{first}\r\n", first.len())).await?;
+    write(stream, format!("{:x}\r\n{second}\n\r\n", second.len() + 1)).await
 }
 
 async fn respond(stream: &mut TlsStream<TcpStream>, status: u16, body: &str) -> Option<()> {

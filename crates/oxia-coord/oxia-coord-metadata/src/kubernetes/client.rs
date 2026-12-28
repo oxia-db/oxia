@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use super::api_server::ApiServer;
 use super::lease::Lease;
 use super::objects::{ConfigMap, PartialObject, Status};
+use super::watch::ConfigMapWatch;
 use crate::error::MetadataError;
 
 #[cfg(test)]
@@ -46,6 +47,10 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a request for the Lease may take: half of the time that its holder has to renew it, as in
 /// client-go's `resourcelock.NewFromKubeconfig`, so that one that hangs leaves time for another.
 const LEASE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the API server keeps a watch open. It is less than the few minutes after which the load
+/// balancers of the clouds forget a silent connection, without a word to either side.
+pub(super) const WATCH_DURATION: Duration = Duration::from_secs(120);
 
 const JSON: &str = "application/json";
 
@@ -186,6 +191,27 @@ impl Client {
             StatusCode::CONFLICT | StatusCode::NOT_FOUND => Ok(None),
             _ => answer.stored_version().map(Some),
         }
+    }
+
+    /// Watches the `ConfigMap` `name`. The first event says that it is there, if it is.
+    pub async fn watch_config_map(&self, name: &str) -> Result<ConfigMapWatch, MetadataError> {
+        let (url, seconds) = (&self.config_maps, WATCH_DURATION.as_secs());
+        let call = Call {
+            accept: JSON_METADATA,
+            ..Call::get(format!(
+                "{url}?watch=true&fieldSelector=metadata.name%3D{name}&timeoutSeconds={seconds}"
+            ))
+        };
+        let what = call.what();
+        let response = within(&what, REQUEST_TIMEOUT, self.send(call)).await?;
+        if response.status() != StatusCode::OK {
+            // What it says is of no more use than the status, and may take for ever
+            return Err(MetadataError::ProviderFailed(format!(
+                "{what}: {}",
+                response.status()
+            )));
+        }
+        Ok(ConfigMapWatch::new(what, response))
     }
 
     /// The Lease `name`, or `None` if there is none.

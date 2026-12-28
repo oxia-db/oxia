@@ -26,7 +26,7 @@ pub(super) struct ConfigMap {
     pub data: BTreeMap<String, String>,
 }
 
-/// An object without what it holds, as the API server answers a write.
+/// An object without what it holds, as the API server answers a write and sends an event.
 #[derive(Debug, Deserialize)]
 pub(super) struct PartialObject {
     pub metadata: ObjectMeta,
@@ -38,6 +38,17 @@ pub(super) struct PartialObject {
 pub(super) struct ObjectMeta {
     /// Another one after each change of the object.
     pub resource_version: String,
+}
+
+/// An event of a watch.
+#[derive(Debug, Deserialize)]
+pub(super) struct WatchEvent {
+    /// `ADDED`, `MODIFIED`, `DELETED` or `ERROR`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// What went wrong, in an `ERROR`.
+    #[serde(default)]
+    pub object: Status,
 }
 
 /// Why the API server refuses a request.
