@@ -38,8 +38,8 @@ use crate::replication::tests::FakeReplicationProvider;
 use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
-    DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard, ShardControl,
-    ShardReplication, ShardStatus, SplitRange,
+    Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
+    ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_ds_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -94,6 +94,13 @@ impl<F: Fs + 'static> Env<F> {
         let fc = self.shard_in(namespace);
         fc.open(None).await.unwrap();
         fc
+    }
+
+    /// A director that has the shard assigned.
+    pub(super) fn director(&self) -> Director<F, FakeReplicationProvider> {
+        let director = Director::new(config(&self.databases, &self.wal, &self.log_buffer));
+        director.assign(SHARD);
+        director
     }
 
     /// The shard, which no call opened yet.

@@ -31,7 +31,7 @@ use roble::Fs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::{Leadership, Role, ShardControl, ShardReplication};
+use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
 struct Loading {
@@ -468,11 +468,14 @@ async fn a_shard_that_closes_as_a_snapshot_takes_its_place_closes_its_files() {
     .await;
 }
 
-/// A close that is dropped while a snapshot takes its place leaves the rest to the next one.
+/// A close that is dropped while a snapshot takes its place goes on in the tasks of the director, and the next one
+/// waits for it.
 #[compio::test]
-async fn a_close_after_one_that_was_dropped_as_a_snapshot_takes_its_place_closes_the_files() {
+async fn a_close_of_the_director_that_was_dropped_as_a_snapshot_takes_its_place_closes_the_files() {
     simulate(async |env| {
-        let fc = env.replicating_follower().await;
+        env.replicating_follower().await.close().await;
+        let director = env.director();
+        let fc = director.get_or_create(SHARD, NAMESPACE).unwrap();
         env.append_uncommitted_entries(&fc, 2).await;
         let chunks = chunks_after(&env, 1, 0..5).await;
         // The database waits for it as it closes
@@ -482,13 +485,13 @@ async fn a_close_after_one_that_was_dropped_as_a_snapshot_takes_its_place_closes
         let taking = oxia_rt::timeout(Duration::from_millis(100), finishing.as_mut()).await;
         taking.expect_err("it doesn't wait for the reader");
         {
-            let mut closing = pin!(fc.close());
+            let mut closing = pin!(director.close());
             for _ in 0..5 {
                 assert!(poll_now(closing.as_mut()).is_pending());
                 oxia_rt::sleep(Duration::from_millis(5)).await;
             }
         }
-        let mut closing = pin!(fc.close());
+        let mut closing = pin!(director.close());
         for _ in 0..5 {
             assert!(poll_now(closing.as_mut()).is_pending(), "it returns early");
             oxia_rt::sleep(Duration::from_millis(5)).await;

@@ -90,36 +90,10 @@ async fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
     assert_eq!(logged.len(), 1, "{logged:?}");
 }
 
-/// The files close, though the caller of the close goes away while a reader still has them. Another close waits
-/// for that.
+/// The director's close goes on also while a change still runs, behind which the shard closes. The next close
+/// waits for that.
 #[compio::test]
-async fn a_close_goes_on_without_its_caller() {
-    simulate(async |env| {
-        let sd = lead(&env, 1, 1, None).await;
-        let reading = sd.db().await.unwrap();
-        let weak = reading.downgrade();
-        {
-            let mut closing = pin!(sd.close());
-            let closed = oxia_rt::timeout(Duration::from_millis(50), closing.as_mut()).await;
-            closed.expect_err("it doesn't wait for the reader");
-        }
-        let mut again = pin!(sd.close());
-        let closed = oxia_rt::timeout(Duration::from_millis(50), again.as_mut()).await;
-        closed.expect_err("it doesn't wait for the first one");
-        drop(reading);
-        again.await;
-        assert!(weak.upgrade().is_none());
-
-        let sd = env.shard(1);
-        assert_eq!(sd.open(None).await.unwrap(), 1);
-        sd.close().await;
-    })
-    .await;
-}
-
-/// A close that is dropped while a change still runs leaves the files to the next one.
-#[compio::test]
-async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
+async fn a_close_of_the_director_that_was_dropped_behind_a_change_closes_the_files() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(1), None).await.unwrap();
@@ -133,11 +107,11 @@ async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
         let mut fencing = pin!(sd.new_term(Some(2), Some(config)));
         assert!(poll_now(fencing.as_mut()).is_pending());
         oxia_rt::sleep(Duration::from_millis(10)).await;
-        assert!(poll_now(pin!(sd.close())).is_pending());
+        assert!(poll_now(pin!(env.director.close())).is_pending());
         drop(reading);
         // The disk of these tests renames no directory: the conversion fails or not
         let _ = fencing.await;
-        sd.close().await;
+        env.director.close().await;
         assert!(weak.upgrade().is_none());
         assert!(!sd.settle().await, "its files are open");
     })

@@ -173,31 +173,26 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
-    /// to close is logged, and is closed all the same.
+    /// to close is logged, and is closed all the same. The [`Director`](crate::Director) has each close in a task
+    /// that goes on to its end: one that is cut leaves the files as they are.
     ///
-    /// Closing it again does nothing, but waits for the first close, unless both come at the same time: the second
-    /// can then return before the files are closed. One that is dropped halfway leaves the rest to the next one, or
-    /// has begun to close the files, which goes on to its end.
+    /// Closing it again does nothing. If both come at the same time, one can return before the files are closed.
     pub async fn close(&self) {
         // The change that runs ends, as do the snapshots that load, and the changes that wait hear that the shard
-        // is closed. Another close that has come to the files ends too
+        // is closed
         self.inner.tasks.close().await;
-        let shard = self.clone();
-        let closed = self.inner.tasks.run(async move {
-            let state = shard.inner.state.borrow().clone();
-            let Some(state) = state else { return };
-            // It has closed already, as a change panicked
-            let Ok(storage) = state.close().await else {
-                return;
-            };
-            shard.become_closed();
-            let id = shard.inner.id;
-            match storage.close().await {
-                Ok(()) => tracing::info!(shard = id, "Closed the shard"),
-                Err(error) => tracing::error!(shard = id, %error, "Closed the shard with error"),
-            }
-        });
-        closed.await;
+        let state = self.inner.state.borrow().clone();
+        let Some(state) = state else { return };
+        // It has closed already, by another close, or as a change panicked
+        let Ok(storage) = state.close().await else {
+            return;
+        };
+        self.become_closed();
+        let id = self.inner.id;
+        match storage.close().await {
+            Ok(()) => tracing::info!(shard = id, "Closed the shard"),
+            Err(error) => tracing::error!(shard = id, %error, "Closed the shard with error"),
+        }
     }
 
     /// The control of the shard, for a change, once those that came before have ended.
