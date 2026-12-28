@@ -105,6 +105,9 @@ async fn test_wait_to_become_leader_is_exclusive_until_close() {
     // It doesn't lead
     leader.leadership_lost().await;
     leader.become_leader().await.unwrap();
+    // As the file that Go makes
+    let made = fs::metadata(directory.path(STATUS)).unwrap();
+    assert_eq!(made.permissions().mode() & 0o777, 0o600);
     // It leads already
     leader.become_leader().await.unwrap();
 

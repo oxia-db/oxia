@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -165,6 +166,8 @@ impl MetadataProvider for FileProvider {
                 .write(true)
                 .create(true)
                 .truncate(false)
+                // As the lock of Go
+                .mode(0o600)
                 .open(path);
             let locked = file.and_then(|file| {
                 // An exclusive `flock`, as Go's
