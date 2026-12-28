@@ -17,7 +17,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_async::{CancellationToken, Publisher, watch};
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardAssignments};
+use oxia_coord_metadata::{MemoryProvider, MemoryStore, Metadata};
+use oxia_proto::io::oxia::proto::v1::{
+    DataServerIdentity, DataServerState, NamespaceStatus, ShardAssignments, ShardMetadata,
+};
 use tracing::Level;
 use tracing::subscriber::DefaultGuard;
 
@@ -39,6 +42,7 @@ pub(crate) const POLICY: HealthCheckPolicy = HealthCheckPolicy {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     Unavailable(String),
+    Drained(String),
 }
 
 #[derive(Default)]
@@ -49,14 +53,21 @@ impl DataServerListener for Owner {
         let event = Event::Unavailable(name.to_owned());
         self.0.borrow_mut().push(event);
     }
+
+    fn became_drained(&self, name: &str) {
+        let event = Event::Drained(name.to_owned());
+        self.0.borrow_mut().push(event);
+    }
 }
 
-pub(crate) type Controller = DataServerController<FakeDataServers>;
+pub(crate) type Controller = DataServerController<MemoryProvider, FakeDataServers>;
 
 /// A scripted data server, and what its controller works with.
 pub(crate) struct Fixture {
     pub(crate) identity: DataServerIdentity,
     pub(crate) server: Rc<FakeDataServer>,
+    pub(crate) store: MemoryStore,
+    pub(crate) metadata: Rc<Metadata<MemoryProvider>>,
     pub(crate) assignments: Publisher<Rc<ShardAssignments>>,
     servers: Rc<FakeDataServers>,
     owner: Rc<Owner>,
@@ -65,7 +76,8 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    /// A data server that is healthy. There are no assignments yet.
+    /// A data server that is healthy, and metadata that this coordinator leads. There are no assignments
+    /// yet.
     pub(crate) async fn new() -> Self {
         Self::of(identity("my-server")).await
     }
@@ -77,9 +89,15 @@ impl Fixture {
             .with_test_writer()
             .finish();
         let servers = Rc::new(FakeDataServers::default());
+        let store = MemoryStore::new();
+        let provider = MemoryProvider::new(&store, "coordinator-0");
+        let metadata = Metadata::new(CancellationToken::new(), provider, "coordinator-0");
+        metadata.become_leader().await.unwrap();
         Fixture {
             server: servers.get(&identity),
             identity,
+            store,
+            metadata,
             assignments: watch().0,
             servers,
             owner: Rc::default(),
@@ -93,6 +111,7 @@ impl Fixture {
             CancellationToken::new(),
             self.identity.clone(),
             "test-instance".to_owned(),
+            Rc::clone(&self.metadata),
             Rc::clone(&self.servers),
             self.assignments.watch(),
             Rc::clone(&self.owner) as Rc<dyn DataServerListener>,
@@ -124,6 +143,29 @@ impl Fixture {
 
     pub(crate) fn unavailable(&self) -> Event {
         Event::Unavailable(self.identity.name_or_default().to_owned())
+    }
+
+    pub(crate) fn drained(&self) -> Event {
+        Event::Drained(self.identity.name_or_default().to_owned())
+    }
+
+    /// Stores `shard` as the shard 0 of the namespace `default`.
+    pub(crate) async fn store_shard(&self, shard: ShardMetadata) {
+        let namespace = NamespaceStatus {
+            shards: [(0, shard)].into(),
+            ..Default::default()
+        };
+        let created = self.metadata.create_namespace_status("default", namespace);
+        created.await.unwrap();
+    }
+
+    /// The state of the data server that is stored.
+    pub(crate) async fn stored_state(&self) -> DataServerState {
+        let status = self.metadata.status().await.unwrap();
+        let stored = status.data_servers.get(self.identity.name_or_default());
+        stored.map_or(DataServerState::Unspecified, |stored| {
+            stored.state.as_known().unwrap()
+        })
     }
 }
 

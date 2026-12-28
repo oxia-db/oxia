@@ -28,7 +28,7 @@ const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// How the health of a data server is checked, as Go's `health.CheckPolicy`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HealthCheckPolicy {
-    /// From the start of a probe to the next one.
+    /// From the start of a probe to the next one, and from a check of the drain to the next one.
     pub interval: Duration,
     /// How long the data server has to answer a probe, or a handshake.
     pub timeout: Duration,

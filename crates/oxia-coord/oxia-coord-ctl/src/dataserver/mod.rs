@@ -17,10 +17,11 @@
 //! its drain once it leaves.
 //!
 //! A [`DataServerController`] has the state of one data server. It has no event loop: its workers wait for
-//! the data server or the clock, then change the state.
+//! the data server, the metadata or the clock, then change the state.
 
 mod assignments;
 mod data_server_controller;
+mod drain;
 mod health;
 mod policy;
 #[cfg_attr(
@@ -42,4 +43,7 @@ mod tests;
 pub trait DataServerListener {
     /// The data server is unavailable: the shards that it leads need another leader.
     fn became_unavailable(&self, name: &str);
+
+    /// The data server is drained, and stored so: its controller has nothing left to do.
+    fn became_drained(&self, name: &str);
 }
