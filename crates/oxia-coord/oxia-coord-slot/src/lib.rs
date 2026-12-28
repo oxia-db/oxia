@@ -26,6 +26,13 @@ mod handler;
     expect(dead_code, reason = "what uses it comes in the next patches")
 )]
 mod leadership;
+#[expect(
+    dead_code,
+    reason = "the admin service, which reads the leadership, comes in the next patch"
+)]
+mod slot;
+
+pub use self::slot::{CoordinatorSlot, NewMetadataProvider};
 
 #[cfg(any(test, feature = "test-util"))]
 #[allow(
