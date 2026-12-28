@@ -17,13 +17,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{Promise, Tasks};
+use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_db::INVALID_TERM;
 use oxia_db::{DatabaseReader, DbReader, feature};
 use oxia_proto::replication::Feature;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use super::quorum::Quorum;
 use super::session::Sessions;
@@ -102,6 +102,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         Ok(running.worker.reader.clone())
     }
 
+    /// The turn of a member that joins, or is removed. It waits no longer than `caller` lasts: only a call that has
+    /// its turn goes on without its caller.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended; and [`ShardError::Cancelled`]: the caller is gone.
+    pub(crate) async fn joining(
+        &self,
+        caller: &CancellationToken,
+    ) -> Result<MutexGuard<'_, ()>, ShardError> {
+        let turn = async {
+            let turn = caller.run_until_cancelled(self.inner.joins.lock()).await;
+            turn.ok_or(ShardError::Cancelled)
+        };
+        let turn = self.inner.quorum.ctx().run_until_cancelled(turn).await;
+        let role = Role::Fenced;
+        turn.unwrap_or(Err(ShardError::NotLeader { role }))
+    }
+
     /// Checks that `follower`, which supports the features `supported`, supports those that
     /// the shard requires: those that its term pins, and those that its database enabled.
     fn check_features(
@@ -161,7 +180,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Le
 }
 
 /// Of the coordinator's calls, those that only a leader takes don't wait for a change of the shard, which ends
-/// them with the term. The shard [checked](Shard::leader) theirs.
+/// them with the term. The shard [checked](Shard::leader) theirs, and has the [turn](Leader::joining) of a member.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<F, R> {
     /// It is fenced for the others from the moment it closes.
     fn role(&self) -> Role {
@@ -192,11 +211,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let (quorum, head) = (&self.inner.quorum, &new_follower.head);
-        let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
-        let role = Role::Fenced;
-        let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
-        let db = self.db()?;
+        let (quorum, head, db) = (&self.inner.quorum, &new_follower.head, self.db()?);
         if let Some(supported) = &new_follower.features_supported {
             self.check_features(&db, &head.name, supported)?;
         }
@@ -219,9 +234,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
         target_shard: i64,
     ) -> Result<(), ShardError> {
         let quorum = &self.inner.quorum;
-        let joining = quorum.ctx().run_until_cancelled(self.inner.joins.lock());
-        let role = Role::Fenced;
-        let _joining = joining.await.ok_or(ShardError::NotLeader { role })?;
         quorum.remove_observer(follower, target_shard).await
     }
 

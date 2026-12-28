@@ -117,15 +117,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         led.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    /// It goes on without its caller: the follower truncates its log all the same, and refuses to do it again in
-    /// the term. The term ends it, and so does the time that the follower has for its answer.
+    /// Once it has its turn, it goes on without its caller: the follower truncates its log all the same, and
+    /// refuses to do it again in the term. The term ends it, and so does the time that the follower has for
+    /// its answer.
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
         let leader = self.leader(Some(new_follower.term))?;
         let caller = CancellationToken::new();
         let _gone_with_the_call = caller.clone().drop_guard();
         let (shard, term) = (self.inner.id, new_follower.term);
         let added = self.inner.tasks.run(async move {
-            let added = leader.add_follower(new_follower).await;
+            let added = async {
+                let _joining = leader.joining(&caller).await?;
+                leader.add_follower(new_follower).await
+            };
+            let added = added.await;
             if let Err(error) = &added
                 && caller.is_cancelled()
             {
@@ -143,10 +148,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         target_shard: i64,
     ) -> Result<(), ShardError> {
         let (leader, follower) = (self.leader(Some(term))?, follower.to_owned());
-        let removed = self
-            .inner
-            .tasks
-            .run(async move { leader.remove_observer(term, &follower, target_shard).await });
+        let caller = CancellationToken::new();
+        let _gone_with_the_call = caller.clone().drop_guard();
+        let removed = self.inner.tasks.run(async move {
+            let _joining = leader.joining(&caller).await?;
+            leader.remove_observer(term, &follower, target_shard).await
+        });
         removed.await.unwrap_or(Err(ShardError::Closed))
     }
 

@@ -664,6 +664,35 @@ async fn a_follower_joins_without_its_caller() {
     .await;
 }
 
+/// A call that waits for its turn leaves the queue as its caller goes away: only the one that waits for its member
+/// goes on. So a member that is gone doesn't hold up the others again and again.
+#[compio::test]
+async fn a_call_whose_caller_is_gone_does_not_wait_for_its_turn() {
+    simulate(async |env| {
+        let lc = leader_without_f2(&env).await;
+        for _ in 0..3 {
+            let adding = add_observer(&lc, 2, "f2", (0, 5), Some(7));
+            let added = oxia_rt::timeout(Duration::from_millis(20), adding).await;
+            added.expect_err("the observer answered");
+        }
+        let mut next = pin!(add_observer(&lc, 2, "f3", (0, 5), Some(7)));
+        assert!(poll_now(next.as_mut()).is_pending());
+
+        // The next one has its turn after the first alone, which doesn't join
+        *env.replication_provider.truncate.borrow_mut() = Box::new(|follower, _| match follower {
+            "f2" => Err(GrpcStatus::unavailable("it is gone")),
+            _ => Ok(TruncateResponse::default()),
+        });
+        env.replication_provider.answer_truncates();
+        next.await.unwrap();
+        let truncates = env.replication_provider.truncates.borrow().clone();
+        let asked: Vec<_> = truncates.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(asked, ["f2", "f3"]);
+        lc.close().await;
+    })
+    .await;
+}
+
 /// An observer that is removed while it joins doesn't stay: the removal waits for that. Both end at once with
 /// the term.
 #[compio::test]

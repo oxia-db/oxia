@@ -14,6 +14,7 @@
 
 //! The tests of the close of the shard, and its deletion.
 
+use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::pin::pin;
 use std::rc::Rc;
@@ -116,14 +117,14 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             head: follower_head("f1", (INVALID_TERM, INVALID_OFFSET), None),
             ..NewFollower::default()
         };
-        for err in [
-            leader.add_follower(follower).await.unwrap_err(),
-            leader.remove_observer(1, "f1", 1).await.unwrap_err(),
-        ] {
-            let role = Role::Fenced;
-            let is_fenced = matches!(err, ShardError::NotLeader { role: r } if r == role);
-            assert!(is_fenced, "{err}");
-        }
+        let err = leader.joining(&CancellationToken::new()).await.unwrap_err();
+        let role = Role::Fenced;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
+        let err = leader.add_follower(follower).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = leader.freeze(1, true).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let (log, db, _) = shard.close_state().await;
