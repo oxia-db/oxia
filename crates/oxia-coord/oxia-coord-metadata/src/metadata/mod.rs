@@ -16,7 +16,9 @@
 //! a cache, and their changes.
 
 mod config;
+mod instance_id;
 mod metadata;
+mod status;
 
 pub use self::metadata::Metadata;
 

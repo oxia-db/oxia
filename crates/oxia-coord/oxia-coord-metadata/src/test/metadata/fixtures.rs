@@ -20,6 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, Namespace, NamespaceStatus,
     ShardMetadata,
 };
+use tokio::sync::Notify;
 
 use crate::error::MetadataError;
 use crate::{
@@ -32,7 +33,17 @@ use crate::{
 pub(crate) struct Faults {
     /// The loads of this document fail with this.
     pub(crate) load: RefCell<Option<(DocumentKind, MetadataError)>>,
+    /// The next stores fail with this.
+    pub(crate) store: RefCell<Option<MetadataError>>,
+    /// The stores wait until they are released.
+    is_held: Cell<bool>,
+    released: Notify,
+    /// Called before each load.
+    pub(crate) before_load: RefCell<Option<Box<dyn Fn()>>>,
+    pub(crate) status_loads: Cell<usize>,
     pub(crate) config_loads: Cell<usize>,
+    /// Those that started, of both documents.
+    pub(crate) stores: Cell<usize>,
 }
 
 impl Faults {
@@ -41,9 +52,25 @@ impl Faults {
         let error = MetadataError::ProviderFailed("load failure".to_owned());
         self.load.replace(Some((kind, error)));
     }
+
+    /// Has the stores fail.
+    pub(crate) fn fail_stores(&self) {
+        let error = MetadataError::ProviderFailed("store failure".to_owned());
+        self.store.replace(Some(error));
+    }
+
+    /// Has the stores wait from here on.
+    pub(crate) fn hold_stores(&self) {
+        self.is_held.set(true);
+    }
+
+    pub(crate) fn release_stores(&self) {
+        self.is_held.set(false);
+        self.released.notify_waiters();
+    }
 }
 
-/// A provider whose loads can be made to fail.
+/// A provider whose loads and stores can be made to fail, or to wait.
 pub(crate) struct FakeProvider {
     provider: MemoryProvider,
     faults: Rc<Faults>,
@@ -51,8 +78,14 @@ pub(crate) struct FakeProvider {
 
 impl MetadataProvider for FakeProvider {
     async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
-        let loads = &self.faults.config_loads;
+        let loads = match D::KIND {
+            DocumentKind::Configuration => &self.faults.config_loads,
+            DocumentKind::Status => &self.faults.status_loads,
+        };
         loads.set(loads.get() + 1);
+        if let Some(before_load) = &*self.faults.before_load.borrow() {
+            before_load();
+        }
         if let Some((kind, error)) = &*self.faults.load.borrow()
             && *kind == D::KIND
         {
@@ -69,7 +102,15 @@ impl MetadataProvider for FakeProvider {
         document: &D,
         version: &Version,
     ) -> Result<Version, MetadataError> {
-        self.provider.store(document, version).await
+        self.faults.stores.set(self.faults.stores.get() + 1);
+        while self.faults.is_held.get() {
+            self.faults.released.notified().await;
+        }
+        let error = self.faults.store.borrow().clone();
+        match error {
+            Some(error) => Err(error),
+            None => self.provider.store(document, version).await,
+        }
     }
 
     async fn config_changed(&self) {
@@ -115,7 +156,9 @@ pub(crate) fn standby(store: &MemoryStore) -> (Rc<Metadata<FakeProvider>>, Rc<Fa
 pub(crate) async fn leader(store: &MemoryStore) -> (Rc<Metadata<FakeProvider>>, Rc<Faults>) {
     let (metadata, faults) = standby(store);
     metadata.become_leader().await.unwrap();
+    faults.status_loads.set(0);
     faults.config_loads.set(0);
+    faults.stores.set(0);
     (metadata, faults)
 }
 
