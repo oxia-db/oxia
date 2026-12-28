@@ -41,8 +41,18 @@ use oxia_stream::LocalClient;
 #[compio::test]
 async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        let electing = elect(&env, &lc).await;
+        let lc = env.open().await;
+        // It converts the database, which waits for the reader, and no later term ends that
+        let using = lc.db().await.unwrap();
+        let converting = spawn({
+            let lc = lc.clone();
+            let config = NewTermConfig {
+                key_sorting: Some(Encoder::Natural),
+                ..NewTermConfig::default()
+            };
+            async move { lc.new_term(Some(2), Some(config)).await }
+        });
+        yield_now().await;
         let ended = Rc::new(RefCell::new(Vec::new()));
         let calls: Vec<_> = (3..9)
             .map(|term| {
@@ -56,8 +66,9 @@ async fn the_calls_that_wait_start_in_their_order() {
         oxia_rt::sleep(Duration::from_millis(50)).await;
         assert!(ended.borrow().is_empty(), "{ended:?}");
 
-        commit(&env);
-        electing.await.unwrap().unwrap();
+        drop(using);
+        // The disk of these tests renames no directory
+        converting.await.unwrap().unwrap_err();
         for call in calls {
             call.await.unwrap();
         }

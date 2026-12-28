@@ -343,13 +343,18 @@ little as can be holds up a change:
   member at a time joins, or is removed. A join goes on without its caller, as the follower truncates its log
   all the same, and would refuse to do it again.
 - **An election** alone waits for its followers with the `control`: the shard gives its log and its database
-  to the quorum meanwhile. It ends with its call, whose context it has, and with the shard. The coordinator gives
-  a call 30 s, which the server keeps by itself, but for the election of a split child, which has no limit.
-  A later term, or a deletion, waits for that. An election whose caller is gone logs its failure
-  itself.
+  to the quorum meanwhile. It ends with its call, whose context it has, and with the shard. The coordinator
+  gives a call 30 s, which the server keeps by itself, but for the election of a split child, which has no
+  limit. A later term ends it at once, before it waits for the `control` itself, and so does the deletion of
+  a later term: the shard has the context of the election that runs, and the latest term that was asked for,
+  which an election that waited behind it looks at as it has its turn. The shard is then fenced in the term
+  of the election, with all of its entries, also the one that the election proposed, and the later term goes
+  on from there. A term that the shard would refuse, for a feature that this binary doesn't support, ends
+  nothing, and nor does the same term. An election whose caller is gone logs its failure itself.
 
-Nothing else ends a change: one that waits has its turn also if its caller is gone. A truncation whose leader
-is gone cuts nothing under the stream of the next one, as a shard whose stream is open refuses it.
+Nothing else ends a change of the shard: one that waits has its turn also if its caller is gone. A
+truncation whose leader is gone cuts nothing under the stream of the next one, as a shard whose stream is
+open refuses it.
 
 **What runs while an entry is applied.** An apply waits when it reads from disk, and a
 long one, such as a range delete over many records, also yields as it goes, so that the

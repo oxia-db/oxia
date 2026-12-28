@@ -17,53 +17,192 @@
 use std::pin::pin;
 use std::time::Duration;
 
+use buffa::EnumValue;
 use oxia_async::CancellationToken;
-use oxia_db::tests::{get_value, poll_now};
+use oxia_db::tests::{CapturedLogs, get_value, poll_now};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_rt::{spawn, yield_now};
+use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;
 
 use crate::state::leader::tests::{
-    add_follower, become_leader_request, become_leader_with, new_term, read_all, simulate, write,
+    Env, Lc, add_follower, become_leader_request, become_leader_with, new_term, read_all, simulate,
+    write,
 };
-use crate::{ShardControl, ShardReplication, ShardSession};
+use crate::{NewTermConfig, ShardControl, ShardReplication, ShardSession};
 use oxia_stream::LocalClient;
 
 use super::changes::{commit, elect, uncommitted};
 
-/// A later term has its turn once the election before it ends, at the latest as the caller of that goes away.
-#[compio::test]
-async fn a_later_term_waits_for_an_election_until_its_caller_is_gone() {
-    simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        env.replication_provider.manual_acks.set(true);
-        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
-        let ctx = CancellationToken::new();
-        let mut electing = pin!(lc.become_leader(&ctx, leadership));
-        assert!(poll_now(electing.as_mut()).is_pending());
-        env.replication_provider.append("f1", 1).await;
-        let mut fencing = pin!(new_term(&lc, 3));
-        let fenced = oxia_rt::timeout(Duration::from_millis(50), fencing.as_mut()).await;
-        fenced.expect_err("it cuts the election");
-        // The others still see the shard, as it was
-        let status = lc.get_status().await.unwrap();
-        assert_eq!((status.role, status.term), (Role::Fenced, 2));
+/// What an election waits for from its follower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waits {
+    /// The answer to its truncation.
+    Truncation,
+    /// The acks of the entries that it commits.
+    Acks,
+}
 
-        ctx.cancel();
-        let fenced = fencing.await.unwrap();
-        assert_eq!(fenced.head_entry_id.term, 2, "the no-op of the election");
-        let err = electing.await.unwrap_err();
+/// A shard fenced in term 2, its election, which waits as `waits` says, and the context of the caller, who
+/// stays.
+async fn electing(
+    env: &Env,
+    waits: Waits,
+) -> (Lc, JoinHandle<Result<(), ShardError>>, CancellationToken) {
+    let lc = uncommitted(env).await;
+    let provider = &env.replication_provider;
+    provider.manual_acks.set(true);
+    provider.block_truncate.set(waits == Waits::Truncation);
+    let head = match waits {
+        Waits::Truncation => (1, 5),
+        Waits::Acks => (INVALID_TERM, INVALID_OFFSET),
+    };
+    let leadership = become_leader_request(2, 2, &[("f1", head.0, head.1)]);
+    let caller = CancellationToken::new();
+    let electing = spawn({
+        let (lc, caller) = (lc.clone(), caller.clone());
+        async move { lc.become_leader(&caller, leadership).await }
+    });
+    match waits {
+        Waits::Truncation => {
+            env.eventually(async || provider.truncates.borrow().len() == 1)
+                .await;
+        }
+        Waits::Acks => drop(provider.append("f1", 1).await),
+    }
+    (lc, electing, caller)
+}
+
+/// Waits for `call`, which must not wait for an election.
+async fn at_once<T>(call: impl Future<Output = T>) -> T {
+    let ended = oxia_rt::timeout(Duration::from_secs(5), call).await;
+    ended.expect("it waits for the election")
+}
+
+async fn assert_ended(electing: JoinHandle<Result<(), ShardError>>) {
+    let err = at_once(electing).await.unwrap().unwrap_err();
+    assert!(matches!(err, ShardError::Cancelled), "{err}");
+    assert_eq!(err.to_string(), "context canceled");
+}
+
+/// A later term ends an election, whatever that waits for, and so does the next term, without a number. The
+/// shard goes on from there with all of its entries, and nothing of the election stays. Its caller hears why, so the
+/// shard doesn't log it.
+#[compio::test]
+async fn a_later_term_ends_an_election() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    for waits in [Waits::Truncation, Waits::Acks] {
+        for term in [Some(3), None] {
+            simulate(async |env| {
+                let (lc, electing, caller) = electing(&env, waits).await;
+                let status = lc.get_status().await.unwrap();
+                assert_eq!((status.role, status.term), (Role::Fenced, 2));
+
+                let fenced = at_once(lc.new_term(term, None)).await.unwrap();
+                assert_eq!(fenced.term, 3, "{waits:?}");
+                let head = fenced.head_entry_id;
+                match waits {
+                    Waits::Truncation => assert_eq!((head.term, head.offset), (1, 0)),
+                    // The no-op of the election
+                    Waits::Acks => assert_eq!((head.term, head.offset), (2, 1)),
+                }
+                assert_ended(electing).await;
+                assert!(!caller.is_cancelled());
+                assert_eq!(env.replication_provider.open.get(), 0);
+                assert_eq!(
+                    (lc.settled_role().await, lc.term().await),
+                    (Role::Fenced, 3)
+                );
+                lc.close().await;
+            })
+            .await;
+        }
+    }
+    assert!(logs.lines("BecomeLeader failed").is_empty());
+}
+
+/// So does the deletion of a later term.
+#[compio::test]
+async fn a_deletion_of_a_later_term_ends_an_election() {
+    for waits in [Waits::Truncation, Waits::Acks] {
+        simulate(async |env| {
+            let (lc, electing, _caller) = electing(&env, waits).await;
+            at_once(lc.delete(3)).await.unwrap();
+            assert_ended(electing).await;
+            assert_eq!(env.replication_provider.open.get(), 0);
+            assert_eq!(env.open().await.term().await, INVALID_TERM);
+        })
+        .await;
+    }
+}
+
+/// An election that waits behind another one ends too: it would have its turn before the later term.
+#[compio::test]
+async fn a_later_term_ends_the_elections_that_wait() {
+    simulate(async |env| {
+        let (lc, first, caller) = electing(&env, Waits::Acks).await;
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        let mut second = pin!(lc.become_leader(&caller, leadership));
+        assert!(poll_now(second.as_mut()).is_pending());
+
+        assert_eq!(at_once(new_term(&lc, 3)).await.unwrap().term, 3);
+        assert_ended(first).await;
+        let err = second.await.unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
-        assert_eq!(err.to_string(), "context canceled");
-        assert_eq!(
-            (lc.settled_role().await, lc.term().await),
-            (Role::Fenced, 3)
-        );
-        assert_eq!(env.replication_provider.open.get(), 0);
         lc.close().await;
     })
     .await;
+}
+
+/// A call that the shard would refuse, or that isn't of a later term, leaves an election running, and waits for
+/// it: a later term that pins a feature that this binary doesn't support, and the same term.
+#[compio::test]
+async fn an_election_goes_on_beside_a_call_that_is_not_of_a_later_term() {
+    simulate(async |env| {
+        let (lc, electing, _caller) = electing(&env, Waits::Acks).await;
+        let config = NewTermConfig {
+            features: vec![EnumValue::from(999)],
+            ..NewTermConfig::default()
+        };
+        let mut unsupported = pin!(lc.new_term(Some(3), Some(config)));
+        let mut same = pin!(new_term(&lc, 2));
+        let mut deleting = pin!(lc.delete(1));
+        let calls =
+            async { tokio::join!(biased; unsupported.as_mut(), same.as_mut(), deleting.as_mut()) };
+        let ended = oxia_rt::timeout(Duration::from_millis(50), calls).await;
+        ended.expect_err("they don't wait for the election");
+
+        commit(&env);
+        electing.await.unwrap().unwrap();
+        assert_eq!(lc.settled_role().await, Role::Leader);
+        lc.close().await;
+    })
+    .await;
+}
+
+/// An election that wins as the later term comes leads for a moment at most.
+#[compio::test]
+async fn a_later_term_fences_a_shard_that_has_just_won() {
+    let mut won = 0;
+    for turns in 0..30 {
+        simulate(async |env| {
+            let (lc, electing, _caller) = electing(&env, Waits::Acks).await;
+            commit(&env);
+            for _ in 0..turns {
+                yield_now().await;
+            }
+            assert_eq!(at_once(new_term(&lc, 3)).await.unwrap().term, 3);
+            match electing.await.unwrap() {
+                Ok(()) => won += 1,
+                Err(err) => assert!(matches!(err, ShardError::Cancelled), "{turns}: {err}"),
+            }
+            assert_eq!(lc.settled_role().await, Role::Fenced);
+            assert_eq!(env.replication_provider.open.get(), 0);
+            lc.close().await;
+        })
+        .await;
+    }
+    assert!(won > 0, "none has won");
 }
 
 /// A new term ends the wait for a follower that joins, which is no change of the shard. Until then, the clients

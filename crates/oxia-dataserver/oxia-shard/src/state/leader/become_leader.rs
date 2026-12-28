@@ -58,8 +58,8 @@ pub struct Leadership {
 /// Has `shard`, whose state has closed and left `storage`, lead its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
-/// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
-/// context of its call, and no longer than the shard is open.
+/// shard is fenced again. It waits for the followers as long as `ctx` lasts, which ends with its call, and as a
+/// later term comes, and no longer than the shard is open.
 ///
 /// # Errors
 ///

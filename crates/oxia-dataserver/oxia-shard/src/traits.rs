@@ -184,7 +184,8 @@ pub trait ShardControl {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
     /// and its commit offset, for the election. Without a `term`, it is the one after the shard's,
-    /// for a server that has no coordinator to number them.
+    /// for a server that has no coordinator to number them. An election of an earlier term ends as the call comes,
+    /// and any election without a `term`, unless the shard would refuse the features.
     ///
     /// # Errors
     ///
@@ -205,7 +206,9 @@ pub trait ShardControl {
     /// followers, once it truncates the follower's log where it diverges from its own, commits the
     /// entries of its log, applies those that its database doesn't hold, and serves the clients
     /// from then on. The shard stays fenced on a failure. It waits for the followers no longer than `ctx`
-    /// lasts, as Go's: its caller cancels that as it goes away, for the calls that wait behind this one.
+    /// lasts, as Go's: its caller cancels that as it goes away, for the calls that wait behind this one. A later
+    /// [term](Self::new_term), or the [deletion](Self::delete) of one, ends it too, also while it waits for its
+    /// turn.
     ///
     /// # Errors
     ///
@@ -217,7 +220,8 @@ pub trait ShardControl {
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble doesn't
     ///   support.
-    /// - [`ShardError::Cancelled`]: `ctx` was cancelled as it waited for its followers.
+    /// - [`ShardError::Cancelled`]: `ctx` was cancelled, or a later term came, as it waited for its followers or its
+    ///   turn.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
