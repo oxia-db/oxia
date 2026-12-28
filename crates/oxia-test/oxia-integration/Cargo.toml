@@ -45,8 +45,7 @@ oxia-key.workspace = true
 oxia-coord-metadata.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
-# The calls of the tests: the whole crate is one of tests
-oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-rpc.workspace = true
 oxia-rt.workspace = true
 # The size of a segment of the log, which the writes that have it trimmed fill
 oxia-ds-shard.workspace = true

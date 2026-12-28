@@ -55,5 +55,5 @@ compio-dst = { workspace = true, features = ["macros"] }
 workspace = true
 
 [features]
-# The server and the calls of the tests, for the tests of the crates that build on this one
+# The server of the tests, for the tests of the crates that build on this one
 test-util = ["dep:oxia-rt", "dep:tokio"]

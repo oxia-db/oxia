@@ -12,25 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A server for the tests of the clients, of this crate and of the others, and the calls that only
-//! tests make by the path of a method.
+//! A server for the tests of the clients, of this crate and of the others.
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use bytes::Bytes;
 use grpc_compio::Status;
 use grpc_compio::server::{Call, Listener, ListenerOptions, Server, Service};
 use grpc_compio::service::CallType;
 use grpc_compio::transport::ServerTlsConfig;
-use http::HeaderMap;
 use oxia_metrics::grpc::GoMetrics;
 use oxia_rt::{JoinHandle, spawn};
 use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 
-use crate::client::{Client, ClientStream};
 use crate::grpc::{MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE};
 
 /// A server of a fake service, which takes every call to its port. Dropped, it
@@ -99,40 +94,6 @@ impl TestServer {
     pub async fn close(self) {
         drop(self.close);
         self.serving.await.expect("the server ends");
-    }
-}
-
-impl Client {
-    /// Calls the unary `method` with `request`, as [`open`](Self::open), and
-    /// returns the response.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ends with, and `Internal` when the server
-    /// answers with no message or more than one.
-    pub async fn invoke(
-        &self,
-        method: &str,
-        request: Bytes,
-        headers: HeaderMap,
-        timeout: Option<Duration>,
-    ) -> Result<Bytes, Status> {
-        let stream = self.open(method, headers, timeout).await?;
-        stream.send_last_message(request).await?;
-        stream.single().await
-    }
-}
-
-impl ClientStream {
-    /// Sends `message`, and ends the request.
-    ///
-    /// # Errors
-    ///
-    /// As [`send_message`](Self::send_message).
-    pub async fn send_last_message(&self, message: Bytes) -> Result<(), Status> {
-        self.send_message(message).await?;
-        self.close_send();
-        Ok(())
     }
 }
 

@@ -247,6 +247,25 @@ impl Client {
             stream: self.call(method, request, MAX_GRPC_FRAME_SIZE).await?,
         })
     }
+
+    /// Calls the unary `method` with `request`, as [`open`](Self::open), and
+    /// returns the response.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ends with, and `Internal` when the server
+    /// answers with no message or more than one.
+    pub async fn invoke(
+        &self,
+        method: &str,
+        request: Bytes,
+        headers: HeaderMap,
+        timeout: Option<Duration>,
+    ) -> Result<Bytes, Status> {
+        let stream = self.open(method, headers, timeout).await?;
+        stream.send_last_message(request).await?;
+        stream.single().await
+    }
 }
 
 /// The messages of a call. One task may send while another receives. Dropped
@@ -266,6 +285,17 @@ impl ClientStream {
     /// has ended.
     pub async fn send_message(&self, message: Bytes) -> Result<(), Status> {
         self.stream.send_message(message).await
+    }
+
+    /// Sends `message`, and ends the request.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_message`](Self::send_message).
+    pub async fn send_last_message(&self, message: Bytes) -> Result<(), Status> {
+        self.send_message(message).await?;
+        self.close_send();
+        Ok(())
     }
 
     /// Ends the request. It does nothing once the request or the call has
