@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
+use oxia_proto::io::oxia::proto::v1::ClusterStatus;
+
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Faults, Fixture, config, eventually, namespace, servers, settle, status,
+    Faults, Fixture, config, eventually, names as names_of, namespace, next, server, servers,
+    settle, status,
 };
 
 /// An unknown annotation doesn't fail the pass.
@@ -38,10 +43,10 @@ async fn test_cluster_reconciler_reconcile_ignores_unknown_annotations() {
 async fn test_cluster_reconciler_reconcile_with_retries_retries_reconcile_error() {
     let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status(&[])).await;
     let leader = fixture.lead().await;
-    leader.assignments.watch().next().await;
+    next(&mut leader.assignments.watch()).await;
     settle().await;
     let mut published = leader.assignments.watch();
-    published.next().await;
+    next(&mut published).await;
 
     // The ids, then the namespace, then its first controller works
     fixture.faults.status_stores.set(3);
@@ -50,7 +55,7 @@ async fn test_cluster_reconciler_reconcile_with_retries_retries_reconcile_error(
             config.namespaces = vec![namespace("a", 1, 1), namespace("b", 1, 1)];
         })
         .await;
-    published.next().await;
+    next(&mut published).await;
     let status = fixture
         .wait_for(|status| status.namespaces.len() == 2)
         .await;
@@ -88,16 +93,16 @@ async fn test_cluster_reconciler_reconcile_with_retries_retries_configuration_lo
     leader.close().await;
 }
 
-/// The hole that Go has: a coordinator that takes over with an older configuration than the last leader's
-/// doesn't take what is new for what was removed. Go's
+/// A coordinator that takes over with an older configuration than the one of the last leader doesn't take what is new for what was removed. Go's
 /// TestNamespaceReconcilerReconcileKeepsNamespaceOnConfigurationLoadError.
 #[compio::test]
 async fn test_an_older_configuration_removes_nothing() {
-    let names = ["s1", "s2", "s3"];
-    let fixture = Fixture::serving(&names, config(&["s1"], &[]), status(&[])).await;
+    let names = ["s1", "s2", "s3", "s4"];
+    let configuration = config(&names[..3], &[]);
+    let fixture = Fixture::serving(&names, configuration, status(&[])).await;
     let first = fixture.lead().await;
     fixture
-        .wait_for(|status| status.data_servers.len() == 1)
+        .wait_for(|status| status.data_servers.len() == 3)
         .await;
     // It knows the configuration as it is now, and can read none of the next ones: as if the edits that
     // follow came at once
@@ -105,10 +110,10 @@ async fn test_an_older_configuration_removes_nothing() {
     let second = fixture.standby_with("coordinator-1", &faults).await;
     faults.is_config_broken.set(true);
 
-    // A namespace and two data servers are added, then a typo
+    // A namespace and a data server are added, which has replicas, then a typo
     fixture
         .edit(|config| {
-            config.namespaces = vec![namespace("new", 2, 3)];
+            config.namespaces = vec![namespace("new", 4, 3)];
             config.servers = servers(&names);
         })
         .await;
@@ -122,12 +127,12 @@ async fn test_an_older_configuration_removes_nothing() {
         })
         .await;
     let before = fixture
-        .wait_for(|status| status.data_servers.len() == 3)
+        .wait_for(|status| status.data_servers.len() == 4)
         .await;
     first.close().await;
 
     let second = fixture.take_over(second).await;
-    assert_eq!(second.metadata.config().await.unwrap().servers.len(), 1);
+    assert_eq!(second.metadata.config().await.unwrap().servers.len(), 3);
     assert!(!second.metadata.is_config_current());
     eventually(|| second.are_available(&names)).await;
     settle().await;
@@ -135,10 +140,17 @@ async fn test_an_older_configuration_removes_nothing() {
     let status = fixture.status().await;
     let shards = &status.namespaces["new"].shards;
     assert!(shards.keys().eq(before.namespaces["new"].shards.keys()));
-    assert_eq!(second.shard_ids().len(), 2);
+    let members = |status: &ClusterStatus| {
+        let shards = status.namespaces["new"].shards.values();
+        let members = shards.map(|shard| names_of(&shard.ensemble).join(","));
+        members.collect::<Vec<_>>()
+    };
+    assert_eq!(members(&status), members(&before));
+    assert!(members(&before).concat().contains("s4"));
+    assert_eq!(second.shard_ids().len(), 4);
     let mut published = second.assignments.watch();
-    let assignments = published.next().await;
-    assert_eq!(assignments.namespaces["new"].assignments.len(), 2);
+    let assignments = next(&mut published).await;
+    assert_eq!(assignments.namespaces["new"].assignments.len(), 4);
     // Nothing is deleted, drained or moved
     for (name, stored) in &status.data_servers {
         assert_eq!(stored.state, before.data_servers[name].state, "{name}");
@@ -157,4 +169,22 @@ async fn test_an_older_configuration_removes_nothing() {
         .wait_for(|status| status.namespaces.contains_key("later"))
         .await;
     second.close().await;
+}
+
+/// The change that corrects the configuration doesn't wait for the next try, which may be a minute away.
+#[compio::test]
+async fn test_a_change_is_applied_at_once_after_a_failure() {
+    let mut fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    fixture.periods.retry = Duration::from_secs(3600);
+    let leader = fixture.lead_without_config().await;
+    next(&mut leader.assignments.watch()).await;
+    settle().await;
+    fixture.faults.is_config_broken.set(false);
+    fixture
+        .edit(|config| config.servers.push(server("s2")))
+        .await;
+    fixture
+        .wait_for(|status| status.data_servers.len() == 2)
+        .await;
+    leader.close().await;
 }
