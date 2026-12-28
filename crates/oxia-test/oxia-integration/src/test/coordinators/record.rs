@@ -27,6 +27,8 @@ fn test_hold_stops_a_coordinator_at_a_step() {
         let record = Record::new(2);
         let status = ClusterStatus::default();
         let hold = Hold::new(&record, 0, |step| matches!(step, Step::Stored(_)));
+        // The same step of another one goes on, before and after the one that is held
+        record.step(1, Step::Stored(&status)).await;
         let held = async {
             record.step(0, Step::Store(&status)).await;
             record.step(0, Step::Stored(&status)).await;
@@ -43,7 +45,7 @@ fn test_hold_stops_a_coordinator_at_a_step() {
         };
         let (held, let_go) = join(held, let_go).await;
         assert!(held >= let_go);
-        assert_eq!(record.lock().statuses.len(), 3);
+        assert_eq!(record.lock().statuses.len(), 4);
     });
 }
 

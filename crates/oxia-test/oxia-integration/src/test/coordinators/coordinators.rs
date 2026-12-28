@@ -38,10 +38,19 @@ fn test_coordinators_make_a_cluster_that_takes_writes() {
             failures.extend(workload.during(workload.wait_for_puts(LIMIT)).await.err());
             let steady = coordinators.wait_status(LIMIT, "a leader of each shard", is_steady);
             failures.extend(steady.await.err());
+            failures.extend(
+                coordinators
+                    .wait_settled(LIMIT)
+                    .await
+                    .err()
+                    .into_iter()
+                    .flatten(),
+            );
             failures.extend(coordinators.check());
             failures.extend(workload.check().await);
             assert!(workload.acked() > 0);
             coordinators.close(0).await;
+            failures.extend(coordinators.verify(&workload, LIMIT).await);
             failures
         },
     );
