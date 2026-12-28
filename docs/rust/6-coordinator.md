@@ -550,6 +550,23 @@ work, so the times say how large, and not how exact.
 - **A data server that was drained can't come back** under its old name, in either language:
   the coordinator refuses it, and logs so.
 
+**1,000 shards** on 3 data servers, whose status has 758 KB (970 KB as Go writes it, near the
+1 MiB that a ConfigMap may have), with one data server killed:
+
+| | Rust, 1 CPU | Go, 1 CPU | Rust, 0.1 CPU | Go, 0.1 CPU |
+|---|---|---|---|---|
+| All shards led after the start | 18 s | 200 s | 25 to 36 s | 14 min |
+| The shards of the dead server led again | 3.1 s | 61 s | 1.6 s | more than 10 min, killed as it still came up |
+| Longest time between two renewals of the Lease | 2.0 s | not measured | 2.3 s | not measured |
+
+- **The difference is the grouped stores** (§5.4): Rust stored the status 225 to 425 times to
+  bring them up, and 9 to 13 times after the kill. Go stores it for each change.
+- **The memory**: Rust needs 145 MiB while the shards come up, 70 at rest, and Go 160 and 125.
+  With the 128 MiB of the Helm chart, both are killed again and again and no shard gets a
+  leader: that many shards need at least 192 MiB.
+- **A chaos run** of `oxia-db/chaos` (`mixed-nasty`, 48 shards on 6 data servers, half of them
+  Go's) passed all its checks with the Rust coordinator, and with Go's.
+
 ## 6. What is left
 
 ### 6.1 Of the coordinator
