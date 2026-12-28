@@ -244,8 +244,8 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     assert!(are_free(ports));
 }
 
-/// A server whose slot fails panics, and says which: the ctl slot, or a data slot. Its other slots end
-/// too, and the context of its host goes on. Here they panic, as they log a line of a call, in a process
+/// A server whose slot fails panics, and says which: the ctl slot, or one of the data slots, which the log
+/// names. Its other slots end too, and the context of its host goes on. Here they panic, as they log a line of a call, in a process
 /// that goes on, and that the test has to itself, for the logs of its threads.
 #[compio::test]
 async fn test_server_panics_when_a_slot_does() {
@@ -255,9 +255,12 @@ async fn test_server_panics_when_a_slot_does() {
         return;
     }
     let mut panicked = panic_on_logs(&["Update shard assignments.", "Received Truncate request"]);
-    for (path, slots, slot) in [
-        (PUSH_SHARD_ASSIGNMENTS, "ctl slot", "ctl"),
-        (TRUNCATE, "data slots", "data-0"),
+    for (path, expected) in [
+        (
+            PUSH_SHARD_ASSIGNMENTS,
+            "the ctl slot of the data server failed: ",
+        ),
+        (TRUNCATE, "a data slot of the data server failed: "),
     ] {
         let ctx = CancellationToken::new();
         let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
@@ -267,18 +270,16 @@ async fn test_server_panics_when_a_slot_does() {
         bind(&client).await;
         let _failed = start(&client, path, &INSTANCE, &[b""]).await;
         panicked.recv().await.unwrap();
-        // Either data slot has the shard
-        let panic = server.panicked().await.replace("data-1", "data-0");
-        let expected = format!("the {slots} of the data server failed: ");
-        assert!(panic.starts_with(&expected), "{panic}");
-        assert!(panic.contains(&format!("slot {slot} panicked")), "{panic}");
+        let panic = server.panicked().await;
+        assert!(panic.starts_with(expected), "{panic}");
         wait_free(ports).await;
         assert!(!ctx.is_cancelled());
     }
 }
 
-/// So does one with a port that breaks, public or internal: here its sockets no longer listen. The test
-/// has a process to itself, whose sockets it looks through.
+/// So does one with a port that breaks, public or internal: here its sockets no longer listen. It doesn't
+/// wait for the slots, which give their calls 5 s to end. The test has a process to itself, whose sockets
+/// it looks through.
 #[cfg(target_os = "linux")]
 #[compio::test]
 async fn test_server_panics_when_a_port_breaks() {
@@ -295,11 +296,15 @@ async fn test_server_panics_when_a_port_breaks() {
         let server = boot(DataServer::new(ctx.clone(), config(2, &dir))).await;
         let server = server.unwrap();
         let ports = [server.public_port(), server.internal_port()];
+        let watch = start(&connect(ports[0]), WATCH, &[], &[b""]).await;
+        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
         assert_eq!(stop_listening(ports[port]), 2);
+        let broken = Instant::now();
         let panic = server.panicked().await;
-        let expected = "the data slots of the data server failed: ";
+        let took = broken.elapsed();
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        let expected = "a data slot of the data server failed: ";
         assert!(panic.starts_with(expected), "{panic}");
-        assert!(!panic.contains("panicked"), "{panic}");
         wait_free(ports).await;
         assert!(!ctx.is_cancelled());
     }

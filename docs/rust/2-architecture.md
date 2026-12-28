@@ -146,6 +146,10 @@ written once (§9 there). For the rest, the data slots ask the ctl slot, with th
   of a task for its handle. The binaries set a hook first thing (`oxia-panic`), which exits
   with 1 once the message is written, and a shard recovers from its log at the next start.
   The library doesn't: whoever embeds the server chooses.
+- **A slot that fails ends the server at once.** A port can break without a panic, as when its socket can accept no
+  more. The `bootstrap` then panics as soon as the first data slot stops, which the binaries exit on, and grpc-compio's
+  line in the log says which slot failed, and why. It doesn't wait until the other slots have ended, seconds later:
+  they would close the shards beside a runtime that has ended in the middle of its I/O.
 - **The assignments are in one watch** (D52): every slot needs all of them, and none
   changes them. The ctl slot stores each version once, with what the calls look up in it and
   the encoded answer of the clients of each namespace. A task of each data slot waits
@@ -893,9 +897,10 @@ it as a process does.
   `context.Context`. The host cancels it to end the start, or to close the server, which
   makes a child of it, and never cancels it. The host has nothing else to watch than the
   `bootstrap`: once it returns, the host closes the server.
-- **A server that fails panics**, in the `bootstrap`. A host that sets no hook, as the
-  binaries do, and goes on has no server left to close: the panic drops it with the task
-  that runs it, and its slots end, which nothing waits for.
+- **A server that fails panics**, in the `bootstrap`, as soon as a data slot fails (§2). It never ends the
+  process itself: only the hook of a binary does, so of several servers in one process, the others go
+  on. A host that sets no hook, as the binaries do, and goes on has no server left to close: the panic
+  drops it with the task that runs it, and its slots end, which nothing waits for.
 - **The host talks through the services.** It opens streams to shards through the
   services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.

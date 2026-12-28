@@ -2453,6 +2453,7 @@ dependencies = [
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
+ "oxia-rt",
  "oxia-server",
  "oxia-signal",
  "oxia-slot",
