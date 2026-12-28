@@ -57,6 +57,8 @@ pub struct NamespaceStats {
     pub anti_affinities: Vec<AntiAffinity>,
     /// Its shards, by id, without those being deleted.
     pub shards: BTreeMap<i64, ShardStats>,
+    /// How many of its shards are being deleted.
+    pub deleting_shards: usize,
 }
 
 /// A shard.
@@ -70,6 +72,10 @@ pub struct ShardStats {
     pub is_changing: bool,
     /// Whether it is part of a split.
     pub is_splitting: bool,
+    /// Whether it could be split now.
+    pub is_splittable: bool,
+    /// How many times over its split threshold it is: above 1, it is to be split.
+    pub overshoot: f64,
 }
 
 /// A shard of a snapshot, and where it is.
@@ -86,7 +92,8 @@ pub(crate) struct ShardRef<'a> {
 impl ClusterStats {
     /// The snapshot of a cluster with this status and this configuration.
     ///
-    /// What they don't say is for the caller to set: the data servers that are down.
+    /// What they don't say is for the caller to set: the data servers that are down, and the overshoot
+    /// of the shards, with those that can't be split for a reason of their leader.
     #[must_use]
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
@@ -136,10 +143,12 @@ impl ClusterStats {
             };
             for (id, shard) in &status.shards {
                 if is_deleting(shard) {
+                    namespace.deleting_shards += 1;
                     continue;
                 }
                 let members = shard.ensemble.iter();
                 let leader = shard.leader.as_option();
+                let hash_range = &shard.int32_hash_range;
                 let stats = ShardStats {
                     ensemble: members
                         .map(|member| indexes[member.name_or_default()])
@@ -148,6 +157,10 @@ impl ClusterStats {
                         .and_then(|leader| indexes.get(leader.name_or_default()).copied()),
                     is_changing: shard.ensemble_change.is_set(),
                     is_splitting: shard.split.is_set(),
+                    is_splittable: shard.status == ShardStatus::SteadyState
+                        && hash_range.max > hash_range.min
+                        && shard.pending_delete_shard_nodes.is_empty(),
+                    overshoot: 0.0,
                 };
                 namespace.shards.insert(*id, stats);
             }

@@ -94,7 +94,7 @@ pub(crate) fn shard_mut(stats: &mut ClusterStats, id: i64) -> &mut ShardStats {
 }
 
 /// Makes a move, as if the election of a replacement kept the leader, or moved it to the new member if it
-/// replaced the leader.
+/// replaced the leader. A split leaves a shard that is no longer over its threshold.
 pub(crate) fn apply(stats: &mut ClusterStats, of: &Move) {
     match &of.change {
         Change::ReplaceReplica { from, to } => {
@@ -113,6 +113,7 @@ pub(crate) fn apply(stats: &mut ClusterStats, of: &Move) {
             assert!(shard.ensemble.contains(&to));
             shard.leader = Some(to);
         }
+        Change::Split => shard_mut(stats, of.shard).overshoot = 0.0,
     }
 }
 
@@ -123,6 +124,7 @@ pub(crate) fn describe(moves: &[Move]) -> Vec<String> {
             format!("replace {} {} {}", of.shard, from.internal, to.internal)
         }
         Change::TransferLeader { to, .. } => format!("transfer {} {}", of.shard, to.internal),
+        Change::Split => format!("split {} {}", of.namespace, of.shard),
     };
     moves.iter().map(describe).collect()
 }
@@ -152,7 +154,8 @@ impl Random {
 }
 
 /// Up to 3 zones of up to 4 data servers, some removed or down, and up to 3 namespaces, some with an
-/// anti-affinity on the zone, of up to 20 shards on random members, some changing or splitting.
+/// anti-affinity on the zone, of up to 20 shards on random members, some changing, splitting or over
+/// their split threshold.
 pub(crate) fn random_cluster(random: &mut Random) -> ClusterStats {
     let mut stats = ClusterStats::default();
     for zone in 0..1 + random.below(3) {
@@ -191,6 +194,8 @@ pub(crate) fn random_cluster(random: &mut Random) -> ClusterStats {
                 leader: (!random.one_in(5)).then_some(leader),
                 is_changing: random.one_in(10),
                 is_splitting: random.one_in(20),
+                is_splittable: random.one_in(2),
+                overshoot: random.below(300) as f64 / 100.0,
             };
             namespace.shards.insert(id, shard);
             id += 1;

@@ -14,7 +14,9 @@
 
 use super::*;
 use crate::plan::load::Load;
-use crate::tests::fixtures::{add_shard, apply, cluster, describe, index, one_per_zone, set_zones};
+use crate::tests::fixtures::{
+    add_shard, apply, cluster, describe, index, one_per_zone, set_zones, shard_mut,
+};
 
 /// The moves planned on `stats`, as their descriptions.
 fn moves(stats: &ClusterStats) -> Vec<String> {
@@ -27,6 +29,24 @@ fn uneven_leaders(removed: &[&str]) -> ClusterStats {
     add_shard(&mut stats, "a", 1, &["n0", "n1"]).leader = Some(0);
     add_shard(&mut stats, "a", 2, &["n0", "n2"]).leader = Some(0);
     add_shard(&mut stats, "a", 3, &["n1", "n2"]).leader = Some(1);
+    stats
+}
+
+/// The replicas and the leaders of namespace a are even on n0 to n2, and of its shards, which could all be
+/// split, 1 and 2 are over their threshold, 2 the most.
+fn over_threshold() -> ClusterStats {
+    let mut stats = cluster(&["n0", "n1", "n2"], &[]);
+    let shards = [
+        (1, ["n0", "n1"], 1.5),
+        (2, ["n1", "n2"], 3.0),
+        (3, ["n2", "n0"], 0.0),
+    ];
+    for (id, ensemble, overshoot) in shards {
+        let shard = add_shard(&mut stats, "a", id, &ensemble);
+        shard.leader = Some(shard.ensemble[0]);
+        shard.is_splittable = true;
+        shard.overshoot = overshoot;
+    }
     stats
 }
 
@@ -165,6 +185,31 @@ fn test_planner_plan_holds_the_leaders_while_the_replicas_move() {
 }
 
 #[test]
+fn test_planner_plan_splits_the_shard_the_most_over_once_the_leaders_settle() {
+    assert_eq!(moves(&over_threshold()), ["split a 2"]);
+}
+
+#[test]
+fn test_planner_plan_holds_the_splits() {
+    // The leaders are uneven
+    let mut stats = over_threshold();
+    shard_mut(&mut stats, 3).leader = Some(0);
+    assert_eq!(moves(&stats), ["transfer 3 n2"]);
+
+    // A split is in progress
+    let mut stats = over_threshold();
+    add_shard(&mut stats, "b", 9, &["n0", "n1"]).is_splitting = true;
+    assert!(moves(&stats).is_empty());
+
+    // No shard can be split
+    let mut stats = over_threshold();
+    for id in 1..=3 {
+        shard_mut(&mut stats, id).is_splittable = false;
+    }
+    assert!(moves(&stats).is_empty());
+}
+
+#[test]
 fn test_planner_plan_prefers_moving_a_follower() {
     let mut stats = cluster(&["n0", "n1", "n2"], &["r0", "r1"]);
     let leader = index(&stats, "r0");
@@ -200,4 +245,12 @@ fn test_plan_add_returns_the_action_of_each_kind() {
         tier: Tier::Drain,
     };
     assert_eq!(plan(&stats).moves, [expected]);
+
+    let split = Move {
+        namespace: "a".to_owned(),
+        shard: 2,
+        change: Change::Split,
+        tier: Tier::Overshoot,
+    };
+    assert_eq!(plan(&over_threshold()).moves, [split]);
 }

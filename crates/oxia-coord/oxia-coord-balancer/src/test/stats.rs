@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use oxia_proto::io::oxia::proto::v1::{
-    DataServerMetadata, DataServerStatus, EnsembleChangeMetadata, Namespace, NamespaceStatus,
-    SplitMetadata,
+    DataServerMetadata, DataServerStatus, EnsembleChangeMetadata, HashRange, Namespace,
+    NamespaceStatus, SplitMetadata,
 };
 
 use super::*;
@@ -35,6 +35,14 @@ fn zone(zone: &str) -> DataServerMetadata {
     }
 }
 
+fn hash_range(min: u32, max: u32) -> HashRange {
+    HashRange {
+        min,
+        max,
+        ..Default::default()
+    }
+}
+
 fn status_of(shards: impl IntoIterator<Item = (i64, ShardMetadata)>) -> NamespaceStatus {
     NamespaceStatus {
         shards: shards.into_iter().collect(),
@@ -49,13 +57,18 @@ fn test_new() {
         ensemble: vec![n0.clone()],
         ..Default::default()
     };
+    let steady = ShardMetadata {
+        status: ShardStatus::SteadyState.into(),
+        int32_hash_range: hash_range(0, 9).into(),
+        ..on_n0.clone()
+    };
     let a = status_of([
         (
             1,
             ShardMetadata {
                 ensemble: vec![n0.clone(), r.clone()],
                 leader: n0.clone().into(),
-                ..Default::default()
+                ..steady.clone()
             },
         ),
         (
@@ -76,7 +89,21 @@ fn test_new() {
             4,
             ShardMetadata {
                 status: ShardStatus::Deleting.into(),
-                ..on_n0
+                ..on_n0.clone()
+            },
+        ),
+        (
+            5,
+            ShardMetadata {
+                int32_hash_range: hash_range(3, 3).into(),
+                ..steady.clone()
+            },
+        ),
+        (
+            6,
+            ShardMetadata {
+                pending_delete_shard_nodes: vec![r.clone()],
+                ..steady
             },
         ),
     ]);
@@ -127,6 +154,7 @@ fn test_new() {
                             ShardStats {
                                 ensemble: vec![0, 1],
                                 leader: Some(0),
+                                is_splittable: true,
                                 ..Default::default()
                             },
                         ),
@@ -141,11 +169,14 @@ fn test_new() {
                             3,
                             ShardStats {
                                 is_changing: true,
-                                ..on_n0
+                                ..on_n0.clone()
                             },
                         ),
+                        (5, on_n0.clone()),
+                        (6, on_n0),
                     ]
                     .into(),
+                    deleting_shards: 1,
                 },
             ),
             ("b".to_owned(), NamespaceStats::default()),
