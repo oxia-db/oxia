@@ -148,7 +148,7 @@ oxia-ds-shard     ShardDirector, and a trait for each of the callers of a shard:
                     which commit; and the worker that waits for the disk
         sender      what the leader sends another member
       session       the Sessions of the clients: the live ones, their records, and their expiry
-  replication       how a shard reaches its other members: what its leader calls them with
+  transport         how a shard reaches its other members: what its leader calls them with
 
 oxia-ds-db        Database, DatabaseReader, DbError
   db                the Db, which makes the changes, its DbReaders, and what it keeps

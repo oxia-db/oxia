@@ -15,7 +15,7 @@
 //! The tests of what the data slots share.
 
 use oxia_ds_config::Config;
-use oxia_ds_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
+use oxia_ds_shard::transport::{GrpcReplicationProvider, ReplicationProviderFactory};
 use roble::FileFs;
 
 use super::*;

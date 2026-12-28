@@ -26,10 +26,10 @@ use oxia_ds_config::{Config, InitialShards};
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::ShardControl;
 use oxia_ds_shard::error::ShardError;
-use oxia_ds_shard::replication::{
+use oxia_ds_shard::tests::{NAMESPACE, TempDir};
+use oxia_ds_shard::transport::{
     GrpcReplicationProvider, ReplicateStreamProvider, ReplicationProviderFactory,
 };
-use oxia_ds_shard::tests::{NAMESPACE, TempDir};
 use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use roble::FileFs;

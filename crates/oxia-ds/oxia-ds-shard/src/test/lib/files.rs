@@ -31,8 +31,6 @@ use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
-use crate::replication::ReplicationProvider;
-use crate::replication::tests::FakeReplicationProvider;
 use crate::shard::Storage;
 use crate::state::CommitOffset;
 use crate::state::ShardState;
@@ -40,6 +38,8 @@ use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::tests::new_shard;
+use crate::transport::ReplicationProvider;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, LogConfig, Role, Shard, ShardLifecycle, ShardRole};
 
 /// The log, the database and what is committed, which a test takes apart.

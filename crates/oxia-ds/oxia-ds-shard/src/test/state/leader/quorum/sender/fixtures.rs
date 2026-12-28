@@ -39,7 +39,7 @@ use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
+use crate::transport::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_ds_db::kvstore::tests::metric;
 use oxia_ds_db::tests::write;
 use oxia_ds_db::{Database, Db};

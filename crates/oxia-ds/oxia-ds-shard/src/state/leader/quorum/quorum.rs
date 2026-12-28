@@ -35,10 +35,10 @@ use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
-use crate::replication::ReplicationProvider;
 use crate::state::CommitOffset;
 use crate::state::apply_worker::PendingWrite;
 use crate::state::leader::quorum::Committed;
+use crate::transport::ReplicationProvider;
 use crate::{LogConfig, Promise, Role, Shard};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:

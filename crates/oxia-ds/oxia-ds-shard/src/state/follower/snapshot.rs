@@ -23,9 +23,9 @@ use roble::Fs;
 
 use super::Follower;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::{ShardState, check_term};
+use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardLifecycle, SplitRange};
 
 /// A snapshot that is on disk, whole, beside the log and the database of the shard.

@@ -28,7 +28,7 @@ use crate::proto::replication::{
 };
 use oxia_async::CancellationToken;
 use oxia_ds_config::Config;
-use oxia_ds_shard::replication::ReplicationProviderFactory;
+use oxia_ds_shard::transport::ReplicationProviderFactory;
 use oxia_ds_slot::Manifest;
 use roble::FileFs;
 

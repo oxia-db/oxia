@@ -21,7 +21,7 @@ use oxia_ds_db::Database;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardLifecycle,
     ShardStatus,

@@ -26,7 +26,7 @@ use grpc_compio::server::{ServerBridge, SlotHandle, SlotsHandle};
 use oxia_async::CancellationToken;
 use oxia_ds_config::{DataServerConfig, InitialShards};
 use oxia_ds_shard::Director;
-use oxia_ds_shard::replication::{
+use oxia_ds_shard::transport::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_ds_slot::{

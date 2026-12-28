@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{Promise, Shard, ShardWriter};
 
 /// They go to the state that the shard has now, and go on with it while the shard changes.

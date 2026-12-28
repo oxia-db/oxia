@@ -45,12 +45,12 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::fenced::Fenced;
 use crate::state::follower::{Follower, LeaderStream};
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
+use crate::transport::ReplicationProvider;
 use crate::{FencedHead, Shard};
 
 /// A shard whose files are open, in the role that it has in its term. Each state takes the calls that change

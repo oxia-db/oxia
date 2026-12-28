@@ -34,12 +34,12 @@ use tokio::sync::Mutex;
 
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
-use crate::replication::ReplicationProvider;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::state::{CommitOffset, ShardState};
+use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It

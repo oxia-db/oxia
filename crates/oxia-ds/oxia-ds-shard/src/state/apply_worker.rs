@@ -32,8 +32,8 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Committed;
+use crate::transport::ReplicationProvider;
 
 /// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
 /// that it [wasn't](ShardError::EntryNotApplied): their [`Promise`](crate::Promise) says so.

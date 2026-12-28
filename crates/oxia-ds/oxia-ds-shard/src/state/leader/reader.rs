@@ -27,7 +27,7 @@ use roble::Fs;
 use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 
 /// Each read has the database open until it is done, or dropped.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leader<F, R> {

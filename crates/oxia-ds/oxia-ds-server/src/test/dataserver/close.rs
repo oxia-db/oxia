@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use buffa::Message;
 use oxia_ds_config::{DataServerConfig, InitialShards};
 use oxia_ds_shard::MAX_WRITE_STREAM_PENDING_WRITES;
-use oxia_ds_shard::replication::tests::FakeReplicationProvider;
+use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};

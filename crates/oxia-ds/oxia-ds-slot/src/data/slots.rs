@@ -43,7 +43,7 @@ use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, GrpcAuthenticationDelegator, new_authentication_provider};
 use oxia_ds_config::GrpcPortConfig;
 use oxia_ds_shard::Director;
-use oxia_ds_shard::replication::ReplicationProvider;
+use oxia_ds_shard::transport::ReplicationProvider;
 use oxia_metrics::grpc::{GoMetrics, register_metrics};
 use oxia_net::resolve_bind_address;
 use oxia_proto::services::compat::oxia_client_server as compat;

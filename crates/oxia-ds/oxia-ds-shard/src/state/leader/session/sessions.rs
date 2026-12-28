@@ -30,8 +30,8 @@ use super::live::LiveSessions;
 use super::records::Records;
 use super::session::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::ProposalWriter;
+use crate::transport::ReplicationProvider;
 use crate::{Role, Shard};
 
 /// The sessions of a term, as Go's `sessionManager` is to its leader.

@@ -30,8 +30,8 @@ use super::*;
 use crate::log::Log;
 use crate::log::WatchedOffset;
 use crate::log::tests::{TempDir, append_all, entry_at};
-use crate::replication::tests::FakeReplicationProvider;
 use crate::tests::files::open_in;
+use crate::transport::tests::FakeReplicationProvider;
 
 #[compio::test]
 async fn test_replication_receiver_duplicate_ack_only_synced() {

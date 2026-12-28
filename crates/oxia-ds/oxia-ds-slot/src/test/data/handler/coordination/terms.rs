@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::error::ShardError;
-use oxia_ds_shard::replication::tests::FakeReplicationProvider;
 use oxia_ds_shard::tests::{append_all, open};
+use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_ds_shard::{INVALID_OFFSET, ShardControl};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};

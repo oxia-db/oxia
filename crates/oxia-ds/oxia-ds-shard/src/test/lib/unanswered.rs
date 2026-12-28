@@ -28,8 +28,8 @@ use roble::Fs;
 
 use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
-use crate::replication::{GrpcReplicationProvider, ReplicationProvider};
 use crate::state::leader::tests::{become_leader_request, panicking_waker, simulate};
+use crate::transport::{GrpcReplicationProvider, ReplicationProvider};
 use crate::{Leadership, Promise, Role, Shard, ShardControl, ShardDirector, ShardWriter};
 
 /// The task that applies panics in the middle of an entry: its write fails, and so do the one behind it

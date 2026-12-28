@@ -34,9 +34,9 @@ use crate::error::ShardError;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
-use crate::replication::tests::FakeReplicationProvider;
 use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{
     Director, DirectorConfig, FencedHead, LeaderCount, LogConfig, NewTermConfig, Shard,
     ShardControl, ShardDirector, ShardReplication, ShardStatus, SplitRange,

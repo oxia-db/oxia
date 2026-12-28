@@ -32,7 +32,7 @@ use super::quorum::State;
 use super::sender::{ReplicationSender, SnapshotMetrics, Target, split_metadata};
 use super::votes::Voter;
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
 #[derive(Clone, Debug, Default, PartialEq)]

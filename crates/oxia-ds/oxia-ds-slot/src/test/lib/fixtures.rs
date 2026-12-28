@@ -35,8 +35,8 @@ use grpc_compio::server::{
 use grpc_compio::{BoxError, Request, Response};
 use oxia_async::{CancellationToken, Publisher, Watch, watch};
 use oxia_ds_config::{Config, InitialShards};
-use oxia_ds_shard::replication::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_ds_shard::tests::{NAMESPACE, TempDir};
+use oxia_ds_shard::transport::{GrpcReplicationProvider, ReplicationProviderFactory};
 use oxia_ds_shard::{Director, LeaderCount};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,

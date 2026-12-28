@@ -33,12 +33,12 @@ use super::*;
 use crate::log::Log;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
-use crate::replication::tests::FakeReplicationProvider;
 use crate::state::leader::quorum::Committed;
 use crate::state::leader::quorum::quorum::{MAX_APPENDS_IN_A_ROW, MAX_UNAPPLIED_WRITES, Quorum};
 use crate::state::leader::quorum::{FollowerHead, Observer, Proposal, ProposalWriter, Voter};
 use crate::state::leader::tests::{Env, SHARD, simulate};
 use crate::tests::files::{close_files, record_term};
+use crate::transport::tests::FakeReplicationProvider;
 use crate::{Promise, Role};
 
 /// The leader alone holds an entry once its disk does, and that commits it. The worker that applies has the

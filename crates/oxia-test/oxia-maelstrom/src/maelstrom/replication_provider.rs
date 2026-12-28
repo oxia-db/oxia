@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_ds_shard::replication::{
+use oxia_ds_shard::transport::{
     ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
 };
 use oxia_error::{Code, Status};

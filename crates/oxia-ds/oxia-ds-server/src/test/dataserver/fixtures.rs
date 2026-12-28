@@ -37,9 +37,7 @@ use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_ds_config::{Config, InitialShards};
 use oxia_ds_db::tests::{OnDisk, follow, open, output, put, puts, write_entry};
 use oxia_ds_db::{Database, Factory, FactoryConfig};
-use oxia_ds_shard::replication::{
-    InstanceIdSource, ReplicationProvider, ReplicationProviderFactory,
-};
+use oxia_ds_shard::transport::{InstanceIdSource, ReplicationProvider, ReplicationProviderFactory};
 use oxia_ds_slot::Manifest;
 use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;

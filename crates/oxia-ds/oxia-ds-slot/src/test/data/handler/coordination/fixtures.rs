@@ -24,10 +24,10 @@ use grpc_compio::{Request, Response};
 use oxia_async::{CancellationToken, watch};
 use oxia_ds_config::Config;
 use oxia_ds_db::tests::Logs;
-use oxia_ds_shard::replication::{
+use oxia_ds_shard::tests::TempDir;
+use oxia_ds_shard::transport::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
-use oxia_ds_shard::tests::TempDir;
 use oxia_ds_shard::{Director, LeaderCount, Leadership, Shard, ShardControl, ShardDirector};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};

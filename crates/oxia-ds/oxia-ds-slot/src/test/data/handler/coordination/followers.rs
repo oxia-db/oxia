@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use oxia_ds_shard::replication::tests::FakeReplicationProvider;
+use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_ds_shard::{FollowerHead, NewFollower, Observer, ShardControl};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{

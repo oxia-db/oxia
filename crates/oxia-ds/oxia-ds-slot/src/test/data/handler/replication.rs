@@ -15,8 +15,8 @@
 use buffa::view::OwnedView;
 use http::{HeaderName, HeaderValue};
 use oxia_async::CancellationToken;
-use oxia_ds_shard::replication::GrpcReplicationProvider;
 use oxia_ds_shard::tests::{Env, NAMESPACE, Sd, simulate};
+use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, Leadership, ShardControl};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;

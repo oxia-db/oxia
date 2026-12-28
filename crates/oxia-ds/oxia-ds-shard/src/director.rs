@@ -25,7 +25,7 @@ use oxia_key::validation::validate_namespace;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.

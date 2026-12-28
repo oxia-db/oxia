@@ -22,8 +22,8 @@ use bytes::Bytes;
 use oxia_ds_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_ds_db::tests::{get_value, poll_now, put, puts};
 use oxia_ds_shard::error::ShardError;
-use oxia_ds_shard::replication::GrpcReplicationProvider;
 use oxia_ds_shard::tests::{new_director, simulate};
+use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{
     Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector,
     ShardReplication, ShardRole,

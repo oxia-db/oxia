@@ -23,8 +23,8 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, Quorum};
+use crate::transport::ReplicationProvider;
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
 pub(super) async fn record_checksums<F: Fs + 'static, R: ReplicationProvider + 'static>(

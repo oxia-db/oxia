@@ -24,7 +24,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;
-use crate::replication::GrpcReplicationProvider;
+use crate::transport::GrpcReplicationProvider;
 use crate::{Director, Leadership, NewTermConfig, Shard, ShardControl, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no

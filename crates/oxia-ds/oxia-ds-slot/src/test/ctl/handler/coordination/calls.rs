@@ -27,7 +27,7 @@ use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, watch};
 use oxia_ds_config::Config;
 use oxia_ds_db::tests::poll_now;
-use oxia_ds_shard::replication::GrpcReplicationProvider;
+use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, LeaderCount};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;

@@ -28,10 +28,10 @@ use super::quorum::Quorum;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::replication::ReplicationProvider;
 use crate::shard::Storage;
 use crate::state::apply_worker::ApplyWorker;
 use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
     ShardReplication, ShardRole, ShardStatus, SplitRange,

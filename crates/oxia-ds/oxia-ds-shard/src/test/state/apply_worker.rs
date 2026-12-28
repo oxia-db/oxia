@@ -35,9 +35,9 @@ use roble::sim::SimFs;
 use super::*;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
-use crate::replication::tests::FakeReplicationProvider;
 use crate::state::CommitOffset;
 use crate::tests::files::{Files, close_files, open_in, open_on};
+use crate::transport::tests::FakeReplicationProvider;
 
 /// How long the databases keep their notifications: they are trimmed as often as they can be, every
 /// 500 ms.

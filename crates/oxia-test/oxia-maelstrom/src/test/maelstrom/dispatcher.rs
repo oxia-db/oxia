@@ -16,7 +16,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use oxia_async::CancellationToken;
-use oxia_ds_shard::replication::{ReplicateClient, ReplicateStreamProvider};
+use oxia_ds_shard::transport::{ReplicateClient, ReplicateStreamProvider};
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;

@@ -25,7 +25,7 @@ use roble::Fs;
 use super::Leader;
 use super::quorum::{Promise, Proposal, ProposalWriter};
 use crate::error::ShardError;
-use crate::replication::ReplicationProvider;
+use crate::transport::ReplicationProvider;
 use crate::{Role, ShardSession, ShardWriter};
 
 /// The writes of a stream that the shard has taken, and whose responses the stream hasn't given.
