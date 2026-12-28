@@ -108,7 +108,7 @@ What follows for the Rust coordinator:
 - **Golden files** hold both sides to each other. Go's codec tests write what Go writes,
   and what Go reads from some 280 documents, in `oxiad/common/metadata/codec/testdata`.
   The Rust tests read those, and write their own in
-  `crates/oxia-coordinator/oxia-coord-metadata/testdata/document`, which Go's
+  `crates/oxia-coord/oxia-coord-metadata/testdata/document`, which Go's
   `TestDocumentsFromRust` reads.
 - **What Go accepts and it doesn't read the same**, none of which a coordinator writes: a
   `!!binary` scalar is refused, and so is a `-` alone inside `{}`; `0b-1` is a string;
@@ -334,7 +334,7 @@ a gRPC service (D19):
 
 ### 5.1 The crates
 
-In `crates/oxia-coordinator/`:
+In `crates/oxia-coord/`:
 
 | Crate | What it has |
 |---|---|

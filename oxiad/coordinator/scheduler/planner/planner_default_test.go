@@ -486,7 +486,7 @@ func zonedCluster(zones, perZone, used, namespaces, shards int) *stats.ClusterSt
 var updateGolden = flag.Bool("update", false, "write testdata/plan.golden from the planner")
 
 const goldenHeader = `# The plans of random clusters, which the Rust port of the planner reads to check that it plans
-# the same (crates/oxia-coordinator/oxia-coord-balancer). Written by TestPlannerPlanGolden:
+# the same (crates/oxia-coord/oxia-coord-balancer). Written by TestPlannerPlanGolden:
 #
 #   go test ./oxiad/coordinator/scheduler/planner -run TestPlannerPlanGolden -update
 #
