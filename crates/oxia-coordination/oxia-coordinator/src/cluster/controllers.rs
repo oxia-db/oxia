@@ -19,7 +19,6 @@ use std::rc::Rc;
 use oxia_metadata::MetadataProvider;
 use oxia_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, DataServerState, NamespaceStatus};
-use tracing::info;
 
 use super::Cluster;
 use crate::dataserver::{DataServerController, DataServerListener, stored_data_servers};
@@ -108,12 +107,6 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
                 id,
             );
             shards.insert(id, controller);
-            info!(
-                shard = id,
-                namespace = name,
-                term = shard.term,
-                "Started the controller of the shard"
-            );
         }
     }
 }
