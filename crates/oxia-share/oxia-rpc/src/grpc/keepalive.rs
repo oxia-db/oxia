@@ -24,3 +24,12 @@ pub const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// The TCP keep-alive probes that go unanswered before Go's sockets fail the
 /// connection.
 pub const TCP_KEEPALIVE_RETRIES: u32 = 9;
+
+/// The most often that a client may ping the server: Go's
+/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
+/// client that pings more often is sent GOAWAY `too_many_pings`.
+pub const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
+
+/// Whether a client may ping with no call open: Go's
+/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
+pub const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;

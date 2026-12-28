@@ -38,7 +38,8 @@ use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use super::cluster::Cluster;
 use super::join::join_all;
 
-const INSTANCE: &str = "simulation";
+/// The instance of the coordinators that a test scripts from the start.
+pub(super) const INSTANCE: &str = "simulation";
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -47,18 +48,22 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) struct Calls<'c> {
     cluster: &'c Cluster,
     shard: i64,
+    instance: String,
     pool: ClientPool,
     /// The features that each server supports, as its last handshake told.
     features: RefCell<HashMap<usize, Vec<EnumValue<Feature>>>>,
 }
 
 impl<'c> Calls<'c> {
-    pub(super) fn new(cluster: &'c Cluster, shard: i64) -> Self {
-        let instance = Rc::new(|| vec![(METADATA_INSTANCE_ID, INSTANCE.to_owned())]);
-        let pool = ClientPool::new(None, Some(instance));
+    pub(super) fn new(cluster: &'c Cluster, shard: i64, instance: &str) -> Self {
+        let instance = instance.to_owned();
+        let header = instance.clone();
+        let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, header.clone())]);
+        let pool = ClientPool::new(None, Some(headers));
         Calls {
             cluster,
             shard,
+            instance,
             pool,
             features: RefCell::default(),
         }
@@ -149,7 +154,7 @@ impl<'c> Calls<'c> {
     /// before any other call of the coordinator's.
     async fn handshake(&self, i: usize) -> Result<(), Status> {
         let handshake = HandshakeRequest {
-            instance_id: INSTANCE.into(),
+            instance_id: self.instance.clone().into(),
             ..HandshakeRequest::default()
         };
         let response: HandshakeResponse = decode(&self.call(i, "Handshake", &handshake).await?)?;
@@ -224,7 +229,7 @@ impl<'c> Calls<'c> {
                 .collect(),
             ..ShardAssignments::default()
         };
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
+        let client = self.pool.client(&self.cluster.internal_address(i))?;
         let method = "/replication.OxiaCoordination/PushShardAssignments";
         let timeout = Some(RPC_TIMEOUT);
         let stream = client.open(method, HeaderMap::new(), timeout);
@@ -254,7 +259,7 @@ impl<'c> Calls<'c> {
         method: &str,
         request: &impl Message,
     ) -> Result<Bytes, Status> {
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
+        let client = self.pool.client(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         client

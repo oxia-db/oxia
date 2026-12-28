@@ -246,7 +246,7 @@ async fn started() -> Cluster {
 /// it.
 fn connect(target: &str) -> (ClientPool, Client) {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(target).expect("a target of host:port");
+    let client = pool.client(target).expect("a target of host:port");
     (pool, client)
 }
 

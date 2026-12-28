@@ -103,6 +103,9 @@ jobs:
       # (docs/rust/2-architecture.md §1); rust-lint runs it too, this step names
       # the failure
       - run: just rust-shard-boundary
+      # No code detaches a task (the rust-code skill); rust-lint runs it too,
+      # this step names the failure
+      - run: just rust-detached-tasks
       # The tests' ledger has the Go tests of the baseline
       # (docs/rust/5-testing.md §2), a commit that the checkout doesn't have
       - run: git fetch --depth=1 origin "$(sed -n 's/^baseline = "\(.*\)"$/\1/p' Cargo.toml)"
@@ -220,9 +223,11 @@ jobs:
   # the nightly run, 4,096. All in 8 shards. A failure prints its seed and
   # `just sim-replay <seed> <test>`.
   #
-  # The shards of a pull request split the tests. Those of main split the seeds,
-  # 8 to each, as the nightly run's do: a test runs its seeds one after the
-  # other, so with all 64 in one shard, the slowest would hold back the run.
+  # The shards of a pull request split the tests, by `slice`: `count` starts
+  # again with the first shard for each binary, which gets the most then. Those
+  # of main split the seeds, 8 to each, as the nightly run's do: a test runs its
+  # seeds one after the other, so with all 64 in one shard, the slowest would
+  # hold back the run.
   sim:
     name: Simulation (compio-sim, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: sim-build
@@ -253,10 +258,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          partition=count:$SHARD/$SHARDS
+          partition=slice:$SHARD/$SHARDS
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             export OXIA_SIM_FIRST_SEED=$(((SHARD - 1) * 8))
-            partition=count:1/1
+            partition=slice:1/1
           fi
           just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst --workspace-remap . \
             --partition "$partition"

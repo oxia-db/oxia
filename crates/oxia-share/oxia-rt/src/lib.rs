@@ -12,39 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What Oxia adds to compio, which runs its threads: the tasks of a thread, whose panics
-//! end it ([`Runtime`]), and give way to one another ([`yield_now`]), and a [`timeout`]
-//! that a simulation replays.
+//! What Oxia adds to compio, which runs its threads: a task that gives way to the others
+//! ([`yield_now`]), a [`timeout`] that a simulation replays, and the time of the system in
+//! milliseconds ([`now_millis`]).
 //!
-//! The clocks and the timers are those of std and of compio, [`std::time::Instant`],
-//! [`std::time::SystemTime`], [`sleep`] and [`sleep_until`], which code reads from
-//! wherever it runs. In simulated builds (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
+//! The rest is compio's own: [`spawn`], which starts a task on the thread that calls it, and the
+//! timers, [`sleep`] and [`sleep_until`]. The clocks are std's, [`std::time::Instant`] and
+//! [`std::time::SystemTime`]. In simulated builds (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
 //! simulates compio itself, and the clocks and the random numbers of the system: the
 //! same code reads virtual time, and draws the numbers of the seed. The scenarios of
 //! oxia-integration run there (docs/rust/5-testing.md).
 //!
-//! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
-//! process: [`Runtime::block_on_compio`] panics with it, whether its handle is
-//! awaited or not, and so does compio-sim's seed. compio's executor would give
-//! the panic to the task's handle only.
+//! compio's executor gives the panic of a task to its handle only. The binaries end on it, by
+//! `oxia-panic`, as Go's process does on the panic of a goroutine, and compio-sim's seed by itself.
+//! A test (`#[compio::test]`) doesn't: it awaits the handle of a task whose panic is to fail it.
 
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
 pub mod allocation;
 mod error;
-mod runtime;
 mod task;
 mod test_global_allocator;
 mod time;
 
-/// Starts a task on the thread that calls it. Only its handle gets its panic: `Runtime` starts one
-/// whose panic ends the thread too.
 pub use compio::runtime::{JoinHandle, spawn};
 pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
-pub use runtime::{Runtime, TaskHandle, panic_message};
 pub use task::yield_now;
-pub use time::timeout;
+pub use time::{now_millis, timeout};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 crate::test_global_allocator!();
+
+#[cfg(test)]
+#[path = "test/lib.rs"]
+mod tests;

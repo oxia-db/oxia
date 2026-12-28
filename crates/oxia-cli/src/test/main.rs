@@ -64,7 +64,7 @@ fn test_call_log_level() {
 #[test]
 fn test_profile_flags() {
     let flags = ["--profile", "--profile-bind-address", "127.0.0.1:1"];
-    for command in ["version", "server", "standalone", "health"] {
+    for command in ["version", "coordinator", "server", "standalone", "health"] {
         assert!(parse(&[&flags[..], &[command]].concat()).is_ok());
         assert!(parse(&[&[command], &flags[..]].concat()).is_ok());
     }
@@ -92,7 +92,7 @@ async fn test_root_without_command_prints_the_help() {
 #[test]
 fn test_root_rejects_unknown_command() {
     assert_eq!(
-        parse(&["coordinator"]).unwrap_err().kind(),
+        parse(&["maelstrom"]).unwrap_err().kind(),
         ErrorKind::InvalidSubcommand
     );
 }

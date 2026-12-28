@@ -239,22 +239,31 @@ rust-module-files:
 
 alias module-files := rust-module-files
 
-# A code file has at most 500 lines and a test file at most 800, the tests are
-# in test files, and crates/*/src holds .rs files only (the rust-code skill, "Files and
-# tests"): no build needed. --update lowers the numbers of the files that
-# predate the limits, in .github/scripts/rust/file-size-allowlist.txt.
+# A code file has at most 500 lines, but for the lib.rs of a crate, and a test
+# file at most 800, the tests are in test files, and crates/*/src holds .rs files
+# only (the rust-code skill, "Files and tests"): no build needed. --update lowers
+# the numbers of the files that predate the limits, in
+# .github/scripts/rust/file-size-allowlist.txt.
 
 # Check the size and the layout of the Rust files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The shards, oxia-shard and the crates of its storage, see no message of the
-# coordinator (docs/rust/2-architecture.md §1): oxia-slot decodes them. No build
+# The shards, oxia-ds-shard and the crates of its storage, see no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-ds-slot decodes them. No build
 # needed.
 
 # Check that the shards name no message of the coordinator
 rust-shard-boundary:
     .github/scripts/rust/shard-boundary.sh
+
+# Every task is started by the oxia_async::Tasks of its owner, which waits for
+# it (the rust-code skill): a detach is only where the script allows it. No build
+# needed.
+
+# Check that no Rust code detaches a task
+rust-detached-tasks:
+    .github/scripts/rust/detached-tasks.sh
 
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
@@ -270,7 +279,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files rust-shard-boundary
+rust-lint: rust-module-files rust-source-files rust-shard-boundary rust-detached-tasks
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such
@@ -286,7 +295,7 @@ rust-test:
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a
-# grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test).
+# grouping directory of crates/ (oxia-coord, oxia-ds, oxia-share, oxia-test).
 
 coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
 
@@ -373,7 +382,7 @@ sim-archive:
 # `seeds` seeds per test, the first `checked` of them twice to check that they
 # replay. The other arguments go to nextest, e.g. a CI shard runs
 # `just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst
-# --workspace-remap . --partition count:1/4`. Needs cargo-nextest.
+# --workspace-remap . --partition slice:1/4`. Needs cargo-nextest.
 sim-nextest seeds="8" checked="1" *args="--workspace --locked":
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \

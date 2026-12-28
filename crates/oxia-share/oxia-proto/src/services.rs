@@ -14,7 +14,8 @@
 
 //! The services that the data server serves, generated at build time by
 //! grpc-compio's generator: a trait to implement for each, and the server that
-//! passes it the calls.
+//! passes it the calls. And the clients of the methods that Oxia calls itself, whose messages are
+//! owned ([`MessageCodec`]).
 //!
 //! The handlers get their requests decoded ([`RequestCodec`]), most of them as a
 //! [`RequestView`], but for those of the streams of the replication, which the
@@ -32,9 +33,12 @@ use grpc_compio::service::CallType;
 use grpc_compio::{Request, Response, Status};
 
 use crate::io::oxia::proto::v1::{
-    CloseSessionRequest, CreateSessionRequest, GetSequenceUpdatesRequest, ListRequest,
-    NotificationsRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignments,
-    ShardAssignmentsRequest, WriteRequest,
+    CloseSessionRequest, CreateDataServerRequest, CreateNamespaceRequest, CreateSessionRequest,
+    DeleteDataServerRequest, DeleteNamespaceRequest, DrainedDataServerRequest,
+    GetDataServerRequest, GetNamespaceRequest, GetSequenceUpdatesRequest, ListDataServersRequest,
+    ListNamespacesRequest, ListRequest, NotificationsRequest, PatchDataServerRequest,
+    PatchNamespaceRequest, RangeScanRequest, ReadRequest, SessionHeartbeat, ShardAssignments,
+    ShardAssignmentsRequest, SplitShardRequest, WriteRequest,
 };
 
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
@@ -44,7 +48,7 @@ mod generated {
 
 /// The methods of the services, by their path, and how each streams.
 pub use self::generated::METHODS;
-pub use self::generated::{compat, health, replication, v1};
+pub use self::generated::{admin, compat, health, replication, v1};
 
 /// How the method at `path` streams, if a service has it.
 #[must_use]
@@ -130,6 +134,25 @@ impl FromWire for ShardAssignments {
     }
 }
 
+/// The requests of the admin service.
+macro_rules! owned_from_wire {
+    ($($request:ty),* $(,)?) => {
+        $(
+            impl FromWire for $request {
+                fn from_wire(message: Bytes) -> Result<Self, DecodeError> {
+                    <$request>::decode_from_slice(&message)
+                }
+            }
+        )*
+    };
+}
+
+owned_from_wire! {
+    CreateDataServerRequest, CreateNamespaceRequest, DeleteDataServerRequest, DeleteNamespaceRequest,
+    DrainedDataServerRequest, GetDataServerRequest, GetNamespaceRequest, ListDataServersRequest,
+    ListNamespacesRequest, PatchDataServerRequest, PatchNamespaceRequest, SplitShardRequest,
+}
+
 /// The codec of a method whose requests are decoded as `T`, and whose responses
 /// are encoded already. A request that doesn't decode ends its call with
 /// `Internal`, as grpc-go's does.
@@ -167,6 +190,63 @@ impl<T: FromWire> Decoder for RequestCodec<T> {
             Status::internal(format!("error decoding the request message: {error}"))
         })
     }
+}
+
+/// The codec of a client, whose requests are `Req`, and its responses `Res`.
+#[derive(Debug)]
+pub struct MessageCodec<Req, Res>(PhantomData<fn(Req) -> Res>);
+
+impl<Req, Res> Default for MessageCodec<Req, Res> {
+    fn default() -> Self {
+        MessageCodec(PhantomData)
+    }
+}
+
+impl<Req: Message + 'static, Res: Message + 'static> Codec for MessageCodec<Req, Res> {
+    type Encode = Req;
+    type Decode = Res;
+    type Encoder = MessageCodec<Req, Res>;
+    type Decoder = MessageCodec<Req, Res>;
+
+    fn encoder(&mut self) -> MessageCodec<Req, Res> {
+        MessageCodec::default()
+    }
+
+    fn decoder(&mut self) -> MessageCodec<Req, Res> {
+        MessageCodec::default()
+    }
+}
+
+impl<Req: Message, Res> Encoder for MessageCodec<Req, Res> {
+    type Item = Req;
+    type Error = Status;
+
+    fn encode(&mut self, request: Req, buf: &mut EncodeBuf<'_>) -> Result<(), Status> {
+        buf.put(request.encode_to_bytes());
+        Ok(())
+    }
+}
+
+impl<Req, Res: Message> Decoder for MessageCodec<Req, Res> {
+    type Item = Res;
+    type Error = Status;
+
+    fn decode(&mut self, buf: &mut DecodeBuf<'_>) -> Result<Option<Res>, Status> {
+        decode_response(&buf.copy_to_bytes(buf.remaining())).map(Some)
+    }
+}
+
+/// The response in `bytes`.
+///
+/// # Errors
+///
+/// `Internal`, as grpc-go fails a response that doesn't decode.
+pub fn decode_response<M: Message>(bytes: &[u8]) -> Result<M, Status> {
+    M::decode_from_slice(bytes).map_err(|error| {
+        Status::internal(format!(
+            "grpc: failed to unmarshal the received message: {error}"
+        ))
+    })
 }
 
 /// The clients that know `OxiaClient` by its former name get the same service.

@@ -34,7 +34,7 @@ There is no reflection service.
 | Keep-alive | Pings accepted no more often than every 5 s, and without an open stream. The clients ping every 10 s, with a timeout of 3 s. |
 | Size of a response | `Read` and `List`: up to 2 MiB each. `RangeScan`: 1,000 records or 2 MiB. |
 | Writes in flight on a `WriteStream` | 1,024. |
-| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). |
+| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). A Rust member wants the `term` of a replication stream, which the leaders send since v0.9.0: one before that can't lead it. They have the same term in each `Append` and each `SnapshotChunk`, where the parent of a split has its own. |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |
@@ -190,7 +190,7 @@ part of the protocol:
 | `ErrSessionNotFound`, `ErrNamespaceNotFound`, `ErrShardNotFound` | `NOT_FOUND` | `SESSION_NOT_FOUND`, `NAMESPACE_NOT_FOUND`, `SHARD_NOT_FOUND` |
 | `ErrInvalidTerm`, `ErrInvalidStatus`, `ErrNotificationsNotEnabled`, `ErrResourceConflict`, `ErrUnsupportedFeatures` | `FAILED_PRECONDITION` | `INVALID_TERM`, `INVALID_STATUS`, `NOTIFICATIONS_NOT_ENABLED`, `RESOURCE_CONFLICT`, `UNSUPPORTED_FEATURES` |
 | `ErrNotInitialized`, `ErrResourceUnavailable` | `UNAVAILABLE` | `NOT_INITIALIZED`, `RESOURCE_UNAVAILABLE` |
-| A status that a call passes on, such as the error of a stream | Its own | `UNKNOWN` |
+| A status that a call passes on, such as the error of a stream | Its own | `UNKNOWN`, which the Rust data server leaves out: it names no error |
 | A request that the server's checks refuse, such as one without a shard id | Its own | none |
 | Anything else | `UNKNOWN` | none |
 
@@ -204,11 +204,11 @@ then the authority, on the public port. Where it differs:
 
 - The request message is decoded last, as its service gets it: a call that also names another
   instance, or an authority that isn't allowed, gets that refusal, where Go answers
-  `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
-  `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
-  leaves the refusal of their authority to their service, which answers it once the call
-  names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
-  Go's answer.
+  `INTERNAL`.
+- The authority is checked before the shard, whatever the method. Go checks the shard first
+  for `Write`, `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`,
+  so a call of theirs that names no shard, with an authority that isn't allowed, is told of
+  its shard there, and of its authority here. The same calls are refused.
 - A message of a `WriteStream` that doesn't decode ends the call at once, as one over the
   size limit does: the writes before it that still wait for the shard are dropped,
   unanswered, where Go proposes them first. And if it is the first message, the call may
@@ -238,7 +238,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
-| `<db>/snapshots/shard-<id>/install/` | A snapshot being installed. | §2.3. The same. |
+| `<db>/snapshots/shard-<id>/install-<n>/` | A snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
 
@@ -371,11 +371,11 @@ integers are 32 bits, big-endian.
 and syncs the mapping; fanwal doesn't map files, which would stop the shard's thread
 on a page fault, and writes with direct I/O where the file system supports it.
 
-**Memory.** The logs cache their entries in `storage.wal.cacheSizeMB`, 256 MiB by
-default, one budget for the process. The key is the Rust server's only: the Go
-server's YAML parser ignores a key it doesn't know, so a file that sets it still
-loads there, but `conf/schema/dataserver.json`, which the Go options generate,
-doesn't list it, and an editor that checks the file against it flags it.
+**Memory.** `storage.wal.cacheSizeBytes`, 268435456 (256 MiB) by default, is the limit
+of the memory that all the logs of the server cache their entries in. The key is the
+Rust server's only: the Go server's YAML parser ignores a key it doesn't know, so a file
+that sets it still loads there, but `conf/schema/dataserver.json`, which the Go options
+generate, doesn't list it, and an editor that checks the file against it flags it.
 
 ### 2.3 Snapshots
 
@@ -401,12 +401,19 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   a process that dies in between comes back with the commit offset of the snapshot, and
   the records of the other child too. The split, which waits for that offset, can then
   complete before the parent has sent its snapshot again, and the child keeps them.
+- **Refused** by a leader, if the snapshot is of its own term. So a shard splits onto a Rust
+  server only under a coordinator of v0.18.0 or later: those of v0.17.0 and v0.17.1 elect
+  a leader of the empty child first, then send that leader the snapshot of the parent in
+  the same term.
+- **Not installed** by a member that has all of it already, and nothing that the leader may
+  not have: from this leader, whose acks were lost, or as it has applied all that it has. It
+  answers the offset of the snapshot, and the leader sends the entries after it again.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
 relies on it:
 
-1. It writes the new files in `snapshots/shard-<id>/install`, and syncs them and their
+1. It writes the new files in `snapshots/shard-<id>/install-<n>`, and syncs them and their
    directory. It also syncs `<db>`, where the directory of the namespace may be new.
 2. It renames the old store to `shard-<id>-backup`, and syncs the namespace's
    directory.
@@ -454,7 +461,7 @@ member holds, and later its writes fail. So a Rust server that was killed, or lo
 starts once more before its node goes back to the Go server (§5).
 
 **An installation that ends before the snapshot is in its place**, as its leader is
-gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+gone, as the shard has gone on meanwhile (D53), or as it fails, leaves the follower all that it
 had: its store, its log, and the commit offset that its leader told it. The next
 election counts on them. A member that answered with less than it acknowledged could
 have the coordinator elect a leader without an entry that is committed: of the Go
@@ -485,6 +492,11 @@ The files are Pebble's, moved as they are from one node to another. So a snapsho
 a Go leader is what a Rust follower opens, and the reverse, which is why roble's
 compatibility with Pebble's files is a matter of correctness in a mixed cluster and not
 of convenience.
+
+A shard of the Go server has two more methods, for a backup: `Checkpoint` takes a snapshot of
+its database, whose offset and term `ReadCheckpoint` reads, and `WithDatabase` runs a function
+on the directory of the database that a checkpoint was taken from. The Rust server has no
+counterpart of them yet, for lack of a caller: in Go too, only the tests call them.
 
 ## 3. Bytes that two nodes must agree on
 
@@ -599,6 +611,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   twice, reads the first document only, a null as the default, YAML 1.1's booleans
   (`yes`, `off`) and merge keys. Unlike Go, which reads a null first document as no
   options, it skips the null documents before the first one with options.
+  The coordinator takes the keys since Oxia 0.17 only, and refuses the former ones, which
+  Go still takes, rather than ignore them ([the coordinator and the
+  rest](6-coordinator.md) §3.3).
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them
@@ -650,9 +665,9 @@ What the ported tests define (D5). The parts that no file or message shows:
     server checks the token before it reads the message.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
-  are logged at start, as `oxia version` gives them today. `server` and `standalone`
-  print Go's banner to stdout before they start, byte for byte, and none with JSON
-  logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
+  are logged at start, as `oxia version` gives them today. `server`, `coordinator` and
+  `standalone` print Go's banner to stdout before they start, byte for byte, and none
+  with JSON logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
   Tests that start a server in a container wait for a line of the log today. The Rust
   server is ready when `oxia-readiness` serves, which is what they are to wait for
   instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).

@@ -12,19 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::future::pending;
+use std::net::SocketAddr;
+use std::time::Duration;
 
 use buffa::Message;
+use bytes::Bytes;
 use compio_sim::fs::OpFilter;
+use compio_sim::process;
+use http::HeaderMap;
+use oxia_ds_server::error::SlotError;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-
-use oxia_server::error::SlotError;
-
+use oxia_rpc::client::ClientPool;
+use oxia_rt::sleep;
+use tokio::sync::oneshot;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use super::*;
+
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
@@ -116,7 +125,7 @@ fn test_cluster_start_fails_as_the_server() {
 }
 
 #[test]
-#[should_panic(expected = "server 0 runs already")]
+#[should_panic(expected = "server-0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
     crate::test("test_cluster_start_refuses_a_server_that_runs", || async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
@@ -127,7 +136,7 @@ fn test_cluster_start_refuses_a_server_that_runs() {
 
 async fn health(address: &str) -> Result<(), Status> {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect(address)?;
+    let client = pool.client(address)?;
     let timeout = Some(Duration::from_secs(30));
     let response = client
         .invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout)
@@ -147,7 +156,7 @@ fn test_cluster_fails_with_a_server_that_panics() {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let pool = ClientPool::new(None, None);
-        let client = pool.connect(&cluster.internal_address(0)).unwrap();
+        let client = pool.client(&cluster.internal_address(0)).unwrap();
         let handshake = "/replication.OxiaCoordination/Handshake";
         let message = Bytes::from_static(b"\x0a\x09cluster-a");
         let _ = client
