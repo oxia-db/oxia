@@ -14,7 +14,7 @@
 
 use buffa::MessageField;
 use oxia_proto::io::oxia::proto::v1::{
-    DataServerState, DataServerStatus, NamespaceStatus, SplitMetadata,
+    DataServerState, DataServerStatus, NamespaceStatus, SplitMetadata, SplitPhase,
 };
 
 use super::*;
@@ -47,11 +47,18 @@ fn test_check_calls_finds_a_term_of_two_leaderships_or_leaders() {
     let failures = check_calls(&of_two, &none);
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].contains("the term is of the leadership 1"));
-    let children = [0].into();
-    assert_eq!(check_calls(&of_two, &children), Vec::<String>::new());
+    let last_terms = [(0, 1)].into();
+    let fenced = [
+        call(1, Method::NewTerm, "a", 0, 1),
+        call(2, Method::NewTerm, "a", 0, 1),
+    ];
+    assert_eq!(check_calls(&fenced, &last_terms), Vec::<String>::new());
+    let failures = check_calls(&first, &last_terms);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("the shard is split"));
 
     let two_leaders = [&first[..], &[call(1, Method::BecomeLeader, "b", 0, 1)]].concat();
-    let failures = check_calls(&two_leaders, &children);
+    let failures = check_calls(&two_leaders, &none);
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].contains("a leads the term"));
 }
@@ -187,15 +194,43 @@ fn test_check_statuses_finds_what_goes_wrong_with_the_cluster() {
     assert!(state.contains("the state of a"), "{state}");
 }
 
+/// A split, up to its two ends: its child is fenced in the terms of the parent, and the status changes who could
+/// lead it.
 #[test]
-fn test_split_children_are_those_of_every_status() {
-    let mut child = shard(1, None, &["a"]);
-    child.split = SplitMetadata {
-        parent_shard_id: 1,
+fn test_check_statuses_takes_a_split() {
+    let split = |phase: SplitPhase, children: &[i64]| SplitMetadata {
+        phase: phase.into(),
+        parent_shard_id: 2,
+        child_shard_ids: children.to_vec(),
         ..SplitMetadata::default()
+    };
+    let child = |phase, term, leader| ShardMetadata {
+        split: split(phase, &[]).into(),
+        ..shard(term, leader, &["a", "b", "c"])
+    };
+    let started = [
+        status(Some(child(SplitPhase::Bootstrap, -1, None))),
+        status(Some(child(SplitPhase::CatchUp, 1, Some("a")))),
+    ];
+    let complete = [
+        status(Some(child(SplitPhase::Finalize, 1, Some("b")))),
+        status(Some(shard(1, None, &["a", "b", "c"]))),
+        status(Some(shard(2, Some("c"), &["a", "b", "c"]))),
+    ];
+    let mut deleting = shard(1, None, &[]);
+    deleting.status = ShardStatus::Deleting.into();
+    let given_up = [status(Some(deleting.clone())), status(None)];
+    for end in [&complete[..], &given_up] {
+        let statuses = [&started[..], end].concat();
+        assert_eq!(check_statuses(&statuses), Vec::<String>::new());
+        assert_eq!(last_terms(&statuses), BTreeSet::new());
     }
-    .into();
-    let statuses = [status(Some(child)), status(Some(shard(2, None, &["a"])))];
-    assert_eq!(split_children(&statuses), [3].into());
-    assert_eq!(split_children(&statuses[1..]), BTreeSet::new());
+
+    let mut parent = shard(3, None, &["a", "b", "c"]);
+    parent.split = split(SplitPhase::Finalize, &[8, 9]).into();
+    let statuses = [status(Some(parent.clone())), status(Some(deleting))];
+    assert_eq!(last_terms(&statuses), [(3, 3)].into());
+    let old = status(Some(parent));
+    let back = failure(old, status(Some(shard(4, Some("a"), &["a", "b", "c"]))));
+    assert!(back.contains("shard 3 was split, and is"), "{back}");
 }

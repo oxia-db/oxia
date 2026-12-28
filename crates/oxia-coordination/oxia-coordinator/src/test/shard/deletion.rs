@@ -147,8 +147,8 @@ async fn test_controller_close_ends_the_deletion() {
     assert!(cluster.owner.deleted.borrow().is_empty());
 }
 
-/// The namespace is deleted in the middle of a split: the parent deletes its children, each in its own term, then
-/// itself. One is gone already.
+/// The namespace is deleted in the middle of a split: the children go once the copies of the parent are gone, whose
+/// leader would stream to them, and each in its own term. The status of the parent goes last. One is gone already.
 #[compio::test]
 async fn test_controller_delete_deletes_the_children_of_its_split() {
     let parent = deleting(ShardMetadata {
@@ -168,12 +168,18 @@ async fn test_controller_delete_deletes_the_children_of_its_split() {
         ..steady_shard(1, &["s2"])
     });
     let cluster = Cluster::with_shards([(SHARD, parent), (7, child)]).await;
-    delete_from(&cluster, &["s1", "s2"]);
+    let s1 = cluster.get("s1");
+    s1.delete_shard.answer(Err(unreachable()));
+    delete_from(&cluster, &["s2"]);
     let controller = cluster.controller();
+    s1.delete_shard.expect(SHARD, 5).await;
+    s1.delete_shard.expect(SHARD, 5).await;
+    assert_eq!(deletions(&cluster, "s2"), []);
+    delete_from(&cluster, &["s1"]);
     wait_for_deletion(&cluster).await;
     assert_eq!(*cluster.owner.deleted.borrow(), [SHARD]);
     assert_eq!(deletions(&cluster, "s2"), [(7, 1)]);
-    assert_eq!(deletions(&cluster, "s1"), [(SHARD, 5)]);
+
     assert_eq!(cluster.find(7).await, None);
     controller.close().await;
 }

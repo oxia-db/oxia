@@ -167,8 +167,7 @@ async fn test_split_controller_run_bootstrap_requires_a_majority_of_each_child()
 }
 
 /// The members have the data of an earlier term of the parent: it is deleted in the new one, before the leader of
-/// the new term streams to them. Go's TestSplitController_BootstrapResetsChildMembersAfterParentElection and
-/// TestSplitController_ParentTermChangeFromFirstTerm.
+/// the new term streams to them: Go's TestSplitController_BootstrapResetsChildMembersAfterParentElection.
 #[compio::test]
 async fn test_split_controller_bootstrap_resets_child_members_after_parent_election() {
     let (cluster, controller, mut split) = idle_in(SplitPhase::CatchUp).await;
