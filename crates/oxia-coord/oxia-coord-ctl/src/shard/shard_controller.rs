@@ -93,6 +93,8 @@ pub struct ShardController<P: MetadataProvider, C> {
     /// The changes, and the workers that aren't those of a term or of a split.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
+    /// Held while the leader is asked whether it leads the shard: one question at a time.
+    pub(super) question: Mutex<()>,
     /// The data servers whose features were discovered since a task last looked at them.
     pub(super) discovered: RefCell<BTreeSet<String>>,
     pub(super) is_deleting: Cell<bool>,
@@ -159,6 +161,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             metrics: ShardMetrics::new(namespace, shard),
             tasks: Tasks::new(ctx),
             turn: Mutex::default(),
+            question: Mutex::default(),
             discovered: RefCell::default(),
             is_deleting: Cell::default(),
             bootstrap_term: Cell::default(),
