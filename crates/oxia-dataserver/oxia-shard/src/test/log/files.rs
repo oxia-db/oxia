@@ -99,7 +99,9 @@ fn remove_left(base: &Path, age: Duration) {
     }
 }
 
-/// The directories of a process that is gone go, once they are old, and those of one that runs stay.
+/// The directories of a process that is gone go, once they are old, and those of one that runs stay. On Linux
+/// alone: `/proc` tells which run, and nothing goes without it.
+#[cfg(target_os = "linux")]
 #[test]
 fn test_the_directories_that_tests_left_are_removed() {
     let base = TempDir::new("left");
