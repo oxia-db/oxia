@@ -55,6 +55,9 @@ pub struct ShardPeriods {
     pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
+    /// For a split to pass the point of no return, or it is given up, as Go's `DefaultSplitTimeout`. A
+    /// coordinator that takes over starts the count again.
+    pub split: Duration,
     /// For the children of a split to catch up with what their parent has at one moment, and while it is
     /// frozen, as Go's `DefaultCatchUpRoundTimeout`.
     pub split_round: Duration,
@@ -68,6 +71,7 @@ impl Default for ShardPeriods {
             status_timeout: Duration::from_secs(3),
             catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
+            split: Duration::from_secs(5 * 60),
             split_round: Duration::from_secs(10),
         }
     }
@@ -85,10 +89,12 @@ pub struct ShardController<P: MetadataProvider, C> {
     pub(super) provider: Rc<C>,
     pub(super) owner: Rc<dyn ShardOwner>,
     pub(super) metrics: ShardMetrics,
-    /// The changes, and the workers that aren't those of a term.
+    /// The changes, and the workers that aren't those of a term or of a split.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
     pub(super) is_deleting: Cell<bool>,
+    /// The last term in which this controller began to empty the members of the children of its split.
+    pub(super) bootstrap_term: Cell<Option<i64>>,
 }
 
 /// What the changes of a shard leave for the next ones, beside what is stored. One at a time has it.
@@ -100,11 +106,16 @@ pub(super) struct Turn {
     pub(super) is_election_due: bool,
     /// The features that the elections that failed found enabled on the shard, which the next one pins.
     pub(super) required_features: Features,
+    /// The worker of the last split, which may have ended.
+    pub(super) split: Option<Tasks>,
 }
 
 impl Turn {
-    /// Ends the workers of the term, and waits until they have.
+    /// Ends the workers of the term and of the split, and waits until they have.
     pub(super) async fn end_workers(&mut self) {
+        if let Some(split) = self.split.take() {
+            split.close().await;
+        }
         if let Some(term) = self.term.take() {
             term.close().await;
         }
@@ -122,7 +133,7 @@ impl<P: MetadataProvider, C> fmt::Debug for ShardController<P, C> {
 
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// The controller of `shard`, which `metadata` has in `namespace`. It elects a leader if the shard needs
-    /// one, and goes on with the deletion of the shard.
+    /// one, and goes on with the split of the shard, or with its deletion.
     #[must_use]
     pub fn new(
         ctx: CancellationToken,
@@ -144,6 +155,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             tasks: Tasks::new(ctx),
             turn: Mutex::default(),
             is_deleting: Cell::default(),
+            bootstrap_term: Cell::default(),
         });
         controller.tasks.spawn(Rc::clone(&controller).start());
         let periodic_tasks = Rc::clone(&controller).run_periodic_tasks();
@@ -226,6 +238,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             self.delete();
             return;
         }
+        if shard.is_split_child() {
+            info!(
+                shard = self.shard,
+                parent = shard.split.parent_shard_id,
+                "The shard is a child of a split, which its parent's controller drives"
+            );
+            return;
+        }
         // Only an election finishes a change of the ensemble, or tells that the members have caught up: what
         // the one of the last coordinator knew of it is lost
         let is_settled = shard.leader.is_set()
@@ -240,6 +260,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             } else {
                 let _ = self.elect(&mut turn, None, None).await;
             }
+        }
+        if shard.split.is_set() {
+            self.start_split(&mut turn);
         }
     }
 

@@ -128,7 +128,47 @@ async fn test_split_controller_parent_election_after_point_of_no_return() {
     assert_eq!(parent.split.phase, SplitPhase::Finalize);
     assert_eq!((parent.term, parent.leader.is_set()), (TERM + 1, false));
     assert!(PARENT.iter().all(|name| !cluster.is_fenced(name)));
+    // Nor by any other way
+    let error = controller.transfer_leader("s2").await.unwrap_err();
+    assert!(matches!(error, CtlError::ShardNotElectable(_)), "{error}");
     controller.close().await;
+}
+
+/// The store of the point of no return fails, in the moment in which the leader of the parent does: the parent
+/// elects if the store wasn't applied, and never again if it was.
+#[compio::test]
+async fn test_the_store_of_the_point_of_no_return_fails() {
+    for is_applied in [false, true] {
+        let (cluster, controller, split) = idle_in(SplitPhase::Cutover).await;
+        cluster.faults.stores.set(1);
+        cluster.faults.is_applied.set(is_applied);
+        cluster.freezes("s1", 107);
+        let failure = async {
+            cluster.get("s1").freeze_shard.request().await;
+            controller.data_server_failed("s1");
+            oxia_rt::yield_now().await;
+            cluster.freezes("s1", 107);
+            cluster.apply(&["l1", "l2", "r1", "r2"], 107);
+        };
+        if !is_applied {
+            elects(&cluster);
+        }
+        let (step, ()) = futures_util::join!(controller.cut_over(&split), failure);
+        let error = step.unwrap_err();
+        assert!(matches!(error, CtlError::MetadataFailed(_)), "{error}");
+        // The parent was left frozen, for the next step
+        settled(&controller).await;
+        settled(&controller).await;
+        if is_applied {
+            let parent = cluster.shard().await;
+            assert_eq!(parent.split.phase, SplitPhase::Finalize);
+            assert_eq!((parent.term, parent.leader.is_set()), (TERM + 1, false));
+            assert!(PARENT.iter().all(|name| !cluster.is_fenced(name)));
+        } else {
+            assert_starts_over(&cluster).await;
+        }
+        controller.close().await;
+    }
 }
 
 /// An election of the parent has its turn before the cutover, which then changes nothing: Go's

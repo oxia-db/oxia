@@ -118,6 +118,7 @@ impl Cluster {
                 status_timeout: Duration::from_secs(3),
                 catch_up: Duration::from_millis(1),
                 fence_grace: Duration::from_millis(20),
+                split: Duration::from_secs(300),
                 split_round: Duration::from_secs(10),
             },
             _logs: tracing::subscriber::set_default(logs),
@@ -322,6 +323,8 @@ pub(crate) struct FakeOwner {
     features: RefCell<BTreeMap<String, Option<Features>>>,
     pub(crate) elected: RefCell<Vec<i64>>,
     pub(crate) deleted: RefCell<Vec<i64>>,
+    /// The shards that there were as a split ended.
+    pub(crate) ended: RefCell<Vec<NamespaceStatus>>,
 }
 
 impl FakeOwner {
@@ -346,6 +349,11 @@ impl ShardOwner for FakeOwner {
 
     fn leader_elected(&self, shard: i64) {
         self.elected.borrow_mut().push(shard);
+    }
+
+    fn split_ended(self: Rc<Self>, namespace: &str, status: &NamespaceStatus) {
+        assert_eq!(namespace, NAMESPACE);
+        self.ended.borrow_mut().push(status.clone());
     }
 
     fn shard_deleted(&self, shard: i64) {

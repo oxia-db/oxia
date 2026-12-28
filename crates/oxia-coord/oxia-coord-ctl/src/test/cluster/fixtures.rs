@@ -44,23 +44,24 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// How many calls of each method a data server that [serves](Fixture::serve) answers.
 const ANSWERS: usize = 500;
 
-/// Those of a cluster whose tests don't wait long for what is tried again.
-fn periods() -> ClusterPeriods {
-    ClusterPeriods {
-        shard: ShardPeriods {
-            retry: Duration::from_millis(5),
-            status_timeout: Duration::from_millis(100),
-            ..ShardPeriods::default()
-        },
-        health_check: HealthCheckPolicy {
-            interval: Duration::from_millis(5),
-            timeout: Duration::from_secs(5),
-            failure_threshold: 3,
-            retry_interval: Duration::from_millis(5),
-        },
+const PERIODS: ClusterPeriods = ClusterPeriods {
+    shard: ShardPeriods {
+        periodic_tasks: Duration::from_secs(60),
         retry: Duration::from_millis(5),
-    }
-}
+        status_timeout: Duration::from_millis(100),
+        catch_up: Duration::from_millis(1),
+        fence_grace: Duration::from_millis(20),
+        split: Duration::from_secs(300),
+        split_round: Duration::from_secs(10),
+    },
+    health_check: HealthCheckPolicy {
+        interval: Duration::from_millis(5),
+        timeout: Duration::from_secs(5),
+        failure_threshold: 3,
+        retry_interval: Duration::from_millis(5),
+    },
+    retry: Duration::from_millis(5),
+};
 
 /// The documents of a cluster and its data servers, whichever coordinator leads.
 pub struct Fixture {
@@ -85,7 +86,7 @@ impl Fixture {
             store: MemoryStore::new(),
             faults: Rc::default(),
             servers: Rc::default(),
-            periods: periods(),
+            periods: PERIODS,
             _logs: tracing::subscriber::set_default(logs),
         };
         let operator = MemoryProvider::new(&fixture.store, "operator");

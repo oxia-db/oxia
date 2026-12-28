@@ -194,6 +194,25 @@ async fn test_new_controller_does_not_elect_finalizing_split_parent() {
     assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
 }
 
+/// The controller of a child of a split does nothing: that of its parent drives it.
+#[compio::test]
+async fn test_new_controller_leaves_the_child_of_a_split() {
+    let child = ShardMetadata {
+        split: SplitMetadata {
+            parent_shard_id: 1,
+            ..Default::default()
+        }
+        .into(),
+        ..new_shard(&ENSEMBLE)
+    };
+    let cluster = Cluster::new(child.clone()).await;
+    let controller = cluster.controller();
+    settled(&controller).await;
+    controller.close().await;
+    assert_eq!(cluster.shard().await, child);
+    assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
+}
+
 /// A controller that starts once its shard is gone, as after a split that was given up, does nothing.
 #[compio::test]
 async fn test_controller_run_stops_when_split_is_aborted() {

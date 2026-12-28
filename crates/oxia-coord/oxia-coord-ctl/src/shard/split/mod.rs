@@ -19,7 +19,7 @@
 //! # The steps
 //!
 //! ```text
-//!   the children are stored beside the parent, without a leader
+//!   the children are stored beside the parent, without a leader (`split`)
 //!                          |
 //!                          v
 //!                    +-----------+  their members are emptied, and observe the leader of the parent:
@@ -42,10 +42,12 @@
 //!   the children are shards as any other, which need their first leader, and the parent is being deleted
 //! ```
 //!
-//! Before the point of no return, a split can be given up (`abort`): the parent goes on alone, and the children are
-//! being deleted.
+//! Before the point of no return, a split that takes more than 5 minutes, or whose child is gone, is given up
+//! (`abort`): the parent goes on alone, and the children are being deleted.
 //!
-//! What is stored is as Go's coordinator stores it, so that one can go on with the split of the other.
+//! A worker, `run_split`, takes the steps, each from what is stored: after a restart of the coordinator, the
+//! split goes on from there. A step that fails is tried again. What is stored is as Go's coordinator stores
+//! it, so that one can go on with the split of the other.
 //!
 //! # The terms
 //!
@@ -56,6 +58,11 @@
 //!
 //! The streams of the parent are of its term, and only open to a member that is in the same one. So the
 //! children take it at the bootstrap, and nobody leads them in it: their first election takes the next one.
+//!
+//! Only one coordinator empties members in a term, the one that stored it for the children. Another one that
+//! finds a bootstrap that has begun, and hasn't ended, elects the parent first: the last coordinator may not know
+//! yet that it doesn't lead any more, and a member that it emptied late would have told of its data before. The
+//! members refuse it in a later term.
 //!
 //! # The members that have to be emptied
 //!
@@ -95,12 +102,17 @@
 //! It is one store, so that the clients see the parent, or both children, and never a mix. Past the point of
 //! no return, a majority of each child has all of its data, so its first election, by its own controller, is
 //! one as any other.
+//!
+//! The deletion of the namespace ends a split too, at any step (`deletion`).
 
 mod bootstrap;
 mod catch_up;
 mod cutover;
 mod end;
+mod split;
 mod step;
+
+pub use self::split::SplitChildren;
 
 #[cfg(test)]
 #[path = "../../test/shard/split/mod.rs"]

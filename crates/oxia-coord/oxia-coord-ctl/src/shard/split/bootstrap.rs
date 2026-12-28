@@ -44,6 +44,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         }
         // Before any call, as only one coordinator gets this far in a term
         let stored = self.store_step(split, Step::Bootstrap).await?;
+        self.bootstrap_term.set(Some(split.parent.term));
         // Those of an earlier try. A member that was emptied under its stream would go on in the middle
         self.remove_observers(split).await?;
         // By what was stored before: Go's children don't start in this term, so it can't tell either

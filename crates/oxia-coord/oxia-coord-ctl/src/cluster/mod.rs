@@ -20,7 +20,9 @@
 //! to. It has no event loop: what a controller tells it is a method call, and a worker waits.
 //!
 //! ```text
-//! a leader was elected, the
+//! a leader was elected, a
+//!   shard was deleted, a
+//!   split has ended, the
 //!   reconciler ran     ----->  publish_assignments: which data server leads each shard, for the clients
 //!                              (`assignments`)
 //! ```
@@ -31,6 +33,7 @@ mod assignments;
 mod cluster;
 mod controllers;
 mod data_servers;
+mod split;
 
 pub use self::cluster::{Cluster, ClusterPeriods};
 

@@ -14,6 +14,7 @@
 
 //! The error of the coordinator's core.
 
+use oxia_coord_balancer::error::BalancerError;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_error::{Code, ProtocolError, Status};
 
@@ -126,6 +127,9 @@ pub enum CtlError {
     /// The data server was removed from the cluster: it takes no shard.
     #[error("the data server {0:?} was removed from the cluster")]
     DataServerLeft(String),
+    /// Too few data servers can take a shard of a namespace, which isn't created.
+    #[error(transparent)]
+    PlacementFailed(#[from] BalancerError),
     /// The shards of a namespace are still being deleted: it can be created again once they are gone.
     #[error("namespace {0:?} is being deleted")]
     NamespaceDeleting(String),
