@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use buffa::Message;
 use oxia_ds_db::tests::{put, puts, session_of};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::Feature;

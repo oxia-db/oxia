@@ -17,8 +17,8 @@
 use buffa::{DecodeError, EnumValue};
 use bytes::Bytes;
 use oxia_ds_db::{DbError, Rejection};
-use oxia_ds_key::error::KeyError;
 use oxia_error::{Code, ProtocolError, Status};
+use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
 use oxia_stream::ClientGone;
 

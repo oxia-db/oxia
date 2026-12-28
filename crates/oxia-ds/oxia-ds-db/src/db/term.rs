@@ -16,7 +16,7 @@
 //! `UpdateTerm` and `ReadTerm` do in Go's `db.go`.
 
 use buffa::EnumValue;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 use serde::{Deserialize, Serialize};

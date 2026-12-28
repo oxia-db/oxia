@@ -18,7 +18,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, Status, WriteRequest};
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::{Feature, LogEntry};

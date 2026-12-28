@@ -40,7 +40,7 @@ use std::{fs, io};
 
 use buffa::{EnumValue, Message, MessageView};
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
     ListRequest, ListRequestView, Notification, NotificationBatch, NotificationEntry,

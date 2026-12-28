@@ -64,7 +64,7 @@ compio-dst-tls.workspace = true
 [dev-dependencies]
 futures-core.workspace = true
 oxia-ds-db = { workspace = true, features = ["test-util"] }
-oxia-ds-key.workspace = true
+oxia-key.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-ds-shard = { workspace = true, features = ["test-util"] }

@@ -14,7 +14,7 @@
 
 //! The keys of the sessions, and the shadow keys of their ephemeral records.
 
-use oxia_ds_key::url::path_escape;
+use oxia_key::url::path_escape;
 use oxia_proto::replication::Feature;
 
 use crate::db::push_hex16;

@@ -43,7 +43,7 @@ use crate::replication::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_ds_db::kvstore::tests::metric;
 use oxia_ds_db::tests::write;
 use oxia_ds_db::{Database, Db};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
 pub(super) use crate::log::tests::NAMESPACE;

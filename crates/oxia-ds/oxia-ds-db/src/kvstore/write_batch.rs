@@ -17,8 +17,8 @@
 use std::ops::Bound;
 
 use oxia_crc::Checksum;
-use oxia_ds_key::INTERNAL_KEY_PREFIX;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::INTERNAL_KEY_PREFIX;
+use oxia_key::compare::Encoder;
 use roble::{Fs, IndexedBatch};
 
 use super::iterators::KeyIter;

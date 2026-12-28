@@ -14,8 +14,8 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::url::path_escape;
+use oxia_key::compare::Encoder;
+use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, GetResponse, KeyComparisonType, PutRequest, Status, WriteRequest,
 };

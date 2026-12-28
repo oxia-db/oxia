@@ -17,7 +17,7 @@
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use roble::{FileFs, Fs};
 use tokio_util::task::TaskTracker;

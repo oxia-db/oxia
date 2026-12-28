@@ -19,11 +19,11 @@ use std::time::Duration;
 use buffa::Message;
 use oxia_ds_db::tests::{get, get_value, notification_keys, put, read_notifications};
 use oxia_ds_db::{Database, DatabaseReader};
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::hash::xxh332;
 use oxia_ds_shard::INVALID_OFFSET;
 use oxia_ds_shard::replication::InstanceIdSource;
 use oxia_ds_shard::replication::tests::FakeReplicationProvider;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, Int32HashRange, ReadRequest, ReadResponse, Status as GetStatus,

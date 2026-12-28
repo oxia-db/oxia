@@ -14,7 +14,7 @@
 
 use buffa::Message;
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;

@@ -21,11 +21,11 @@ use std::sync::{Arc, Mutex};
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use grpc_compio::{Response, Status};
-use oxia_ds_key::compare::Encoder;
 use oxia_ds_shard::{
     FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, ShardStatus,
     Stats,
 };
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,

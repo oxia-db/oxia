@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use oxia_ds_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, Term, TermConfig};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::Fs;
 use roble::sim::SimFs;
 

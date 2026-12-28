@@ -18,8 +18,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
+use oxia_key::compare::Encoder;
+use oxia_key::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;

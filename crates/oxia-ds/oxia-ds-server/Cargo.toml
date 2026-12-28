@@ -46,7 +46,7 @@ jsonwebtoken.workspace = true
 oxia-auth.workspace = true
 oxia-ds-db = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
-oxia-ds-key.workspace = true
+oxia-key.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true

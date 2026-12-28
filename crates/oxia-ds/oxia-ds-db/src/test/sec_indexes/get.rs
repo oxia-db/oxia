@@ -17,7 +17,7 @@
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest, Status,
 };

@@ -15,7 +15,7 @@
 use std::pin::pin;
 
 use buffa::{Message, MessageView};
-use oxia_ds_key::hash::xxh332;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequestView,
     PutRequest, RangeScanRequestView, Status, WriteRequest,

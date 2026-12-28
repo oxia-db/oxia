@@ -48,7 +48,7 @@ fail with a warning, and the server goes on ([docs/rust/2-architecture.md](../..
 The crates are small and named after their function; there is no `common` or `utils` crate. The data
 server's are `oxia-ds-*`. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-ds-key`, `oxia-crc`, `oxia-backoff`,
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`,
   `oxia-yaml`, `oxia-sharding`;
 - infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`,
   `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-stream`, `oxia-banner`;
@@ -68,8 +68,8 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-ds/` for the data server (`oxia-ds-server`), its configuration
-(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with their storage (`oxia-ds-db`,
-`oxia-ds-key`); `crates/oxia-coord/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
+(`oxia-ds-config`), its slots (`oxia-ds-slot`), and its shards (`oxia-ds-shard`) with their storage
+(`oxia-ds-db`); `crates/oxia-coord/` for the coordinator (`oxia-coord-server`), its slot (`oxia-coord-slot`), its
 core (`oxia-coord-ctl`), its reconciler (`oxia-coord-reconciler`), its configuration (`oxia-coord-config`), its documents
 (`oxia-coord-metadata`) and its planner (`oxia-coord-balancer`); `crates/oxia-share/` for the libraries that the others
 share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom`, `oxia-compat` and `oxia-sim`. A grouping

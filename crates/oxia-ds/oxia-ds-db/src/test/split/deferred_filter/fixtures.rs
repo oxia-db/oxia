@@ -15,8 +15,8 @@
 use std::cmp::Ordering;
 
 use buffa::Message;
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::hash::xxh332;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, HashRange, KeyComparisonType, PutRequest, WriteRequest,
 };

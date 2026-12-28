@@ -14,7 +14,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{KeyComparisonType, PutRequest};
 
 use crate::Database;

@@ -18,7 +18,7 @@ use std::time::Duration;
 use oxia_proto::io::oxia::proto::v1::{ListRequest, WriteRequest};
 use oxia_proto::replication::Append;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use super::fixtures::*;
 use crate::Role;

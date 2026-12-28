@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;

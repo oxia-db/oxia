@@ -15,7 +15,7 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 use buffa::{Message, MessageView};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, PutRequest, RangeScanRequest, RangeScanRequestView, Status, WriteRequest,
 };

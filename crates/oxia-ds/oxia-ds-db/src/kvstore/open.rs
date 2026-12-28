@@ -21,8 +21,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use opentelemetry::KeyValue;
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::validation::validate_namespace;
+use oxia_key::compare::Encoder;
+use oxia_key::validation::validate_namespace;
 use oxia_metrics::{
     Unit, labels_for_shard, new_bytes_histogram, new_count_histogram, new_counter,
     new_latency_histogram,

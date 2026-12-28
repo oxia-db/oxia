@@ -27,7 +27,7 @@ use buffa::Message;
 use fanwal::{Buffer, Log as Wal};
 use oxia_ds_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::{JoinHandle, spawn};

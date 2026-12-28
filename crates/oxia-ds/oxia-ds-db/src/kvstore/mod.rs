@@ -16,7 +16,7 @@
 //! in Go, on roble where Go has Pebble (`docs/rust/2-architecture.md` §5).
 //!
 //! It encodes the keys, so that the store sorts them in the order of the
-//! shard's key sorting (`oxia_ds_key::compare`), and keeps the internal keys
+//! shard's key sorting (`oxia_key::compare`), and keeps the internal keys
 //! out of the reads that don't ask for them. The [`Factory`](crate::Factory) opens the stores of
 //! the shards of a slot, which share one block cache.
 //!

@@ -16,7 +16,7 @@ use crate::{FollowerHead, Leadership, NewTermConfig, Role};
 use oxia_rt::spawn;
 
 use buffa::EnumValue;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Append, Feature, LogEntry};
 
 use super::fixtures::*;

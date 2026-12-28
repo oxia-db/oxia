@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use buffa::MessageView;
-use oxia_ds_key::url::path_unescape;
+use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, ListRequestView};
 use oxia_proto::proto::SessionMetadataView;
 use roble::Fs;

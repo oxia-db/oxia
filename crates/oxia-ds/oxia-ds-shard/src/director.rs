@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_ds_key::validation::validate_namespace;
+use oxia_key::validation::validate_namespace;
 use roble::Fs;
 
 use crate::error::ShardError;

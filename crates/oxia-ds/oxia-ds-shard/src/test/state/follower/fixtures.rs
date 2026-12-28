@@ -24,7 +24,7 @@ use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;

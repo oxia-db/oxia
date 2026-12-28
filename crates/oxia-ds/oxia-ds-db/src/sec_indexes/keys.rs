@@ -14,7 +14,7 @@
 
 //! The keys of the entries of the secondary indexes.
 
-use oxia_ds_key::url::{path_escape, path_unescape};
+use oxia_key::url::{path_escape, path_unescape};
 use oxia_proto::io::oxia::proto::v1::SecondaryIndexView;
 
 use crate::DbError;

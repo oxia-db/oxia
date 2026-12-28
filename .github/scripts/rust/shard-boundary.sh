@@ -29,7 +29,7 @@ cd "$(git rev-parse --show-toplevel)"
 readonly CRATES=(
   crates/oxia-ds/oxia-ds-shard
   crates/oxia-ds/oxia-ds-db
-  crates/oxia-ds/oxia-ds-key
+  crates/oxia-share/oxia-key
   crates/oxia-share/oxia-crc
   crates/oxia-share/oxia-stream
 )

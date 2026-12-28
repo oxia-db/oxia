@@ -20,7 +20,7 @@ use std::rc::Rc;
 use buffa::Message;
 use oxia_ds_db::tests::{put, puts, write_entry};
 use oxia_ds_db::{Factory, INVALID_OFFSET};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::spawn;
 use roble::Fs;

@@ -21,7 +21,6 @@ use buffa::Message;
 use bytes::Bytes;
 use oxia_ds_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_ds_db::tests::{get_value, poll_now, put, puts};
-use oxia_ds_key::compare::Encoder;
 use oxia_ds_shard::error::ShardError;
 use oxia_ds_shard::replication::GrpcReplicationProvider;
 use oxia_ds_shard::tests::{new_director, simulate};
@@ -30,6 +29,7 @@ use oxia_ds_shard::{
     ShardReplication, ShardRole,
 };
 use oxia_error::{ProtocolError, Status};
+use oxia_key::compare::Encoder;
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,

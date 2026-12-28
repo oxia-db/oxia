@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::hash::xxh332;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, KeyComparisonType, ListRequest, ListRequestView, PutRequest, RangeScanRequest,
     Status, WriteRequest,

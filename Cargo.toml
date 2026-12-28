@@ -24,7 +24,6 @@ members = [
     "crates/oxia-coord/oxia-coord-server",
     "crates/oxia-coord/oxia-coord-slot",
     "crates/oxia-ds/oxia-ds-db",
-    "crates/oxia-ds/oxia-ds-key",
     "crates/oxia-ds/oxia-ds-server",
     "crates/oxia-ds/oxia-ds-config",
     "crates/oxia-ds/oxia-ds-shard",
@@ -36,6 +35,7 @@ members = [
     "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
     "crates/oxia-share/oxia-file",
+    "crates/oxia-share/oxia-key",
     "crates/oxia-share/oxia-lifecycle",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
@@ -174,7 +174,7 @@ oxia-crc = { path = "crates/oxia-share/oxia-crc" }
 oxia-ds-db = { path = "crates/oxia-ds/oxia-ds-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-file = { path = "crates/oxia-share/oxia-file" }
-oxia-ds-key = { path = "crates/oxia-ds/oxia-ds-key" }
+oxia-key = { path = "crates/oxia-share/oxia-key" }
 oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }

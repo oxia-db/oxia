@@ -14,7 +14,7 @@
 
 //! The order of the keys of a namespace.
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use crate::{io, replication};
 

@@ -23,7 +23,7 @@ use std::time::Duration;
 use futures_util::{TryStreamExt, stream};
 use oxia_ds_db::INVALID_OFFSET;
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, PutRequest};
 use oxia_stream::LocalClient;
 

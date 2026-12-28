@@ -24,7 +24,7 @@ use oxia_async::{CancellationToken, Tasks};
 #[cfg(any(test, feature = "test-util"))]
 use oxia_ds_db::WeakDbReader;
 use oxia_ds_db::{Database, DatabaseReader, Db, INVALID_TERM};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
     new_sync_gauge, new_up_down_counter,

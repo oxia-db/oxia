@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
 };

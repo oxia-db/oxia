@@ -18,7 +18,7 @@ use oxia_ds_db::tests::{
     EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, index, index_key_of, put, puts,
     shadow_of,
 };
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 

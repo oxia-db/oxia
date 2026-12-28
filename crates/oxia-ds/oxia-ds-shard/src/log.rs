@@ -45,7 +45,7 @@ use std::sync::Arc;
 use buffa::{Message, MessageView};
 use fanwal::{Append, Buffer, CommitSubscription, CommitWatch, Cursor, Format, Hooks, Recovery};
 use oxia_ds_db::{DbError, INVALID_OFFSET, INVALID_TERM};
-use oxia_ds_key::validation::validate_namespace;
+use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
 use roble::{FileFs, Fs};

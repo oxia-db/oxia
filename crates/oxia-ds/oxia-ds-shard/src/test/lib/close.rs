@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;

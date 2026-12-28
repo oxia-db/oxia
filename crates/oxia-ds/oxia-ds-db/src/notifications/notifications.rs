@@ -22,7 +22,7 @@ use buffa::types::{
     int64_encoded_len, put_len_delimited_header,
 };
 use buffa::{DecodeError, DecodeOptions, EncodeSink};
-use oxia_ds_key::INTERNAL_KEY_PREFIX;
+use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationType};
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;

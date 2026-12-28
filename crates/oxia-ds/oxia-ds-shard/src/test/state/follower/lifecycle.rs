@@ -22,8 +22,8 @@ use oxia_proto::replication::Append;
 
 use crate::{NewTermConfig, Role, ShardReplication, ShardStatus};
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
 use oxia_error::Code;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 

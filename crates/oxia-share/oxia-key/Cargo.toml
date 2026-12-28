@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [package]
-name = "oxia-ds-key"
+name = "oxia-key"
 description = "Oxia's keys: encodings, order, hash, escaping and checks"
 version.workspace = true
 edition.workspace = true

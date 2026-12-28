@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use buffa::SizeCache;
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntryView};

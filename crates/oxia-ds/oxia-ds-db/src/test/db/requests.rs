@@ -14,7 +14,7 @@
 
 //! The requests and the entries of the tests, and what the tests read of their answers.
 
-use oxia_ds_key::url::path_escape;
+use oxia_key::url::path_escape;
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::WriteRequests;
 use oxia_proto::replication::LogEntryView;

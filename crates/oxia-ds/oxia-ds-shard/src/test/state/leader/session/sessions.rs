@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use oxia_ds_db::kvstore::tests::kv_metric;
 use oxia_ds_db::tests::{poll_now, put, puts, session_of, shadow_of};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, Status};
 use oxia_proto::proto::SessionMetadata;
 use oxia_rt::spawn;

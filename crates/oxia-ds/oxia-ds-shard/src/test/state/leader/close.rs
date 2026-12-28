@@ -35,7 +35,7 @@ use crate::{
 };
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use oxia_rt::{spawn, yield_now};
 use std::time::Duration;

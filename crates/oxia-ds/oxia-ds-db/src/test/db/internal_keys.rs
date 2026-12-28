@@ -19,7 +19,7 @@ use std::task::Poll;
 
 use buffa::{Message, MessageView};
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::LogEntry;

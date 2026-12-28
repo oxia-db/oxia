@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use oxia_ds_key::validation::validate_namespace;
+use oxia_key::validation::validate_namespace;
 use oxia_yaml::Duration;
 
 use crate::io::oxia::proto::v1::{AntiAffinity, ClusterConfiguration, Namespace};

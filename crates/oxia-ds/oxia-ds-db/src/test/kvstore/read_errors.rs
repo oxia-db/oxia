@@ -16,7 +16,7 @@
 //! that a read runs, failed in turn, fails the read, which the store answers
 //! again once the filesystem works.
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::super::*;

@@ -41,7 +41,7 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::{Access, Caches, Db, Disk, Fs, Options, ReadBuf, Wal, WriteBuf};
 
 use super::{StoreEnv, remove_all};

@@ -15,7 +15,7 @@
 //! The stores of the tests of the internal keys: the sessions and the secondary indexes.
 
 use oxia_crc::Checksum;
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::{NAMESPACE, Stores, dump, text};

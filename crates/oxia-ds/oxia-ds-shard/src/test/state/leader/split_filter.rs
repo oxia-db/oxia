@@ -22,7 +22,7 @@ use oxia_ds_db::tests::{
     read_notifications, record_term, session_of, shadow_of, split, text, write, write_entry,
 };
 use oxia_ds_db::{Database, Db, DbError, TermConfig};
-use oxia_ds_key::hash::xxh332;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
 };

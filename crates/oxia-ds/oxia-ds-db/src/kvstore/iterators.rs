@@ -14,7 +14,7 @@
 
 //! The iterators over the keys of a store, or of a batch.
 
-use oxia_ds_key::compare::{Encoder, PrefixRanges};
+use oxia_key::compare::{Encoder, PrefixRanges};
 use roble::{Fs, Scan};
 
 use super::kv::IteratorConfig;

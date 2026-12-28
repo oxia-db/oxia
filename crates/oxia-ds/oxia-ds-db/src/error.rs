@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use buffa::{DecodeError, EnumValue};
-use oxia_ds_key::error::KeyError;
+use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
 
 use crate::kvstore::Comparison;

@@ -15,7 +15,7 @@
 //! What the writes do to the sessions: the shadow keys of the ephemeral records, and the
 //! end of a session when its key is deleted.
 
-use oxia_ds_key::url::path_unescape;
+use oxia_key::url::path_unescape;
 use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;

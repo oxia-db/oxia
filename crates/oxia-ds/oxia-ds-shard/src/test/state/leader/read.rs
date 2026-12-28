@@ -35,7 +35,7 @@ use crate::state::leader::session::tests::{close_session, create_session};
 use crate::{Role, ShardSession, ShardWriter};
 use buffa::MessageView;
 use oxia_ds_db::{DatabaseReader, DbError, Factory, FactoryConfig, INVALID_OFFSET};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_proto::replication::Feature;
 use oxia_rt::{JoinHandle, spawn};

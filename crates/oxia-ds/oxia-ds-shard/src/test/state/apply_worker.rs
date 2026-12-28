@@ -25,7 +25,7 @@ use oxia_ds_db::tests::{
     CapturedLogs, Stores, batch_key, poll_now, put, put_raw, puts, write_entry,
 };
 use oxia_ds_db::{DbError, Factory, FactoryConfig, INVALID_OFFSET};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry};
 use oxia_proto::replication::LogEntry;
 #[cfg(not(target_env = "msvc"))]

@@ -15,7 +15,7 @@
 use std::time::{Duration, SystemTime};
 
 use buffa::{EnumValue, Message};
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };

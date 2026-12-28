@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxia_ds_db::kvstore::tests::{FaultFs, Op, TempDir};
-use oxia_ds_key::compare::Encoder;
 use oxia_error::Status;
+use oxia_key::compare::Encoder;
 
 use crate::director::tests::{NAMESPACE, closing_well, new_director};
 use crate::error::ShardError;

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
-use oxia_ds_key::compare::Encoder;
-use oxia_ds_key::hash::xxh332;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, HashRange, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use roble::sim::SimFs;

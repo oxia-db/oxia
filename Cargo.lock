@@ -2667,8 +2667,8 @@ dependencies = [
  "oxia-backoff",
  "oxia-coord-balancer",
  "oxia-coord-metadata",
- "oxia-ds-key",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2779,8 +2779,8 @@ dependencies = [
  "oxia-coord-ctl",
  "oxia-coord-metadata",
  "oxia-coord-reconciler",
- "oxia-ds-key",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2830,7 +2830,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "oxia-crc",
- "oxia-ds-key",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
@@ -2843,15 +2843,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-ds-key"
-version = "0.0.0-dev"
-dependencies = [
- "oxia-rt",
- "thiserror",
- "twox-hash",
 ]
 
 [[package]]
@@ -2870,10 +2861,10 @@ dependencies = [
  "oxia-auth",
  "oxia-ds-config",
  "oxia-ds-db",
- "oxia-ds-key",
  "oxia-ds-shard",
  "oxia-ds-slot",
  "oxia-error",
+ "oxia-key",
  "oxia-lifecycle",
  "oxia-metrics",
  "oxia-net",
@@ -2909,8 +2900,8 @@ dependencies = [
  "oxia-backoff",
  "oxia-crc",
  "oxia-ds-db",
- "oxia-ds-key",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2943,10 +2934,10 @@ dependencies = [
  "oxia-auth",
  "oxia-ds-config",
  "oxia-ds-db",
- "oxia-ds-key",
  "oxia-ds-shard",
  "oxia-error",
  "oxia-file",
+ "oxia-key",
  "oxia-logging",
  "oxia-metrics",
  "oxia-net",
@@ -3014,10 +3005,10 @@ dependencies = [
  "oxia-coord-metadata",
  "oxia-coord-server",
  "oxia-ds-config",
- "oxia-ds-key",
  "oxia-ds-server",
  "oxia-ds-shard",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -3027,6 +3018,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-key"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-rt",
+ "thiserror",
+ "twox-hash",
 ]
 
 [[package]]
@@ -3135,7 +3135,7 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "grpc-compio-build",
- "oxia-ds-key",
+ "oxia-key",
  "oxia-rt",
  "oxia-yaml",
  "proc-macro2",

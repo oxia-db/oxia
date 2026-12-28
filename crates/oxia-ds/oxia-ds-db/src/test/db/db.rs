@@ -14,7 +14,7 @@
 
 use std::pin::pin;
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::*;

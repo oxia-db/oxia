@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_ds_key::compare::Encoder;
+use oxia_key::compare::Encoder;
 
 use super::*;
 use crate::tests::{EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, session_of, shadow_of};
