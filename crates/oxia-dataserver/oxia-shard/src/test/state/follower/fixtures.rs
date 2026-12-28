@@ -388,10 +388,12 @@ pub(super) async fn run_on<F: Fs + 'static, T>(
 /// it. The logs are in `wal_dir`, where the next life finds them: a crash of `fs` loses nothing of
 /// them.
 ///
-/// The process dies as `test` returns: no task runs after it, so that nothing more starts on the disk.
-/// What the disk was asked already ends first, for the next life to find the logs at rest. It is a
-/// thread that asks the disk, not io_uring: as its runtime is dropped, compio frees the buffers of the
-/// operations that the kernel still works on, which then writes into memory of others.
+/// The process dies as `test` returns. compio runs its tasks once more then, which can start one more
+/// operation on the logs each, and never again. What the disk was asked ends first, for the next life to
+/// find the logs at rest. A thread asks the disk, not io_uring: as its runtime is dropped, compio
+/// frees the buffers of the operations that the kernel still works on, which then writes into memory of
+/// others. There is one thread, to know when it has ended, so that no two operations on the logs are
+/// under way at the crash.
 pub(super) fn run_a_life<F: Fs + 'static, T>(
     fs: F,
     base_dir: &Path,
