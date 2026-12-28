@@ -50,8 +50,8 @@ use crate::state::leader::{Leader, become_leader};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, SplitRange};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
-/// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
-/// worker of a stream, which gives it back as the state ends.
+/// committed. The state that writes to the log has a part that alone appends to it, the quorum or the worker of
+/// a stream, which has ended, with nothing in flight, before the state gives them back.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// A stream of the leader of a shard: what it sends, and the replies to it.
@@ -93,7 +93,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
         let (log, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
-            shard.become_not_member(log.reader().clone());
+            shard.become_not_member(log.clone());
             ShardState::NotMember(files)
         } else {
             ShardState::Fenced(Fenced::new(shard, files))
@@ -446,7 +446,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         match log.await {
             Ok(log) => {
                 #[cfg(any(test, feature = "test-util"))]
-                (self.inner.files).replace(Some((db.reader().downgrade(), log.reader().clone())));
+                (self.inner.files).replace(Some((db.reader().downgrade(), log.clone())));
                 Ok((log, db, commit))
             }
             Err(error) => {

@@ -61,7 +61,7 @@ fn started(
     commit: &CommitOffset,
     db: Db<SimFs>,
 ) -> ApplyWorker<SimFs> {
-    let applying = Applying::new(shard, 1, log.reader(), commit.committed());
+    let applying = Applying::new(shard, 1, log, commit.committed());
     ApplyWorker::new(CancellationToken::new(), applying, db)
 }
 
@@ -110,7 +110,7 @@ async fn a_worker_goes_on_after_the_one_before() {
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 3).await;
         let db = worker.stop().await;
-        assert_eq!(log.reader().applied_offset(), 3);
+        assert_eq!(log.applied_offset(), 3);
         close_files(log, db).await.unwrap();
     })
     .await;
@@ -259,8 +259,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         let (shard, (log, shard_db, commit)) = open(&dir).await;
         let ctx = CancellationToken::new();
         let mut task = pin!(
-            Applying::new(&shard, 1, log.reader(), commit.committed())
-                .apply_committed(ctx.clone(), db)
+            Applying::new(&shard, 1, &log, commit.committed()).apply_committed(ctx.clone(), db)
         );
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
@@ -293,14 +292,14 @@ async fn an_entry_allocates_nothing_in_the_task() {
             let (shard, (log, shard_db, mut commit)) = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(log.wal(), entries).await;
-            let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
             // The first ones grow the buffers
             commit.commit(9);
             let allocated = if in_task {
                 let ctx = CancellationToken::new();
                 let mut task = pin!(applying.apply_committed(ctx.clone(), db));
                 assert!(poll_now(task.as_mut()).is_pending());
-                assert_eq!(log.reader().applied_offset(), 9);
+                assert_eq!(log.applied_offset(), 9);
                 commit.commit(19);
                 let (allocated, applied) = allocated_bytes(|| poll_now(task.as_mut()));
                 assert!(applied.is_pending());
@@ -317,7 +316,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
                 drop(applying);
                 allocated
             };
-            assert_eq!(log.reader().applied_offset(), 19);
+            assert_eq!(log.applied_offset(), 19);
             db.close().await.unwrap();
             close_files(log, shard_db).await.unwrap();
             allocated

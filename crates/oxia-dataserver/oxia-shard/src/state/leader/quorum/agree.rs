@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
@@ -38,7 +38,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         commit_offset: Option<i64>,
     ) -> Result<i64, ShardError> {
         let (shard, term) = (&self.shard, self.term);
-        let (log, leader_head) = (&self.reader, &self.leader_head);
+        let (log, leader_head) = (&self.log, &self.leader_head);
         tracing::debug!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,
@@ -172,7 +172,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }
-        let first_offset = self.reader.first_offset();
+        let first_offset = self.log.first_offset();
         if first_offset == INVALID_OFFSET {
             return offset == commit_offset;
         }
@@ -186,8 +186,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
 ///
 /// # Errors
 ///
-/// Those of [`LogReader::entry_id`].
-async fn highest_entry_of_term(log: &LogReader, term: i64) -> Result<EntryId, ShardError> {
+/// Those of [`Log::entry_id`].
+async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryId, ShardError> {
     let (first, last) = (log.first_offset(), log.last_offset());
     if last == INVALID_OFFSET {
         return log.entry_id(INVALID_OFFSET).await;

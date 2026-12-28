@@ -59,11 +59,11 @@ async fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
         let lc = env.leader(1).await;
         let quorum = lc.quorum().await;
         for _ in 0..2 {
-            let offset = quorum.reader.next_offset();
+            let offset = quorum.log.next_offset();
             let written = quorum.write(request()).await.unwrap();
             assert_eq!(written.await.unwrap().offset, offset);
 
-            let read = entry_at(quorum.reader.wal(), offset).await;
+            let read = entry_at(quorum.log.wal(), offset).await;
             let entry = LogEntryView::decode_view(&read).unwrap();
             assert_eq!((entry.term, entry.offset), (1, offset));
             assert_ne!(entry.timestamp, 0);
@@ -105,10 +105,10 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
     simulate(async |env| {
         let (shard, (log, mut db, commit)) = env.open_files().await;
         record_term(&mut db, 1).await;
-        let (ctx, reader) = (CancellationToken::new(), log.reader().clone());
+        let (ctx, reader) = (CancellationToken::new(), log.clone());
         let head = reader.last_entry_id().await.unwrap();
         let (quorum, _writes, settling) =
-            Quorum::with_worker_held_back(ctx.clone(), &shard, 1, (log, commit), head.clone(), 3);
+            Quorum::with_worker_held_back(ctx.clone(), &shard, 1, &log, commit, head.clone(), 3);
         let follower = FollowerHead {
             name: "f1".to_owned(),
             head_entry_id: head,
@@ -134,7 +134,7 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
 
         quorum.ctx().cancel();
         settling.await;
-        let (log, _) = quorum.close().await;
+        quorum.close().await;
         close_files(log, db).await.unwrap();
     })
     .await;

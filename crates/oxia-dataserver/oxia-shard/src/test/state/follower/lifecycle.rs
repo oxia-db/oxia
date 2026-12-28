@@ -88,7 +88,7 @@ async fn test_follower_stop_drops_its_handles_on_the_database() {
 
         let (log, db, _) = state.stop().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
-        assert_eq!(log.reader().last_offset(), 0);
+        assert_eq!(log.last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         close_files(log, db).await.unwrap();
     })

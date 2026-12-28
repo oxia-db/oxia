@@ -152,7 +152,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             leader_election_head_offset = self.leader_head.offset,
             follower = name,
             follower_ack_offset = ack_offset,
-            head_offset = self.reader.durable_offset(),
+            head_offset = self.log.durable_offset(),
             "Added follower"
         );
         Ok(())
@@ -228,7 +228,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
-            head_offset = self.reader.durable_offset(),
+            head_offset = self.log.durable_offset(),
             "Added observer follower"
         );
         Ok(())
@@ -300,7 +300,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             ctx: self.tasks.ctx().child_token(),
             shard: shard.clone(),
             term: self.term,
-            log: self.reader.clone(),
+            log: self.log.clone(),
             committed: self.committed.clone(),
             db: db.clone(),
             member: name.to_owned(),

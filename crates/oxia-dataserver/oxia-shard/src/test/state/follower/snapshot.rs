@@ -639,7 +639,7 @@ fn crash_as_it_installs(last: i64) {
             env.write_log(1, 0..6).await;
             env.write_db(1, 0..2).await;
             let (shard, files) = env.open_files().await;
-            let reader = files.0.reader().clone();
+            let reader = files.0.clone();
             let state = ShardState::new(&shard, files);
             let (leader, requests, replies) = LocalClient::open(AHEAD);
             let stream = Stream { requests, replies };

@@ -157,9 +157,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             sessions,
             tasks,
         } = self;
-        shard.become_fenced(quorum.term(), quorum.reader.clone());
+        let log = quorum.log.clone();
+        shard.become_fenced(quorum.term(), log.clone());
         tasks.ctx().cancel();
-        let (log, commit) = quorum.close().await;
+        let commit = quorum.close().await;
         let db = worker.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;
