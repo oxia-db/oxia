@@ -226,11 +226,15 @@ the real compio. It appears in no test of theirs.
   crash kills the process, which ends every task of the server and closes its sockets at
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
   decides.
-- **The coordinator** is a driver that makes the coordinator's calls: elections with
+- **The coordinator** is one of two. `Coordinator` is a driver that makes the
+  coordinator's calls, for the scenarios that need an exact order of them: elections with
   Go's retries, fencing a quorum, ensemble changes, shard assignments, deletions, and
-  splits (`Split`). When the Rust coordinator exists
-  ([the coordinator and the rest](6-coordinator.md)), it replaces the driver as a process
-  of its own, and the scenarios don't change.
+  splits (`Split`). `Coordinators` are the real ones
+  ([the coordinator and the rest](6-coordinator.md)), each a process of its own, for the
+  scenarios that a coordinator drives by itself. They share the two documents, in memory,
+  and a lease of 15 s that they reach over a network of their own: one of them can die, be
+  cut off from the documents, be paused, or go on as if it still led. A test can hold one
+  at any store of the status and at any call to a data server.
 - **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
   reads, lists and range scans, sessions, notifications, sequential keys and secondary
   indexes. The Rust client of `oxia-client-rust` joins it once it builds under the
