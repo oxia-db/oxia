@@ -84,6 +84,7 @@ impl Document for ClusterStatus {
 
     fn to_yaml(&self) -> Result<String, MetadataError> {
         write::status_to_json(self)
+            // coverage-ignore: every status has a JSON
             .map_err(|error| error.to_string())
             .and_then(|json| write::to_yaml(&write::IntegerKeys(&json)))
             .map_err(invalid::<Self>)

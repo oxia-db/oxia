@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, ClusterStatus, DataServerIdentity, Namespace,
+    ClusterConfiguration, ClusterStatus, DataServer, DataServerIdentity, Namespace,
     NamespaceStatus, ShardMetadata,
 };
 use tokio::sync::Notify;
@@ -40,7 +40,7 @@ pub(crate) struct Faults {
     /// The stores wait until they are released.
     is_held: Cell<bool>,
     released: Notify,
-    /// The loads of a document wait for this, then give way once.
+    /// Called before each load.
     pub(crate) before_load: RefCell<Option<Box<dyn Fn()>>>,
     pub(crate) status_loads: Cell<usize>,
     pub(crate) config_loads: Cell<usize>,
@@ -88,14 +88,15 @@ impl MetadataProvider for FakeProvider {
         if let Some(before_load) = &*self.faults.before_load.borrow() {
             before_load();
         }
-        // As a load over the network
-        oxia_rt::yield_now().await;
         if let Some((kind, error)) = &*self.faults.load.borrow()
             && *kind == D::KIND
         {
             return Err(error.clone());
         }
-        self.provider.load().await
+        let loaded = self.provider.load().await;
+        // The answer comes later, as over the network
+        oxia_rt::yield_now().await;
+        loaded
     }
 
     async fn store<D: Document>(
@@ -136,6 +137,13 @@ impl MetadataProvider for FakeProvider {
 
     async fn close(&self) {
         self.provider.close().await;
+    }
+}
+
+/// Lets the tasks do all that they can.
+pub(crate) async fn settle() {
+    for _ in 0..20 {
+        oxia_rt::yield_now().await;
     }
 }
 
@@ -209,6 +217,13 @@ pub(crate) fn identity(name: &str) -> DataServerIdentity {
         name: Some(name.to_owned()),
         public: format!("{name}:6648"),
         internal: format!("{name}:6649"),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn data_server(name: &str) -> DataServer {
+    DataServer {
+        identity: identity(name).into(),
         ..Default::default()
     }
 }

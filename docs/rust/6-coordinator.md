@@ -94,6 +94,25 @@ What follows for the Rust coordinator:
 - **An enum value one side doesn't know** is kept by the file and ConfigMap encodings,
   which store its number, and becomes zero through raft's, which stores its name.
 
+**How `oxia-metadata` does it.**
+
+- **It reads** the events of serde-saphyr's parser, and resolves the scalars itself, by
+  Go's rules: serde-saphyr's own are close, but take `12e4567` for an infinite float,
+  which Go writes without quotes, being a string to it. protobuf's JSON mapping does the
+  rest. An empty document is an error, as in Go.
+- **It writes** the ids of the shards, the 64-bit integers and the enums as numbers, as
+  Go does: the releases before 0.18 read nothing else, and a cluster may go back to one.
+  The order of the fields of the status is alphabetical.
+- **Golden files** hold both sides to each other. Go's codec tests write what Go writes,
+  and what Go reads from some 280 documents, in `oxiad/common/metadata/codec/testdata`.
+  The Rust tests read those, and write their own in
+  `crates/oxia-coordination/oxia-metadata/testdata/document`, which Go's
+  `TestDocumentsFromRust` reads.
+- **What Go accepts and it doesn't read the same**, none of which a coordinator writes: a
+  `!!binary` scalar is refused, and so is a `-` alone inside `{}`; `0b-1` is a string;
+  an enum of the status can't be a float, such as `1.0`; and a key such
+  as `.Inf` keeps its spelling, where Go makes it `.inf`.
+
 ### 3.2 The three providers
 
 | | Where | Version | Who is active |
