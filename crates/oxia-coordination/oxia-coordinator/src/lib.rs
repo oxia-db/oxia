@@ -16,4 +16,6 @@
 
 pub mod config;
 pub mod error;
+pub mod feature;
 pub mod rpc;
+pub mod shard;
