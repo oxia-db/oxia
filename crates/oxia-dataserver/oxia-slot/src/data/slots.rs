@@ -23,12 +23,9 @@
 //! and a deadline that passes resets the call with `CANCEL`.
 
 use std::fmt;
-use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
-use compio_tls::rustls::ServerConfig;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
     HandlerPanics, Listener, Routes, Server, ServerBridge, SlotContext, Slots, SlotsHandle,
@@ -36,10 +33,8 @@ use grpc_compio::server::{
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_async::CancellationToken;
 use oxia_auth::oidc::http::HttpClient;
-use oxia_auth::{AuthOptions, GrpcAuthenticationDelegator, new_authentication_provider};
-use oxia_config::GrpcPortConfig;
+use oxia_auth::{GrpcAuthenticationDelegator, new_authentication_provider};
 use oxia_metrics::grpc::{GoMetrics, register_metrics};
-use oxia_net::resolve_bind_address;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
@@ -50,6 +45,7 @@ use oxia_rpc::grpc::{
     MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
     TCP_KEEPALIVE_RETRIES,
 };
+use oxia_rpc::server::GrpcServer;
 use oxia_shard::Director;
 use oxia_shard::replication::ReplicationProvider;
 use roble::Fs;
@@ -58,7 +54,6 @@ use super::handler::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig, SharedState};
 use crate::Bridge;
 use crate::admission::{AuthorityControl, InstanceControl};
-use crate::error::SlotError;
 use crate::initial::NoteAuthority;
 use crate::route::{ShardPlacement, find_internal_route, find_route};
 
@@ -87,37 +82,6 @@ const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 /// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
 /// that is only slow has the time to take what was sent to it, with the status of its call.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-
-/// The gRPC server of a port, as its [`GrpcPortConfig`] says: its address, looked up and found free,
-/// its TLS, loaded, and how it checks the tokens. Each data slot makes a server of its own from it.
-#[derive(Clone)]
-pub struct GrpcServer {
-    address: SocketAddr,
-    tls: Option<Arc<ServerConfig>>,
-    authentication: AuthOptions,
-}
-
-impl fmt::Debug for GrpcServer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GrpcServer")
-            .field("address", &self.address)
-            .finish_non_exhaustive()
-    }
-}
-
-impl GrpcServer {
-    /// The server of the port `name` of `config`, whose address no other server has.
-    pub async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, SlotError> {
-        let tls = config.tls.try_into_server_tls_conf()?;
-        let bind_address = &config.bind_address;
-        let address = resolve_bind_address(bind_address).await;
-        Ok(GrpcServer {
-            address: address.map_err(SlotError::bind(name, bind_address))?,
-            tls,
-            authentication: config.auth.clone(),
-        })
-    }
-}
 
 /// The data slots of a server, before they start.
 pub struct DataSlots<'a, F, R>

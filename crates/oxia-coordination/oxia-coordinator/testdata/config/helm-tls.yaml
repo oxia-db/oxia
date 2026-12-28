@@ -1,0 +1,24 @@
+# As helm.yaml, with the TLS of the internal port:
+#   --set tls.secretName=oxia-tls,tls.internal.enabled=true,tls.internal.clientAuth=true
+metadata:
+  providerName: "configmap"
+  kubernetes:
+    namespace: "oxia-ns"
+    configMapName: oxia-status
+controller:
+  tls:
+    certFile: /etc/oxia/tls/tls.crt
+    enabled: true
+    keyFile: /etc/oxia/tls/tls.key
+    trustedCaFile: /etc/oxia/tls/ca.crt
+observability:
+  log:
+    level: info
+  metric:
+    bindAddress: 0.0.0.0:8081
+    enabled: true
+server:
+  admin:
+    bindAddress: 0.0.0.0:6651
+  internal:
+    bindAddress: 0.0.0.0:6650

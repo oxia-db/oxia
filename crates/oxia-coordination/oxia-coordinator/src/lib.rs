@@ -13,3 +13,7 @@
 // limitations under the License.
 
 //! The Oxia coordinator, as `oxiad/coordinator` is in Go.
+
+pub mod config;
+pub mod error;
+pub mod rpc;
