@@ -19,8 +19,7 @@ use std::rc::Rc;
 use oxia_metadata::MetadataProvider;
 use oxia_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterStatus, DataServerIdentity, DataServerState, EnsembleChangeMetadata, ShardMetadata,
-    ShardStatus,
+    DataServerIdentity, EnsembleChangeMetadata, ShardMetadata, ShardStatus,
 };
 use tracing::{info, warn};
 
@@ -80,7 +79,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let shard = self.stored_or_missing().await?;
         // One that left takes no shard, even if the configuration has it again: its drain could complete
         // meanwhile
-        if has_left(&*self.metadata.status().await?, to) {
+        if self.metadata.status().await?.has_left(to) {
             return Err(CoordinatorError::DataServerLeft(to.to_owned()));
         }
         let config = self.metadata.config().await?;
@@ -208,18 +207,4 @@ fn check_change(
 /// Whether the two are the same data server, whatever their addresses, as Go's `MatchDataServer`.
 pub(super) fn is_same(a: &DataServerIdentity, b: &DataServerIdentity) -> bool {
     a.name_or_default() == b.name_or_default()
-}
-
-/// Whether the data server of this name was removed from the cluster: it is drained, or being drained, as
-/// Go's `IsRemoved`.
-pub(super) fn has_left(status: &ClusterStatus, data_server: &str) -> bool {
-    let data_server = status.data_servers.get(data_server);
-    let state = data_server.and_then(|data_server| data_server.state.as_known());
-    matches!(
-        state,
-        Some(
-            DataServerState::DATA_SERVER_STATE_DRAINING
-                | DataServerState::DATA_SERVER_STATE_DRAINED
-        )
-    )
 }

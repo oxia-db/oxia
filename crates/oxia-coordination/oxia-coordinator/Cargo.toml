@@ -38,6 +38,7 @@ oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-scheduler.workspace = true
+oxia-sharding.workspace = true
 oxia-tls.workspace = true
 oxia-yaml.workspace = true
 # The name of the host

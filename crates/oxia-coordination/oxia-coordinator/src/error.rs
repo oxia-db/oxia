@@ -16,6 +16,7 @@
 
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_metadata::error::MetadataError;
+use oxia_scheduler::error::SchedulerError;
 use oxia_yaml::CodecError;
 
 use crate::feature::Features;
@@ -24,8 +25,8 @@ use crate::feature::Features;
 #[path = "test/error.rs"]
 mod tests;
 
-/// Why the configuration of a coordinator is refused, why a call to a data server fails, and why a shard
-/// can't change.
+/// Why the configuration of a coordinator is refused, why a call to a data server fails, and why a shard,
+/// a namespace or a data server can't change.
 ///
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +132,15 @@ pub enum CoordinatorError {
     /// The data server was removed from the cluster: it takes no shard.
     #[error("the data server {0:?} was removed from the cluster")]
     DataServerLeft(String),
+    /// Too few data servers can take a shard of a namespace, which isn't created.
+    #[error(transparent)]
+    PlacementFailed(#[from] SchedulerError),
+    /// The shards of a namespace are still being deleted: it can be created again once they are gone.
+    #[error("namespace {0:?} is being deleted")]
+    NamespaceDeleting(String),
+    /// The configuration has the data server: its drain can't be confirmed.
+    #[error("data server {0:?} is in the configuration")]
+    DataServerConfigured(String),
     /// The election chose another leader than the one that was asked for.
     #[error("the election chose {leader:?} over {preferred:?}, which lacks entries")]
     LeaderNotPreferred {

@@ -34,16 +34,27 @@ mod tests;
 pub(super) struct Config {
     /// The last one that could be read. None until there is one.
     last: Option<Versioned<Rc<ClusterConfiguration>>>,
-    /// Whether another one may be stored, by a store that failed.
-    is_outdated: bool,
+    /// Whether it is the one that is stored.
+    state: State,
     changes: Publisher<Rc<ClusterConfiguration>>,
+}
+
+/// What is stored, beside the last configuration that could be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// That one, as far as this coordinator has heard.
+    Current,
+    /// That one, or another one that a failed store has left: the next read loads it.
+    Unknown,
+    /// Another one, perhaps, which can't be loaded. Not every read tries again, only those that need it.
+    Unreadable,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
             last: None,
-            is_outdated: false,
+            state: State::Unknown,
             changes: watch().0,
         }
     }
@@ -57,7 +68,7 @@ impl Config {
 
     /// Makes `config` the last one, which those that watch it hear of if it is another one.
     fn replace(&mut self, config: Versioned<Rc<ClusterConfiguration>>) {
-        self.is_outdated = false;
+        self.state = State::Current;
         if self.version().as_ref() != Some(&config.version) {
             self.changes.publish(Rc::clone(&config.document));
             self.last = Some(config);
@@ -66,26 +77,47 @@ impl Config {
 }
 
 impl<P: MetadataProvider> Metadata<P> {
-    /// The configuration, or the last one that could be read if it can't be.
+    /// The configuration, or the last one that could be read if it can't be. That one may be older than the
+    /// one that the leader before this coordinator went by, and lack a namespace or a data server that was
+    /// added since: what adds or removes them needs [`current_config`](Self::current_config).
     ///
     /// # Errors
     ///
     /// None could be read yet.
     pub async fn config(&self) -> Result<Rc<ClusterConfiguration>, MetadataError> {
-        let current = self.current_config();
-        if let Some(current) = current {
-            return Ok(current.document);
+        if let Some(last) = self.last_config() {
+            return Ok(last);
         }
         let _turn = self.config_turn.lock().await;
-        match self.stored_config().await {
-            Ok(stored) => Ok(stored.document),
+        // Another read may have loaded it meanwhile, or failed to
+        if let Some(last) = self.last_config() {
+            return Ok(last);
+        }
+        match self.load_config().await {
+            Ok(loaded) => Ok(loaded.document),
             Err(error) => {
-                let last = self.config.borrow().last.clone();
-                let last = last.ok_or_else(|| error.clone())?;
+                let last = self.last_config().ok_or_else(|| error.clone())?;
                 warn!(%error, "Failed to load the configuration, keeping the last one");
-                Ok(last.document)
+                Ok(last)
             }
         }
+    }
+
+    /// The configuration as it is stored, never an older one.
+    ///
+    /// # Errors
+    ///
+    /// It can't be read.
+    pub async fn current_config(&self) -> Result<Rc<ClusterConfiguration>, MetadataError> {
+        let _turn = self.config_turn.lock().await;
+        Ok(self.stored_config().await?.document)
+    }
+
+    /// Whether [`config`](Self::config) is the one that is stored, and not an older one because that one can't
+    /// be read: an older one has nothing to correct.
+    #[must_use]
+    pub fn is_config_current(&self) -> bool {
+        self.config.borrow().state == State::Current
     }
 
     /// The configurations from here on, each time that it changes, by a change of this coordinator or by
@@ -95,22 +127,37 @@ impl<P: MetadataProvider> Metadata<P> {
         self.config.borrow().changes.watch()
     }
 
-    /// The last configuration, unless another one may be stored.
-    fn current_config(&self) -> Option<Versioned<Rc<ClusterConfiguration>>> {
+    /// The last configuration, unless a load may bring another one.
+    fn last_config(&self) -> Option<Rc<ClusterConfiguration>> {
         let config = self.config.borrow();
-        config.last.clone().filter(|_| !config.is_outdated)
+        let last = config
+            .last
+            .as_ref()
+            .filter(|_| config.state != State::Unknown);
+        last.map(|last| Rc::clone(&last.document))
     }
 
     /// The configuration as it is stored, loaded unless it is known, by whoever has its turn.
     async fn stored_config(&self) -> Result<Versioned<Rc<ClusterConfiguration>>, MetadataError> {
-        match self.current_config() {
-            Some(current) => Ok(current),
-            None => self.load_config().await,
+        {
+            let config = self.config.borrow();
+            if let Some(last) = &config.last
+                && config.state == State::Current
+            {
+                return Ok(last.clone());
+            }
         }
+        self.load_config().await
     }
 
     async fn load_config(&self) -> Result<Versioned<Rc<ClusterConfiguration>>, MetadataError> {
-        let loaded = self.load::<ClusterConfiguration>().await?;
+        let loaded = match self.load::<ClusterConfiguration>().await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.config.borrow_mut().state = State::Unreadable;
+                return Err(error);
+            }
+        };
         let loaded = Versioned {
             document: Rc::new(loaded.document),
             version: loaded.version,
@@ -180,7 +227,7 @@ impl<P: MetadataProvider> Metadata<P> {
                 }
                 Err(error) => {
                     // It may be stored all the same
-                    state.is_outdated = true;
+                    state.state = State::Unknown;
                     Err(error)
                 }
             }
