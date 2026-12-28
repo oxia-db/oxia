@@ -55,6 +55,7 @@ impl EntriesWorker {
         term: i64,
         (log, commit): (Log, CommitOffset),
         stream: LeaderStream,
+        follows: Rc<Cell<bool>>,
     ) -> Self {
         let tasks = Tasks::new(ctx);
         let is_open = Rc::new(Cell::new(true));
@@ -66,6 +67,7 @@ impl EntriesWorker {
             in_flight: VecDeque::new(),
             stream: Some(stream),
             is_open: Rc::clone(&is_open),
+            follows,
             takes_cumulative_acks: false,
         };
         let (give_back, given_back) = promise();
@@ -105,6 +107,8 @@ struct Taking<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// None once it has ended.
     stream: Option<LeaderStream>,
     is_open: Rc<Cell<bool>>,
+    /// Whether the others see the shard follow its leader: from the first entry on.
+    follows: Rc<Cell<bool>>,
     /// Whether the leader takes an ack for the entries before it too, as its messages say.
     takes_cumulative_acks: bool,
 }
@@ -202,7 +206,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Taking<F, R> {
             offset = entry.offset,
             "Add entry"
         );
-        shard.become_follower();
+        self.follows.set(true);
 
         let next = self.log.reader().next_offset();
         if entry.offset < next {

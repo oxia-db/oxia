@@ -14,7 +14,6 @@
 
 //! The reads of the clients from a leader.
 
-use crate::replication::ReplicationProvider;
 use std::mem;
 
 use buffa::Message;
@@ -27,7 +26,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::Leader;
 use crate::ShardReader;
 use crate::error::ShardError;
 use crate::log::WatchedOffset;
@@ -37,7 +35,7 @@ use crate::log::WatchedOffset;
 #[derive(Debug)]
 pub(crate) struct LeaderReader<F: Fs> {
     shard: i64,
-    db: DbReader<F>,
+    pub(super) db: DbReader<F>,
     committed: WatchedOffset,
     /// Whether the term has notifications.
     notifications_enabled: bool,
@@ -46,15 +44,20 @@ pub(crate) struct LeaderReader<F: Fs> {
 }
 
 impl<F: Fs + 'static> LeaderReader<F> {
-    /// Reads what `leader` applied, in its term.
-    pub(super) fn new<R: ReplicationProvider + 'static>(leader: &Leader<F, R>) -> Self {
-        let (shard, db) = (&leader.shard, &leader.worker.reader);
+    /// Reads what the leader of `shard` applied to `db`, in its term, whose context is `ctx`, and as far as it
+    /// is `committed`.
+    pub(super) fn new(
+        ctx: CancellationToken,
+        shard: i64,
+        db: &DbReader<F>,
+        committed: &WatchedOffset,
+    ) -> Self {
         LeaderReader {
-            shard: shard.inner.id,
+            shard,
             db: db.clone(),
-            committed: leader.quorum.committed.clone(),
+            committed: committed.clone(),
             notifications_enabled: db.term().config.notifications_enabled,
-            ctx: leader.tasks.ctx().clone(),
+            ctx,
         }
     }
 

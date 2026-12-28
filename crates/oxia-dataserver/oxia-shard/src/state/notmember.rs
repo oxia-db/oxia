@@ -19,9 +19,10 @@ use oxia_db::{Database, DbReader};
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
 use crate::state::{OpenFiles, Outcome, State, Stream};
-use crate::{Shard, SplitRange};
+use crate::{Role, Shard, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did, or the member lost
 /// its files. Nothing works on them, and only a new term, a snapshot or its deletion changes it.
@@ -30,9 +31,18 @@ pub(crate) struct NotMember<F: Fs> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for NotMember<F> {
+    fn role(&self) -> Role {
+        Role::NotMember
+    }
+
     fn reader(&self) -> &DbReader<F> {
         let (_, db, _) = &self.files;
         db.reader()
+    }
+
+    fn log(&self) -> &LogReader {
+        let (log, _, _) = &self.files;
+        log.reader()
     }
 
     async fn stop(self) -> OpenFiles<F> {

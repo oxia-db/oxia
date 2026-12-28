@@ -27,6 +27,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::shard::StatePlace;
 use crate::{DirectorConfig, Role, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
@@ -87,7 +88,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     fn drop(&mut self) {
         self.ctx.cancel();
         for shard in self.shards.get_mut().values() {
-            shard.become_closed();
+            shard.put(StatePlace::Closed);
         }
     }
 }
@@ -106,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
                 _ => ShardError::NotMember,
             });
         };
-        let current = shard.role();
+        let current = shard.inner.state.borrow().role();
         if role.is_none_or(|role| role == current) {
             return Ok(shard);
         }

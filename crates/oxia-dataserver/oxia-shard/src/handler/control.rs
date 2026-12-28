@@ -81,7 +81,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     ) -> Result<(), ShardError> {
         let (turn, follower) = (self.turn().await?, follower.to_owned());
         let removed = self.with_leader(turn, "RemoveObserver", term, async move |leader| {
-            let quorum = leader.quorum();
+            let quorum = &leader.quorum;
             quorum.remove_observer(&follower, target_shard).await
         });
         removed.await
@@ -102,7 +102,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let mut status = self.status()?;
+        let mut status = self.inner.state.borrow().status()?;
         if let Ok(leader) = self.leader() {
             status.stats = Some(leader.reader.stats().await);
         }

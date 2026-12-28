@@ -115,8 +115,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
         return (Some(ShardState::new(shard, files)), Err(error));
     }
-    let follower = Follower::new(shard, files, split);
-    shard.become_follower();
+    let follower = Follower::new(shard, files, split, true);
     (Some(follower.into()), Ok(()))
 }
 

@@ -30,6 +30,7 @@
 //! that fails leaves the shard fenced, or without its files, for the next one to open.
 
 use std::io;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use enum_dispatch::enum_dispatch;
@@ -40,16 +41,16 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::{Log, WatchedOffset};
+use crate::log::{Log, LogReader, WatchedOffset};
 use crate::replication::ReplicationProvider;
-use crate::shard::ShardInner;
+use crate::shard::{ShardInner, StatePlace};
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::follower::Follower;
 use crate::state::follower::snapshot::{self, SnapshotStream};
-use crate::state::leader::Leader;
+use crate::state::leader::{Leader, Serving};
 use crate::state::notmember::NotMember;
-use crate::{FencedHead, Leadership, NewTermConfig, Shard, SplitRange};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, Shard, ShardStatus, SplitRange};
 
 /// What a state of a shard has, and passes on to the next: its log, its database, and what is
 /// committed. A state that writes to the log takes them apart: the log goes to its quorum, or to the
@@ -73,8 +74,14 @@ pub(crate) type Outcome<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardErr
 pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
     Sized + Into<ShardState<F, R>>
 {
+    /// The role of the shard, as the others see it.
+    fn role(&self) -> Role;
+
     /// The database, for everyone who reads it.
     fn reader(&self) -> &DbReader<F>;
+
+    /// The log, for everyone who reads it.
+    fn log(&self) -> &LogReader;
 
     /// Ends the parts of the state, and gives back the files, which the next one goes on with.
     ///
@@ -86,6 +93,21 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
     /// The term, which the database recorded, or [`INVALID_TERM`].
     fn term(&self) -> i64 {
         self.reader().term().number
+    }
+
+    /// The status of the shard, without the statistics of its database, which take a while.
+    fn status(&self) -> ShardStatus {
+        ShardStatus::of_member(self.role(), self.term(), self.log())
+    }
+
+    /// What the leader of the shard in `term` has, for a call of the coordinator that only a leader takes. A
+    /// call of an earlier term is told so whatever the role of the shard: it isn't to be tried again.
+    fn leader_in(&self, term: i64) -> Result<Rc<Serving<F, R>>, ShardError> {
+        let (role, current) = (self.role(), self.term());
+        if term < current {
+            return Err(ShardError::TermInvalid { term, current });
+        }
+        Err(ShardError::NotLeader { role })
     }
 
     /// The state doesn't take a change, and stays as it is.
@@ -110,11 +132,11 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
     /// Leads the shard in the term of `leadership`, once its followers agree, for as long as `ctx` lasts.
     async fn become_leader(
         self,
-        shard: &Shard<F, R>,
+        _shard: &Shard<F, R>,
         _ctx: &CancellationToken,
         _leadership: &Leadership,
     ) -> Outcome<F, R, ()> {
-        let role = shard.role();
+        let role = self.role();
         self.refuse(ShardError::RoleInvalid { role })
     }
 
@@ -122,11 +144,11 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
     /// leader of `term`, and returns the offset of the last one left.
     async fn truncate(
         self,
-        shard: &Shard<F, R>,
+        _shard: &Shard<F, R>,
         _term: i64,
         _head_offset: i64,
     ) -> Outcome<F, R, i64> {
-        let role = shard.role();
+        let role = self.role();
         self.refuse(ShardError::RoleInvalid { role })
     }
 
@@ -174,7 +196,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
         let (log, db, _) = self.stop().await;
         // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
         // it adds this member again, would take them for the new one, caught up
-        shard.become_closed();
+        shard.put(StatePlace::Closed);
         let deleted = async {
             // The log goes first, once the readers of the database have ended, and the database even if
             // the log doesn't
@@ -225,9 +247,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// The shard of `files`, which are in no state yet: fenced in the term that its database
     /// recorded, or no member of it without one.
     pub(crate) fn new(shard: &Shard<F, R>, files: OpenFiles<F>) -> Self {
-        let (log, db, _) = &files;
+        let (_, db, _) = &files;
         if db.reader().term().number == INVALID_TERM {
-            shard.become_not_member(log.reader().clone());
             NotMember { files }.into()
         } else {
             Fenced::new(shard, files).into()
@@ -279,24 +300,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
         commit.hear(heard);
         Some(ShardState::new(shard, (log, db, commit)))
     }
-
-    /// The leader of the shard in `term`, for a call of the coordinator. A call of an earlier term is
-    /// told so whatever the role of the shard: it isn't to be tried again.
-    pub(crate) fn leader_in(
-        &self,
-        shard: &Shard<F, R>,
-        term: i64,
-    ) -> Result<&Leader<F, R>, ShardError> {
-        if term < self.term() {
-            check_term(term, self.term())?;
-        }
-        let ShardState::Leader(leader) = self else {
-            let role = shard.role();
-            return Err(ShardError::NotLeader { role });
-        };
-        check_term(term, self.term())?;
-        Ok(leader)
-    }
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -307,13 +310,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     ///
     /// Those of [`turn`](Self::turn), and of the files.
     pub(crate) async fn ensure_open(&self, key_sorting: Option<Encoder>) -> Result<(), ShardError> {
-        if self.status().is_ok() {
+        if !matches!(&*self.inner.state.borrow(), StatePlace::Closed) {
             return Ok(());
         }
         let turn = self.turn().await?;
-        let opened = self.run(turn, "Open", INVALID_TERM, async move |shard, place| {
-            if place.is_none() {
-                *place = Some(Box::new(ShardState::open(shard, key_sorting).await?));
+        let opened = self.run(turn, "Open", INVALID_TERM, async move |shard| {
+            let is_closed = matches!(&*shard.inner.state.borrow(), StatePlace::Closed);
+            if is_closed {
+                let state = ShardState::open(shard, key_sorting).await?;
+                shard.put(StatePlace::Open(state));
             }
             Ok(())
         });

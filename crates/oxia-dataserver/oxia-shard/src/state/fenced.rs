@@ -27,14 +27,14 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::Log;
+use crate::log::{Log, LogReader};
 use crate::replication::ReplicationProvider;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::Follower;
 use crate::state::leader::become_leader;
 use crate::state::state::{check_stream_term, check_term};
 use crate::state::{CommitOffset, OpenFiles, Outcome, ShardState, State, Stream, now_millis};
-use crate::{Leadership, NewTermConfig, Shard, SplitRange};
+use crate::{Leadership, NewTermConfig, Role, Shard, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -68,7 +68,6 @@ impl<F: Fs + 'static> Fenced<F> {
     ) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
-        shard.become_fenced(term, log.reader().clone());
         let ctx = shard.inner.tasks.ctx().child_token();
         let applying = Applying::new(shard, term, log.reader(), commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
@@ -81,8 +80,16 @@ impl<F: Fs + 'static> Fenced<F> {
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F> {
+    fn role(&self) -> Role {
+        Role::Fenced
+    }
+
     fn reader(&self) -> &DbReader<F> {
         &self.worker.reader
+    }
+
+    fn log(&self) -> &LogReader {
+        self.log.reader()
     }
 
     async fn stop(self) -> OpenFiles<F> {
@@ -113,8 +120,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F
         if truncated.is_err() {
             return (Some(ShardState::new(shard, files)), truncated);
         }
-        let follower = Follower::new(shard, files, None);
-        shard.become_follower();
+        let follower = Follower::new(shard, files, None, true);
         (Some(follower.into()), truncated)
     }
 
@@ -129,7 +135,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> State<F, R> for Fenced<F
         if let Err(error) = check_stream_term(term, self.worker.reader.term().number) {
             return self.refuse(error);
         }
-        let follower = Follower::new(shard, State::<F, R>::stop(self).await, split);
+        let files = State::<F, R>::stop(self).await;
+        let follower = Follower::new(shard, files, split, false);
         let (follower, ended) = follower.follow(shard, stream).await;
         (Some(follower.into()), Ok(ended))
     }
@@ -212,10 +219,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let files = (log, db, commit);
     let head = head(shard, &files).await;
     let head = head.map_err(|error| error.change_failed("get head entry failed"));
-    // Last: a stream without a term that comes once the shard shows the new one is taken for one of its
-    // leader, which only calls once the coordinator has the answer
-    let fenced = Fenced::new(shard, files);
-    (Some(ShardState::Fenced(fenced)), head)
+    (Some(Fenced::new(shard, files).into()), head)
 }
 
 /// Drops the entries of `log`, of `shard`, after `head_offset`, the last one that it has

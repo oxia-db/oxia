@@ -14,6 +14,7 @@
 
 //! How a fenced shard becomes the leader of its term.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
@@ -24,9 +25,9 @@ use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
+use super::{LeaderReader, Serving};
 use super::{checksums, split_filter};
 use crate::Shard;
 use crate::error::ShardError;
@@ -123,25 +124,32 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let quorum = Rc::new(quorum);
     let ctx = tasks.ctx().child_token();
     let sessions = Sessions::new(ctx, shard, Rc::clone(&quorum), sessions);
-    let leader = Leader {
-        shard: shard.clone(),
-        worker: ApplyWorker::new(tasks.ctx().child_token(), applying, db),
+    let worker = ApplyWorker::new(tasks.ctx().child_token(), applying, db);
+    let ctx = tasks.ctx().clone();
+    let serving = Serving {
+        reader: LeaderReader::new(ctx, shard.inner.id, &worker.reader, &quorum.committed),
         quorum,
         sessions: Rc::new(sessions),
+        is_frozen: Cell::default(),
+    };
+    let leader = Leader {
+        shard: shard.clone(),
+        worker,
+        serving: Rc::new(serving),
         tasks,
+        _counted: shard.inner.leaders.count_one(),
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         let files = leader.close().await;
         return (Some(ShardState::new(shard, files)), Err(error));
     }
-    shard.become_leader_with(Serving::new(&leader));
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
         term,
         "Started leading the shard"
     );
-    (Some(ShardState::Leader(leader)), Ok(()))
+    (Some(leader.into()), Ok(()))
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
@@ -234,16 +242,19 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
         let (shard, db) = (&self.shard, &self.worker.reader);
-        let applied_offset = self.quorum.reader.applied_offset();
+        let applied_offset = self.serving.quorum.reader.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         if let Some(interval) = shard.inner.config.checksum_interval {
             let records =
-                checksums::record_checksums(Rc::clone(&self.quorum), db.clone(), interval);
+                checksums::record_checksums(Rc::clone(&self.serving.quorum), db.clone(), interval);
             self.tasks.spawn(records);
         }
-        let filter =
-            split_filter::filter_split_child(Rc::clone(&self.quorum), db.clone(), applied_offset);
+        let filter = split_filter::filter_split_child(
+            Rc::clone(&self.serving.quorum),
+            db.clone(),
+            applied_offset,
+        );
         self.tasks.spawn(filter);
         Ok(())
     }
@@ -266,8 +277,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             value: enable.into(),
             ..ControlRequest::default()
         };
-        let enabled = self.quorum.write(Proposal::Control(request)).await?;
-        self.quorum.durable(enabled).await
+        let enabled = self
+            .serving
+            .quorum
+            .write(Proposal::Control(request))
+            .await?;
+        self.serving.quorum.durable(enabled).await
     }
 
     /// Deletes the ephemeral records at `keys`, whose session is gone, in batches, without
@@ -277,7 +292,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let (shard, term) = (&self.shard, self.quorum.term());
+        let (shard, term) = (&self.shard, self.serving.quorum.term());
         tracing::info!(
             namespace = shard.inner.namespace,
             shard = shard.inner.id,
@@ -299,11 +314,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
-                last = Some(self.quorum.propose(Proposal::Write(request)).await?);
+                last = Some(
+                    self.serving
+                        .quorum
+                        .propose(Proposal::Write(request))
+                        .await?,
+                );
             }
             if let Some(last) = last {
                 // The log drops it with any before it
-                self.quorum.durable(last).await?;
+                self.serving.quorum.durable(last).await?;
             }
             Ok::<_, ShardError>(())
         };
