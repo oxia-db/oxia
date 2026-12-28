@@ -1,0 +1,151 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The controller of a data server: its state, and its life.
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::future::Future;
+use std::rc::Rc;
+
+use buffa::EnumValue;
+use oxia_async::{CancellationToken, Tasks};
+use oxia_metrics::{Counter, KeyValue, SyncGauge, Unit, new_counter, new_sync_gauge};
+use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
+use oxia_proto::replication::Feature;
+use tokio::sync::Notify;
+use tracing::info;
+
+use super::{DataServerListener, HealthCheckPolicy};
+use crate::rpc::CoordinationProvider;
+
+#[cfg(test)]
+#[path = "../test/dataserver/data_server_controller.rs"]
+mod tests;
+
+/// What the coordinator knows of one data server, and does with it, as Go's `Controller` of a data server.
+///
+/// It is unavailable until its first handshake. Its workers wait, each for one thing: `watch_health` for
+/// what the data server says of its health, and `ping_health` for its next probe.
+///
+/// It ends by its [`close`](Self::close).
+pub struct DataServerController<C: CoordinationProvider> {
+    pub(super) name: String,
+    pub(super) identity: DataServerIdentity,
+    pub(super) instance_id: String,
+    pub(super) rpc: Rc<C>,
+    pub(super) listener: Rc<dyn DataServerListener>,
+    pub(super) policy: HealthCheckPolicy,
+    tasks: Tasks,
+
+    /// Whether the data server answers, since its last handshake.
+    pub(super) is_available: Cell<bool>,
+    /// How many times that changed: what was observed before the last change counts for nothing.
+    pub(super) epoch: Cell<u64>,
+    /// Wakes those that wait for the next change.
+    pub(super) availability_changed: Notify,
+    pub(super) is_handshaking: Cell<bool>,
+    /// Those that the last handshake reported.
+    pub(super) features: RefCell<Vec<EnumValue<Feature>>>,
+
+    /// 1 while the data server is available, else 0.
+    pub(super) running_gauge: SyncGauge,
+    /// How many times it became unavailable.
+    pub(super) failed_health_checks: Counter,
+}
+
+impl<C: CoordinationProvider> DataServerController<C> {
+    /// The controller of the data server `identity`, which starts to check its health. A handshake binds the
+    /// data server to the cluster `instance_id`.
+    pub fn new(
+        ctx: CancellationToken,
+        identity: DataServerIdentity,
+        instance_id: String,
+        rpc: Rc<C>,
+        listener: Rc<dyn DataServerListener>,
+        policy: HealthCheckPolicy,
+    ) -> Rc<Self> {
+        let name = identity.name_or_default().to_owned();
+        let labels = [KeyValue::new("data-server", name.clone())];
+        let controller = Rc::new(DataServerController {
+            name,
+            identity,
+            instance_id,
+            rpc,
+            listener,
+            policy,
+            tasks: Tasks::new(ctx),
+            is_available: Cell::new(false),
+            epoch: Cell::new(0),
+            availability_changed: Notify::new(),
+            is_handshaking: Cell::new(false),
+            features: RefCell::default(),
+            running_gauge: new_sync_gauge(
+                "oxia_coordinator_node_running_count",
+                "Whether the dataServer is considered to be running by the coordinator",
+                Unit::NONE,
+                &labels,
+            ),
+            failed_health_checks: new_counter(
+                "oxia_coordinator_node_health_checks_failed_count",
+                "The number of failed health checks to a dataServer",
+                Unit::NONE,
+                &labels,
+            ),
+        });
+        controller.running_gauge.record(0);
+        controller.start(Rc::clone(&controller).watch_health());
+        controller.start(Rc::clone(&controller).ping_health());
+        info!(
+            data_server = controller.name,
+            "Started data server controller"
+        );
+        controller
+    }
+
+    /// Starts `worker`, which ends where it waits once the controller closes.
+    fn start(&self, worker: impl Future<Output = ()> + 'static) {
+        let ctx = self.tasks.ctx().clone();
+        self.tasks.spawn(async move {
+            ctx.run_until_cancelled(worker).await;
+        });
+    }
+
+    /// Whether the data server answers its health checks, and is bound to the cluster.
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.is_available.get()
+    }
+
+    /// The features that the data server supports, as its last handshake said: none before the first.
+    #[must_use]
+    pub fn features(&self) -> Vec<EnumValue<Feature>> {
+        self.features.borrow().clone()
+    }
+
+    /// Ends, once its workers have: it stops the health checks.
+    pub async fn close(&self) {
+        self.tasks.close().await;
+        info!(data_server = self.name, "Closed data server controller");
+    }
+}
+
+impl<C: CoordinationProvider> fmt::Debug for DataServerController<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DataServerController")
+            .field("name", &self.name)
+            .field("is_available", &self.is_available)
+            .finish_non_exhaustive()
+    }
+}

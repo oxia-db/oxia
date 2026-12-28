@@ -15,3 +15,25 @@
 //! The data servers of the cluster, as `oxiad/coordinator/controller/dataserver` is in Go: the health of
 //! each one, the handshake that binds it to the cluster, the assignments of the shards that it gets, and
 //! its drain once it leaves.
+//!
+//! A [`DataServerController`] has the state of one data server. It has no event loop: its workers wait for
+//! the data server or the clock, then change the state.
+
+mod data_server_controller;
+mod health;
+mod policy;
+
+pub use self::data_server_controller::DataServerController;
+pub use self::policy::HealthCheckPolicy;
+
+#[cfg(test)]
+#[path = "../test/dataserver/mod.rs"]
+mod tests;
+
+/// What a [`DataServerController`] tells its owner of the data server `name`, as Go's
+/// `DataServerEventListener`. Its workers call it, and close waits for them: an owner that closes the
+/// controller does it in a task of its own.
+pub trait DataServerListener {
+    /// The data server is unavailable: the shards that it leads need another leader.
+    fn became_unavailable(&self, name: &str);
+}
