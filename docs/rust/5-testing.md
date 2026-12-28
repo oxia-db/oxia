@@ -287,6 +287,9 @@ the real compio. It appears in no test of theirs.
   | A follower dies at one of the steps that put a snapshot in the place of its files, and its leader too | No acknowledged write is lost: it has all that it had, or the snapshot | `tests/split.rs` |
   | A follower dies before the new place of its snapshot is durable, and its machine loses power as it finishes the install | The same | `tests/split.rs` |
   | A follower dies, or its machine loses power, at any operation of an install, and again as it opens the shard | The same | `tests/split.rs` |
+  | A coordinator dies at any step of a split, while clients write | The next one completes it, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A coordinator that was overtaken at any step of a split goes on beside the next one | No acknowledged write is lost, and the members of each shard hold the same | `tests/coordinator_splits.rs` |
+  | A data server dies at any step of a split, the one that leads the parent or another one | The split completes, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
   | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
   | A client stops reading a scan | A new term doesn't wait for it, and a deletion, an install and the shutdown a few seconds at most | `tests/stalls.rs` |
   | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |
