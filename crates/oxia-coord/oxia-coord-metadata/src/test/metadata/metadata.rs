@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 
-use oxia_proto::io::oxia::proto::v1::ClusterStatus;
+use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
 use oxia_rt::spawn;
 
 use super::*;
@@ -49,6 +49,37 @@ async fn test_metadata_wait_to_become_leader_reloads_metadata() {
     assert_eq!(stored::<ClusterStatus>(&store).await.document, *loaded);
     assert_eq!(metadata.leader().as_deref(), Some("coordinator-0"));
     metadata.close().await;
+}
+
+/// A store of the last leader is on its way as the next one takes over, which has nothing to change: the next one
+/// stores the status all the same, and what the last one stores is outdated.
+#[compio::test]
+async fn test_metadata_become_leader_outdates_the_stores_of_the_last_leader() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (last, held) = leader(&store).await;
+    held.hold_stores();
+    let late = {
+        let last = Rc::clone(&last);
+        spawn(async move { last.allocate_shard_ids(1).await })
+    };
+    settle().await;
+    assert_eq!(held.stores.get(), 1);
+    store.revoke_leadership();
+
+    let (next, faults) = standby(&store);
+    next.become_leader().await.unwrap();
+    assert_eq!(faults.stores.get(), 1);
+    held.release_stores();
+    let error = late.await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, MetadataError::VersionOutdated(DocumentKind::Status)),
+        "{error}"
+    );
+    assert_eq!(stored::<ClusterStatus>(&store).await.document, status());
+    // It knows the version that it stored
+    assert_eq!(next.allocate_shard_ids(1).await.unwrap(), 0);
+    last.close().await;
+    next.close().await;
 }
 
 /// The last store of the last leader lands between the load and the store of the next one, which loads the status
@@ -219,23 +250,35 @@ async fn test_metadata_become_leader_with_an_invalid_configuration() {
     metadata.close().await;
 }
 
-/// What Go's process ends for: the coordinator goes back to waiting, and can lead again.
+/// Go's TestMetadataStatusWriteAfterLeadershipLossFails, and what Go's process ends for: the coordinator
+/// goes back to waiting.
 #[compio::test]
-async fn test_metadata_leads_again_after_leadership_loss() {
+async fn test_metadata_changes_after_leadership_loss_fail() {
     let store = store_with(Some(config()), Some(status())).await;
-    let (metadata, faults) = standby(&store);
-    // It doesn't lead yet
-    metadata.leadership_lost().await;
-    metadata.become_leader().await.unwrap();
+    let (metadata, faults) = leader(&store).await;
     store.revoke_leadership();
     metadata.leadership_lost().await;
-    assert_eq!(metadata.leader(), None);
+
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    assert_eq!(faults.stores.get(), 0);
     // What it reads is what a standby answers with
     metadata.status().await.unwrap();
 
     metadata.become_leader().await.unwrap();
-    assert_eq!(metadata.leader().as_deref(), Some("coordinator-0"));
-    assert_eq!(faults.stores.get(), 2);
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 0);
+    metadata.close().await;
+}
+
+/// Go's TestMetadataStatusVersionConflictWithoutLeadershipFails: a coordinator that never led changes
+/// nothing.
+#[compio::test]
+async fn test_metadata_changes_without_leadership_fail() {
+    let (metadata, faults) = standby(&MemoryStore::new());
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    assert_eq!(faults.stores.get(), 0);
+    metadata.leadership_lost().await;
     metadata.close().await;
 }
 
@@ -244,10 +287,25 @@ async fn test_metadata_leads_again_after_leadership_loss() {
 #[compio::test]
 async fn test_metadata_gives_up_once_closed() {
     let store = store_with(Some(config()), Some(status())).await;
-    let (metadata, _) = leader(&store).await;
+    let (metadata, faults) = leader(&store).await;
     let version = stored::<ClusterStatus>(&store).await.version;
     metadata.close().await;
     metadata.leadership_lost().await;
+
+    for error in [
+        metadata.allocate_shard_ids(1).await.unwrap_err(),
+        metadata
+            .delete_namespace_status("default")
+            .await
+            .unwrap_err(),
+        metadata
+            .delete_shard_status("default", 0)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, MetadataError::Closed), "{error}");
+    }
+    assert_eq!(faults.stores.get(), 0);
     assert_eq!(stored::<ClusterStatus>(&store).await.version, version);
 
     let (closed, _) = standby(&store);
@@ -260,4 +318,21 @@ async fn test_metadata_gives_up_once_closed() {
     let (next, _) = leader(&store).await;
     assert_eq!(next.leader().as_deref(), Some("coordinator-0"));
     next.close().await;
+}
+
+/// A context that ends does as a close.
+#[compio::test]
+async fn test_metadata_ends_with_its_context() {
+    let store = store_with(Some(config()), None).await;
+    let ctx = CancellationToken::new();
+    let provider = crate::MemoryProvider::new(&store, "coordinator-0");
+    let metadata = Metadata::new(ctx.child_token(), provider, "coordinator-0");
+    metadata.become_leader().await.unwrap();
+    ctx.cancel();
+    metadata.leadership_lost().await;
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert!(matches!(error, MetadataError::Closed), "{error}");
+    metadata.close().await;
+    let configured = stored::<ClusterConfiguration>(&store).await;
+    assert_eq!(configured.document, config());
 }

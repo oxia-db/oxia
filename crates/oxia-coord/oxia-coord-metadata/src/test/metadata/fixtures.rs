@@ -35,6 +35,8 @@ pub(crate) struct Faults {
     pub(crate) load: RefCell<Option<(DocumentKind, MetadataError)>>,
     /// The next stores fail with this.
     pub(crate) store: RefCell<Option<MetadataError>>,
+    /// A store that fails is applied all the same.
+    pub(crate) is_applied: Cell<bool>,
     /// The stores wait until they are released.
     is_held: Cell<bool>,
     released: Notify,
@@ -108,7 +110,11 @@ impl MetadataProvider for FakeProvider {
         }
         let error = self.faults.store.borrow().clone();
         match error {
-            Some(error) => Err(error),
+            Some(error) if !self.faults.is_applied.get() => Err(error),
+            Some(error) => {
+                self.provider.store(document, version).await?;
+                Err(error)
+            }
             None => self.provider.store(document, version).await,
         }
     }
