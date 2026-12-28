@@ -197,9 +197,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
         }
 
         // It is still unavailable: only a handshake changes that, and there was no other
-        self.features.replace(response.features_supported);
+        let features = response.features_supported;
+        let known = self.features.replace(features.clone());
         self.set_available(true);
         info!(data_server = self.name, "Data server is available");
+        if known != features {
+            self.listener.features_discovered(&self.name);
+        }
     }
 
     /// Makes the data server unavailable, which failed at `epoch` for this `reason`, and tells the owner.

@@ -81,7 +81,7 @@ async fn test_data_server_controller_health_ping_with_retries_fails_not_serving_
         failure_threshold: u32::MAX,
         ..POLICY
     });
-    eventually(|| controller.is_available()).await;
+    assert_eq!(fixture.event().await, fixture.discovered());
     health.set_checks(Ok(ServingStatus::NOT_SERVING));
     assert_eq!(fixture.event().await, fixture.unavailable());
     assert!(!controller.is_available());
@@ -157,6 +157,7 @@ async fn test_data_server_controller_health_ping_with_retries_retries_health_cli
 
     health.set(Ok(ServingStatus::SERVING));
     eventually(|| controller.is_available()).await;
+    assert_eq!(fixture.event().await, fixture.discovered());
     closes(controller).await;
 }
 
@@ -411,6 +412,7 @@ async fn test_data_server_controller_become_available_retries_failed_handshake_o
 
     server.set_features(&[Feature::FEATURE_DB_CHECKSUM]);
     eventually(|| controller.is_available()).await;
+    assert_eq!(fixture.events(), [fixture.discovered()]);
     closes(controller).await;
 }
 
@@ -478,7 +480,7 @@ async fn test_data_server_controller_become_available_reports_changed_features()
         Feature::FEATURE_ORDERED_WRITES,
     ];
     let events: Vec<Event> = restart(&upgraded).await;
-    assert_eq!(events, [fixture.unavailable()]);
+    assert_eq!(events, [fixture.unavailable(), fixture.discovered()]);
     assert_eq!(server.handshakes(), 3);
     assert_eq!(controller.features(), upgraded);
     closes(controller).await;
