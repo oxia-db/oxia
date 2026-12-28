@@ -32,23 +32,28 @@ mod tests;
 /// otherwise take all the memory.
 const MAX_ALIASED_BYTES: usize = 16 << 20;
 
-/// The first document of `yaml`, as JSON, as Go's `YAMLToJSON`. An empty one is null.
+/// The first document of `yaml`, as JSON, as Go's `YAMLToJSON`.
 ///
 /// # Errors
 ///
-/// What is wrong with the YAML, and where.
-pub(super) fn yaml_to_json(yaml: &str) -> Result<Value, String> {
+/// What is wrong with the YAML, and where; or that it isn't a mapping, as when it is empty.
+pub(super) fn yaml_to_json(yaml: &str) -> Result<Map<String, Value>, String> {
     let mut reader = Reader {
         events: Parser::new_from_str(yaml),
         anchors: HashMap::new(),
         aliased_bytes: 0,
     };
-    loop {
+    let document = loop {
         match reader.next_event()? {
             Event::StreamStart { .. } | Event::DocumentStart { .. } => {}
-            Event::StreamEnd { .. } => return Ok(Value::Null),
-            node => return reader.read_node(node),
+            Event::StreamEnd { .. } => break Value::Null,
+            node => break reader.read_node(node)?,
         }
+    };
+    match document {
+        Value::Object(fields) => Ok(fields),
+        Value::Null => Err("the document is empty".to_owned()),
+        _ => Err("the document isn't a mapping".to_owned()),
     }
 }
 

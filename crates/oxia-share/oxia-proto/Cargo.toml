@@ -29,6 +29,8 @@ buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 grpc-compio.workspace = true
 oxia-key.workspace = true
+# The durations of a configuration
+oxia-yaml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
