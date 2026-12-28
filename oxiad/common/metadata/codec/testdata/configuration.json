@@ -1,0 +1,107 @@
+{
+ "allowExtraAuthorities": [
+  "allow_extra_authorities-0",
+  "allow_extra_authorities-1"
+ ],
+ "annotations": {
+  "key-0": "value-0",
+  "key-1": "value-1"
+ },
+ "autoSplit": {
+  "collectionInterval": "collection_interval-0",
+  "cooldownPeriod": "cooldown_period-0",
+  "enabled": true,
+  "maxShardSizeMb": 4294967293,
+  "maxShardsPerNamespace": 4294967289,
+  "maxThroughputOps": 4294967292,
+  "stabilizationPeriod": "stabilization_period-0"
+ },
+ "coordinators": [
+  {
+   "name": "name-0",
+   "publicAddress": "public_address-0"
+  },
+  {
+   "name": "name-0",
+   "publicAddress": "public_address-0"
+  }
+ ],
+ "loadBalancer": {
+  "quarantineTime": "quarantine_time-0",
+  "scheduleInterval": "schedule_interval-0"
+ },
+ "namespaces": [
+  {
+   "antiAffinities": [
+    {
+     "labels": [
+      "labels-0",
+      "labels-1"
+     ],
+     "mode": "mode-0"
+    },
+    {
+     "labels": [
+      "labels-0",
+      "labels-1"
+     ],
+     "mode": "mode-0"
+    }
+   ],
+   "initialShardCount": 4294967293,
+   "keySorting": "key_sorting-0",
+   "name": "name-0",
+   "notificationsEnabled": true,
+   "replicationFactor": 4294967292
+  },
+  {
+   "antiAffinities": [
+    {
+     "labels": [
+      "labels-0",
+      "labels-1"
+     ],
+     "mode": "mode-0"
+    },
+    {
+     "labels": [
+      "labels-0",
+      "labels-1"
+     ],
+     "mode": "mode-0"
+    }
+   ],
+   "initialShardCount": 4294967293,
+   "keySorting": "key_sorting-0",
+   "name": "name-0",
+   "notificationsEnabled": true,
+   "replicationFactor": 4294967292
+  }
+ ],
+ "serverMetadata": {
+  "key-0": {
+   "labels": {
+    "key-0": "value-0",
+    "key-1": "value-1"
+   }
+  },
+  "key-1": {
+   "labels": {
+    "key-0": "value-0",
+    "key-1": "value-1"
+   }
+  }
+ },
+ "servers": [
+  {
+   "internal": "internal-0",
+   "name": "name-0",
+   "public": "public-0"
+  },
+  {
+   "internal": "internal-0",
+   "name": "name-0",
+   "public": "public-0"
+  }
+ ]
+}

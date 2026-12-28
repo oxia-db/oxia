@@ -18,17 +18,11 @@ use opentelemetry::KeyValue;
 use super::Unit;
 use super::meters::meter;
 
-/// A gauge read from a callback at each collection, as Go's `Gauge`, until it
-/// is unregistered, or dropped.
+/// A gauge read from a callback at each collection, as Go's `Gauge`. Dropped, as
+/// Go's unregistered, it is read no more, and its series leaves the export.
 #[derive(Debug)]
 pub struct Gauge {
     _observed: ObservableGauge,
-}
-
-impl Gauge {
-    /// Stops observing the gauge, as Go's `Unregister`: its series leaves the
-    /// export.
-    pub fn unregister(self) {}
 }
 
 /// A gauge named `name`, of the series of `labels`, which exports what

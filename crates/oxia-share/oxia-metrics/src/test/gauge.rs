@@ -16,14 +16,14 @@ use super::*;
 use crate::gather;
 
 #[test]
-fn test_gauge_unregister_stops_observing() {
+fn test_gauge_stops_observing_once_dropped() {
     let labels = [KeyValue::new("shard", 1_i64)];
     let gauge = new_gauge("test_gauge", "", Unit::NONE, &labels, || 42);
     let text = gather();
     assert!(text.contains("# TYPE test_gauge gauge\n"));
     assert!(text.contains("test_gauge{shard=\"1\",otel_scope_name=\"oxia\"} 42\n"));
 
-    gauge.unregister();
+    drop(gauge);
 
     assert!(!gather().contains("test_gauge{"));
 }

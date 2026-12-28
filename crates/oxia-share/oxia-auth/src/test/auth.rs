@@ -14,7 +14,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -22,7 +21,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::{TcpListener, TcpStream};
-use oxia_rt::JoinHandle;
+use oxia_async::CancellationToken;
+use oxia_rt::{JoinHandle, spawn};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
@@ -54,9 +54,9 @@ fn test_auth_options_is_enabled() {
     }
 }
 
-#[test]
-fn test_new_authentication_provider_rejects_unsupported_provider() {
-    run(|runtime| async move {
+#[compio::test]
+async fn test_new_authentication_provider_rejects_unsupported_provider() {
+    run(async move {
         for provider in ["ldap", ""] {
             let options = AuthOptions {
                 enabled: Some(true),
@@ -64,7 +64,7 @@ fn test_new_authentication_provider_rejects_unsupported_provider() {
                 ..AuthOptions::default()
             };
 
-            let error = new_authentication_provider(&runtime, &HttpClient::system(), &options)
+            let error = new_authentication_provider(&tasks(), &HttpClient::system(), &options)
                 .await
                 .err()
                 .unwrap();
@@ -75,12 +75,13 @@ fn test_new_authentication_provider_rejects_unsupported_provider() {
                 "not implemented: authentication provider"
             );
         }
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_new_authentication_provider_makes_the_oidc_provider() {
-    run(|runtime| async move {
+#[compio::test]
+async fn test_new_authentication_provider_makes_the_oidc_provider() {
+    run(async move {
         let dir = TempDir::new("auth-provider-oidc");
         let key = SigningKey::new(RSA_1);
         let public = rcgen::KeyPair::from_pem(RSA_1).unwrap().public_key_pem();
@@ -95,14 +96,14 @@ fn test_new_authentication_provider_makes_the_oidc_provider() {
         };
         let client = HttpClient::system();
 
-        let provider = new_authentication_provider(&runtime, &client, &options(params.to_string()))
+        let provider = new_authentication_provider(&tasks(), &client, &options(params.to_string()))
             .await
             .unwrap();
         let claims = json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": unix(HOUR)});
-        let user_name = provider.authenticate(&runtime, &key.sign(&claims)).await;
+        let user_name = provider.authenticate(&key.sign(&claims)).await;
         assert_eq!(user_name.unwrap(), "user");
 
-        let error = new_authentication_provider(&runtime, &client, &options("{}".to_owned()))
+        let error = new_authentication_provider(&tasks(), &client, &options("{}".to_owned()))
             .await
             .err()
             .unwrap();
@@ -110,7 +111,13 @@ fn test_new_authentication_provider_makes_the_oidc_provider() {
             matches!(error, ProviderError::Oidc(OidcError::InvalidArgument(_))),
             "{error}"
         );
-    });
+    })
+    .await;
+}
+
+/// The tasks of the owner of a provider.
+pub(crate) fn tasks() -> Rc<Tasks> {
+    Rc::new(Tasks::new(CancellationToken::new()))
 }
 
 /// The keys of the tests, which Go's tests generate: ring makes no RSA key.
@@ -209,17 +216,17 @@ pub(crate) struct HttpServer {
 }
 
 impl HttpServer {
-    pub(crate) async fn start(runtime: &Runtime) -> HttpServer {
+    pub(crate) async fn start() -> HttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let routes: Rc<RefCell<HashMap<String, Route>>> = Rc::default();
         let hits: Rc<RefCell<HashMap<String, usize>>> = Rc::default();
         let accepting = {
-            let (runtime, routes, hits) = (runtime.clone(), Rc::clone(&routes), Rc::clone(&hits));
-            runtime.clone().spawn(async move {
+            let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
+            spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
-                    let connection = runtime.spawn(answer(stream, routes, hits));
+                    let connection = spawn(answer(stream, routes, hits));
                     CONNECTIONS.with_borrow_mut(|connections| connections.push(connection));
                 }
             })
@@ -282,16 +289,30 @@ async fn answer(
     let _ = io.read(Vec::with_capacity(1)).await;
 }
 
-/// Runs `test` once on compio, until the connections to its servers are shut
+/// Runs `test`, until the connections to its servers are shut
 /// down on both sides. The end of compio's runtime doesn't wait for a shutdown
 /// that the kernel has yet to run, which would then shut down the socket that
 /// another test's thread got with the same descriptor.
-pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        test(runtime).await;
-        for connection in CONNECTIONS.take() {
-            connection.await;
-        }
-    })
-    .expect("compio starts");
+pub(crate) async fn run(test: impl Future<Output = ()>) {
+    test.await;
+    for connection in CONNECTIONS.take() {
+        connection.await.unwrap();
+    }
+}
+
+#[test]
+fn test_auth_options_merge() {
+    let options = |name: &str, enabled| AuthOptions {
+        enabled: Some(enabled),
+        provider: format!("{name}-provider"),
+        provider_params: format!("{name}-params"),
+    };
+    let set = options("set", false);
+
+    let mut merged = AuthOptions::default();
+    merged.merge(set.clone());
+    assert_eq!(merged, set);
+
+    merged.merge(options("other", true));
+    assert_eq!(merged, set);
 }

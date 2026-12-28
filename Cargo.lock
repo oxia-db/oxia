@@ -88,6 +88,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -660,9 +669,9 @@ dependencies = [
 
 [[package]]
 name = "compio-executor"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94961c5908b02bbb082e046968b8ee3d18995845a5c261376f0b0b5c95c87c2b"
+checksum = "962396e773f09b5b24e6e880db6fd1e796eacb9dda478a66d7b5ede7abd39764"
 dependencies = [
  "compio-log",
  "compio-send-wrapper",
@@ -923,6 +932,15 @@ checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
 dependencies = [
  "digest 0.10.7",
  "spin 0.10.1",
+]
+
+[[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
 ]
 
 [[package]]
@@ -1260,6 +1278,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "enum_dispatch"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa18ce2bc66555b3218614519ac839ddb759a7d6720732f979ef8d13be147ecd"
+dependencies = [
+ "once_cell",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1282,6 +1312,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "fanwal"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e56b25e9bf29da43dd43f164aacc4e6e13c666e3005c0549b578d1f98b457ab5"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-cache",
+ "fanwal-codec",
+ "fanwal-segment",
+ "futures-core",
+ "nanometer",
+ "opentelemetry",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-cache"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a7e9b5b93926e9de81c4be68613fee28990cb384f578aca7d77c2befac16aa"
+
+[[package]]
+name = "fanwal-codec"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3e8d74d8a857714c5144d146ee25a8827d7e178deb0895025a33654a6ed644e"
+dependencies = [
+ "crc32c",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-segment"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7b24659e02438de045add867f77829280d00ea1727e4cf690d01eb00d66ae40"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-codec",
+ "libc",
+ "thiserror",
 ]
 
 [[package]]
@@ -1847,6 +1923,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "inotify"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
+dependencies = [
+ "bitflags",
+ "inotify-sys",
+ "libc",
+]
+
+[[package]]
+name = "inotify-sys"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "io-uring"
 version = "0.7.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2012,6 +2108,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kqueue"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d763e5b24120b4ddf50de6c92308156765aabfbbccebf401da7cff2d70a41ea"
+dependencies = [
+ "kqueue-sys",
+ "libc",
+]
+
+[[package]]
+name = "kqueue-sys"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
+dependencies = [
+ "bitflags",
+ "libc",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2174,6 +2290,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -2221,6 +2338,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nohash-hasher"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2228,6 +2351,35 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "notify"
+version = "9.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e881f5cf1b314c98756a76a7e169f7108228ab74654c749b1c7bcf9127ce257f"
+dependencies = [
+ "bitflags",
+ "inotify",
+ "kqueue",
+ "libc",
+ "log",
+ "mio",
+ "notify-types",
+ "objc2-core-foundation",
+ "objc2-core-services",
+ "walkdir",
+ "windows-sys 0.101.0",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "notify-types"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -2281,6 +2433,25 @@ checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
  "hermit-abi",
  "libc",
+]
+
+[[package]]
+name = "objc2-core-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
+dependencies = [
+ "bitflags",
+]
+
+[[package]]
+name = "objc2-core-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -2346,6 +2517,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-async"
+version = "0.0.0-dev"
+dependencies = [
+ "arc-swap",
+ "compio",
+ "compio-dst",
+ "oxia-rt",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "oxia-auth"
 version = "0.0.0-dev"
 dependencies = [
@@ -2358,6 +2542,7 @@ dependencies = [
  "grpc-compio",
  "http",
  "jsonwebtoken",
+ "oxia-async",
  "oxia-rt",
  "oxia-tls",
  "oxia-yaml",
@@ -2377,16 +2562,12 @@ name = "oxia-backoff"
 version = "0.0.0-dev"
 dependencies = [
  "backon",
- "oxia-rt",
+ "getrandom 0.4.3",
 ]
 
 [[package]]
-name = "oxia-checksum"
+name = "oxia-banner"
 version = "0.0.0-dev"
-dependencies = [
- "crc-fast",
- "oxia-rt",
-]
 
 [[package]]
 name = "oxia-cli"
@@ -2396,19 +2577,26 @@ dependencies = [
  "bytes",
  "clap",
  "clap_complete",
+ "compio",
+ "compio-dst",
  "grpc-compio",
  "http",
  "libc",
- "oxia-config",
- "oxia-dataserver",
- "oxia-dscp",
- "oxia-dsdp",
+ "oxia-async",
+ "oxia-banner",
+ "oxia-coord-config",
+ "oxia-coord-server",
+ "oxia-ds-config",
+ "oxia-ds-server",
+ "oxia-ds-slot",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
+ "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-signal",
  "oxia-tls",
  "oxia-yaml",
  "rcgen",
@@ -2416,10 +2604,10 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "signal-hook",
  "tikv-jemallocator",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2432,18 +2620,151 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-config"
+name = "oxia-coord-balancer"
 version = "0.0.0-dev"
 dependencies = [
- "oxia-tls",
- "oxia-yaml",
+ "oxia-proto",
  "serde",
- "serde-saphyr",
+ "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "oxia-dataserver"
+name = "oxia-coord-config"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-ctl"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "getrandom 0.4.3",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-metadata"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-tls",
+ "cyper",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-file",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-signal",
+ "oxia-tls",
+ "roble",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-coord-reconciler"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-coord-balancer",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-sharding",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-coord-server"
+version = "0.0.0-dev"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "http",
+ "jsonwebtoken",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-slot",
+ "oxia-error",
+ "oxia-lifecycle",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "rcgen",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-coord-slot"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
@@ -2452,36 +2773,54 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
- "jsonwebtoken",
- "num_cpus",
+ "oxia-async",
  "oxia-auth",
- "oxia-config",
- "oxia-db",
- "oxia-dsapi",
- "oxia-dscp",
- "oxia-dsdp",
+ "oxia-backoff",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-reconciler",
  "oxia-error",
  "oxia-key",
- "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-stream",
  "oxia-tls",
- "oxia-wal",
- "oxia-yaml",
- "rcgen",
- "roble",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
  "tokio",
  "tracing",
 ]
 
 [[package]]
-name = "oxia-db"
+name = "oxia-crc"
+version = "0.0.0-dev"
+dependencies = [
+ "crc-fast",
+ "oxia-rt",
+]
+
+[[package]]
+name = "oxia-ds-config"
+version = "0.0.0-dev"
+dependencies = [
+ "num_cpus",
+ "oxia-auth",
+ "oxia-ds-db",
+ "oxia-file",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-tls",
+ "oxia-yaml",
+ "serde",
+ "serde-saphyr",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-ds-db"
 version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
@@ -2491,7 +2830,7 @@ dependencies = [
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-checksum",
+ "oxia-crc",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
@@ -2502,62 +2841,42 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "oxia-dsapi"
+name = "oxia-ds-server"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
  "compio",
  "compio-dst",
- "compio-dst-tls",
- "compio-tls",
- "futures-core",
+ "fanwal",
  "grpc-compio",
  "http",
+ "jsonwebtoken",
+ "oxia-async",
  "oxia-auth",
- "oxia-config",
- "oxia-db",
+ "oxia-ds-config",
+ "oxia-ds-db",
+ "oxia-ds-shard",
+ "oxia-ds-slot",
  "oxia-error",
  "oxia-key",
- "oxia-logging",
+ "oxia-lifecycle",
  "oxia-metrics",
+ "oxia-net",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
- "protox",
- "socket2",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "oxia-dscp"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "futures-util",
- "grpc-compio",
- "http",
- "oxia-db",
- "oxia-dsapi",
- "oxia-dsdp",
- "oxia-error",
- "oxia-key",
- "oxia-proto",
- "oxia-rt",
- "oxia-wal",
+ "oxia-yaml",
+ "rcgen",
  "roble",
- "serde",
+ "rustix",
  "serde_json",
  "thiserror",
  "tokio",
@@ -2566,28 +2885,75 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-dsdp"
+name = "oxia-ds-shard"
 version = "0.0.0-dev"
 dependencies = [
- "backon",
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
+ "enum_dispatch",
+ "fanwal",
+ "futures-util",
  "grpc-compio",
  "http",
+ "oxia-async",
  "oxia-backoff",
- "oxia-checksum",
- "oxia-config",
- "oxia-db",
- "oxia-dsapi",
+ "oxia-crc",
+ "oxia-ds-db",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-stream",
  "oxia-tls",
- "oxia-wal",
  "roble",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-ds-slot"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "fanwal",
+ "futures-core",
+ "futures-util",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-auth",
+ "oxia-ds-config",
+ "oxia-ds-db",
+ "oxia-ds-shard",
+ "oxia-error",
+ "oxia-file",
+ "oxia-key",
+ "oxia-logging",
+ "oxia-metrics",
+ "oxia-net",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-sharding",
+ "oxia-stream",
+ "oxia-tls",
+ "oxia-yaml",
+ "protox",
+ "roble",
+ "serde",
+ "serde_json",
+ "socket2",
  "thiserror",
  "tokio",
  "tracing",
@@ -2607,6 +2973,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-file"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "notify",
+ "oxia-async",
+ "oxia-rt",
+ "roble",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-integration"
 version = "0.0.0-dev"
 dependencies = [
@@ -2617,11 +2999,17 @@ dependencies = [
  "grpc-compio",
  "http",
  "libc",
+ "oxia-async",
  "oxia-backoff",
- "oxia-config",
- "oxia-dataserver",
- "oxia-dsapi",
+ "oxia-coord-config",
+ "oxia-coord-ctl",
+ "oxia-coord-metadata",
+ "oxia-coord-server",
+ "oxia-ds-config",
+ "oxia-ds-server",
+ "oxia-ds-shard",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2643,10 +3031,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-lifecycle"
+version = "0.0.0-dev"
+
+[[package]]
 name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
- "oxia-config",
+ "oxia-yaml",
+ "serde",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2659,14 +3053,17 @@ dependencies = [
  "buffa-build",
  "buffa-types",
  "bytes",
+ "compio",
+ "compio-dst",
  "grpc-compio",
  "http",
- "oxia-config",
- "oxia-dataserver",
- "oxia-dsapi",
- "oxia-dscp",
- "oxia-dsdp",
+ "oxia-async",
+ "oxia-ds-config",
+ "oxia-ds-server",
+ "oxia-ds-shard",
+ "oxia-ds-slot",
  "oxia-error",
+ "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
@@ -2684,6 +3081,8 @@ dependencies = [
 name = "oxia-metrics"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "compio-dst-tls",
  "compio-tls",
  "grpc-compio",
@@ -2697,12 +3096,31 @@ dependencies = [
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
+ "oxia-yaml",
  "prometheus",
  "rustix",
+ "serde",
  "socket2",
  "thiserror",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-net"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "grpc-compio",
+ "socket2",
+]
+
+[[package]]
+name = "oxia-panic"
+version = "0.0.0-dev"
+dependencies = [
+ "signal-hook",
 ]
 
 [[package]]
@@ -2713,13 +3131,20 @@ dependencies = [
  "buffa-build",
  "buffa-types",
  "bytes",
+ "compio",
+ "compio-dst",
  "futures-util",
  "grpc-compio",
  "grpc-compio-build",
+ "oxia-key",
  "oxia-rt",
+ "oxia-yaml",
  "proc-macro2",
  "protox",
  "quote",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -2728,13 +3153,20 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-auth",
  "oxia-error",
  "oxia-metrics",
+ "oxia-net",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
+ "oxia-yaml",
+ "serde",
+ "thiserror",
  "tokio",
 ]
 
@@ -2744,12 +3176,48 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "compio-dst",
- "compio-sim",
  "libc",
  "rustix",
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
+]
+
+[[package]]
+name = "oxia-sharding"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-proto",
+]
+
+[[package]]
+name = "oxia-signal"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "oxia-async",
+ "oxia-rt",
+ "rustix",
+ "signal-hook",
+]
+
+[[package]]
+name = "oxia-stream"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-core",
+ "grpc-compio",
+ "oxia-async",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -2766,26 +3234,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-wal"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "compio",
- "compio-dst",
- "oxia-checksum",
- "oxia-db",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "thiserror",
- "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3588,6 +4036,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3674,11 +4131,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
+ "nohash-hasher",
  "num-traits",
  "serde_core",
  "smallvec",
+ "zmij",
 ]
 
 [[package]]
@@ -4140,7 +4600,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4162,6 +4634,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -4386,6 +4859,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
+dependencies = [
+ "same-file",
+ "winapi-util",
+]
+
+[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4493,6 +4976,15 @@ name = "widestring"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "windows-core"
@@ -4610,6 +5102,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

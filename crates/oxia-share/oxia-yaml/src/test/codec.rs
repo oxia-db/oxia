@@ -73,6 +73,34 @@ port: [invalid yaml syntax
     assert!(error.to_string().contains("YAML"), "{error}");
 }
 
+/// A file is read once, and what it had then is parsed as more than one type, as `read_yaml` reads each.
+#[test]
+fn test_parse_yaml_of_a_file_that_was_read_once() {
+    let dir = TempDir::new("parse");
+    let path = dir.write("name: test-service\nport: 010\n");
+    let yaml = read_file(&path).unwrap();
+    let read: GoConfig = read_yaml(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+
+    assert_eq!(parse_yaml::<GoConfig>(&path, &yaml).unwrap(), read);
+    let config: Config = parse_yaml(&path, &yaml).unwrap();
+    assert_eq!(config.name, "test-service");
+    let empty: GoConfig = parse_yaml(&path, b"").unwrap();
+    assert_eq!(empty, GoConfig::default());
+
+    let error = parse_yaml::<GoConfig>(&path, b"port: [").unwrap_err();
+    assert!(matches!(error, CodecError::Parse { .. }), "{error:?}");
+    assert!(
+        error.to_string().contains(&*path.to_string_lossy()),
+        "{error}"
+    );
+    let error = read_file(&path).unwrap_err();
+    let CodecError::Read { source, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(source.kind(), ErrorKind::NotFound);
+}
+
 /// What yaml.v3 takes, and how, as Go's `TryReadAndInitConf` read each file
 /// into options with a field of each of these kinds.
 #[test]
@@ -253,4 +281,22 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn test_fill_unset() {
+    fn fill<T: Default + PartialEq>(mut value: T, other: T) -> T {
+        fill_unset(&mut value, other);
+        value
+    }
+    assert_eq!(fill("", "other"), "other");
+    assert_eq!(fill("set", "other"), "set");
+    assert_eq!(fill("set", ""), "set");
+    assert_eq!(fill(0, 2), 2);
+    assert_eq!(fill(1, 2), 1);
+    // A false can't be told from a value that isn't set, but in an option
+    assert!(fill(false, true));
+    assert!(fill(true, false));
+    assert_eq!(fill(None, Some(true)), Some(true));
+    assert_eq!(fill(Some(false), Some(true)), Some(false));
 }

@@ -49,7 +49,7 @@ impl io::Write for Closed {
     }
 }
 
-pub(crate) fn capture_logs(run: impl FnOnce()) -> String {
+pub(crate) async fn capture_logs(body: impl Future<Output = ()>) -> String {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Buffer::default();
     let subscriber = tracing_subscriber::fmt()
@@ -59,6 +59,7 @@ pub(crate) fn capture_logs(run: impl FnOnce()) -> String {
             move || logs.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, run);
+    let _logging = tracing::subscriber::set_default(subscriber);
+    body.await;
     logs.lines().join("\n")
 }

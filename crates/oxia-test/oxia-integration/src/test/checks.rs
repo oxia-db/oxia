@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use compio_sim::net::{self, Group};
@@ -28,7 +29,7 @@ const CATCH_UP: Duration = Duration::from_secs(5);
 fn test_wait_caught_up_reports_that_no_leader_is_elected() {
     crate::test(
         "test_wait_caught_up_reports_that_no_leader_is_elected",
-        |_| async {
+        || async {
             let cluster = Cluster::new(1, NonZeroUsize::MIN);
             let coordinator = Coordinator::new(&cluster);
             let failures = wait_caught_up(&cluster, &coordinator, CATCH_UP).await;
@@ -41,7 +42,7 @@ fn test_wait_caught_up_reports_that_no_leader_is_elected() {
 fn test_wait_caught_up_reports_a_leader_of_another_term() {
     crate::test(
         "test_wait_caught_up_reports_a_leader_of_another_term",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -61,7 +62,7 @@ fn test_wait_caught_up_reports_a_leader_of_another_term() {
 fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
     crate::test(
         "test_wait_caught_up_reports_a_leader_that_does_not_answer",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -80,7 +81,7 @@ fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
 fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader",
-        |runtime| async move {
+        || async move {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -93,13 +94,13 @@ fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
             }
             for key in ["a", "b", "c"] {
                 let put = client.write(old, key, b"1");
-                assert!(runtime.timeout(CATCH_UP, put).await.is_err());
+                assert!(oxia_rt::timeout(CATCH_UP, put).await.is_err());
             }
 
             // The others elect a leader without it, which has none of them
             net::partition(Group::outside(), old_machine);
             let heal = async {
-                runtime.sleep(Duration::from_secs(1)).await;
+                oxia_rt::sleep(Duration::from_secs(1)).await;
                 net::heal(Group::outside(), old_machine);
             };
             let (leader, ()) = join(coordinator.elect(), heal).await;
@@ -121,7 +122,7 @@ fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
 fn test_wait_caught_up_reports_a_follower_that_does_not_answer() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_that_does_not_answer",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
@@ -143,7 +144,7 @@ fn test_wait_caught_up_reports_a_follower_that_does_not_answer() {
 fn test_wait_caught_up_reports_a_follower_that_stays_behind() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_that_stays_behind",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -166,7 +167,7 @@ fn test_wait_caught_up_reports_a_follower_that_stays_behind() {
 fn test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow() {
     crate::test(
         "test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -195,7 +196,7 @@ fn test_check_history_reports_the_reads_that_fail_or_that_the_puts_do_not_allow(
 fn test_check_history_reports_that_no_put_was_acknowledged() {
     crate::test(
         "test_check_history_reports_that_no_put_was_acknowledged",
-        |_| async {
+        || async {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -206,6 +207,149 @@ fn test_check_history_reports_that_no_put_was_acknowledged() {
 
             let expected = format!("no put was acknowledged: {history:?}");
             assert_eq!(check_history(&client, &history, leader).await, [expected]);
+        },
+    );
+}
+
+#[test]
+fn test_wait_until_ends_once_it_is_done_or_its_limit_passes() {
+    crate::test(
+        "test_wait_until_ends_once_it_is_done_or_its_limit_passes",
+        || async {
+            let asked = Cell::new(0);
+            let done = async || {
+                asked.set(asked.get() + 1);
+                asked.get() == 5
+            };
+            assert_eq!(wait_until(CATCH_UP, "the fifth", done).await, Ok(()));
+            let failure = wait_until(CATCH_UP, "nothing", async || false).await;
+            assert_eq!(failure, Err("nothing: not within 5s".to_owned()));
+        },
+    );
+}
+
+#[test]
+fn test_add_followers_reports_each_server_that_does_not_follow() {
+    crate::test(
+        "test_add_followers_reports_each_server_that_does_not_follow",
+        || async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            let failures = add_followers(&cluster, &coordinator, CATCH_UP).await;
+            let failures = failures.unwrap_err();
+            assert_eq!(failures.len(), 3, "{failures:?}");
+            for (i, failure) in failures.iter().enumerate() {
+                let expected = format!("server {i} doesn't follow: status FailedPrecondition ");
+                assert!(failure.starts_with(&expected), "{failure}");
+                assert!(failure.ends_with(": no leader"), "{failure}");
+            }
+            coordinator.elect().await.unwrap();
+            let added = add_followers(&cluster, &coordinator, CATCH_UP).await;
+            assert_eq!(added, Ok(()));
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_whose_records_differ() {
+    crate::test(
+        "test_check_members_reports_the_member_whose_records_differ",
+        || async {
+            // As many entries, of the same terms, but not the same ones
+            let clusters = [started_cluster().await, started_cluster().await];
+            let coordinators = clusters.each_ref().map(Coordinator::new);
+            for ((cluster, coordinator), key) in clusters.iter().zip(&coordinators).zip(["a", "b"])
+            {
+                let leader = coordinator.elect_and_add_followers().await;
+                let client = Client::new(cluster);
+                client.write(leader, key, b"v").await.unwrap();
+                let failures = check_members(cluster, coordinator, &client, CATCH_UP).await;
+                assert!(failures.is_empty(), "{failures:?}");
+            }
+
+            let [cluster, other] = &clusters;
+            cluster.close(2).await;
+            other.close(2).await;
+            cluster.disk(2).boot(&other.disk(2).image());
+            cluster.start(2).await.unwrap();
+            coordinators[0].elect_and_add_followers().await;
+            let client = Client::new(cluster);
+            let failures = check_members(cluster, &coordinators[0], &client, CATCH_UP).await;
+            assert_one_starts_with(&failures, "server 2 holds 1 records, b@");
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_that_does_not_run() {
+    crate::test(
+        "test_check_members_reports_the_member_that_does_not_run",
+        || async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            coordinator.elect_and_add_followers().await;
+            cluster.crash(2);
+            let client = Client::new(&cluster);
+            let failures = check_members(&cluster, &coordinator, &client, CATCH_UP).await;
+            let expected = [
+                "server 2 doesn't follow after 5s",
+                "server 2 doesn't follow after 5s",
+                "server 2 doesn't get to lead: Ok(0)",
+            ];
+            assert_eq!(failures, expected);
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_that_stays_behind() {
+    crate::test(
+        "test_check_members_reports_the_member_that_stays_behind",
+        || async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            assert_eq!(coordinator.elect_and_add_followers().await, 0);
+            // It gets the entry once server 2 leads
+            net::partition(cluster.machine(0), cluster.machine(1));
+            client.write(0, "a", b"v").await.unwrap();
+
+            let failures = check_members(&cluster, &coordinator, &client, CATCH_UP).await;
+            let behind = "follower 1 is behind the leader's head ";
+            let expected = [
+                behind,
+                behind,
+                "server 1 doesn't get to lead: Ok(0)",
+                behind,
+            ];
+            assert_eq!(failures.len(), expected.len(), "{failures:?}");
+            for (failure, expected) in failures.iter().zip(expected) {
+                assert!(failure.starts_with(expected), "{failures:?}");
+            }
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_that_cannot_be_read() {
+    crate::test(
+        "test_check_members_reports_the_member_that_cannot_be_read",
+        || async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            let leader = coordinator.elect_and_add_followers().await;
+            let written = Client::new(&cluster).write(leader, "a", b"v").await;
+            written.unwrap();
+            // Its servers don't run
+            let stopped = Cluster::new(3, NonZeroUsize::MIN);
+            let client = Client::new(&stopped);
+
+            let failures = check_members(&cluster, &coordinator, &client, CATCH_UP).await;
+            assert_eq!(failures.len(), 3, "{failures:?}");
+            for (i, failure) in failures.iter().enumerate() {
+                let expected = format!("the scan of server {i} fails with status Unavailable ");
+                assert!(failure.starts_with(&expected), "{failure}");
+            }
         },
     );
 }

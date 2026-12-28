@@ -12,18 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![allow(
+    clippy::await_holding_lock,
+    reason = "each test runs alone on its thread, which may wait for the others with ports"
+)]
+
 use std::cell::{Cell, RefCell};
 use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use buffa::Message;
+use grpc_compio::client::Grpc;
 use grpc_compio::server::{Call, Service};
 use grpc_compio::service::CallType;
+use http::HeaderValue;
 use oxia_metrics::gather;
-use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::services::find_call_type;
-use oxia_rt::Runtime;
+use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
+use oxia_proto::services::{BytesCodec, MessageCodec, find_call_type};
 
 use super::*;
 use crate::tests::TestServer;
@@ -33,21 +39,21 @@ const ECHO: &str = "/test.Fake/Echo";
 const NOTHING: &str = "/test.Fake/Nothing";
 const TWICE: &str = "/test.Fake/Twice";
 const HANG: &str = "/test.Fake/Hang";
+const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
-/// A service whose methods answer as their names say, and whose health is
-/// `health`, if it has any.
+/// A service whose methods answer as their names say.
 struct Fake {
-    runtime: Runtime,
-    health: Cell<Option<ServingStatus>>,
+    /// Its health, or the code that it refuses a watch of it with: by default,
+    /// that of a server without a health service.
+    health: Cell<Result<ServingStatus, Code>>,
     /// The headers `x-test` of the calls.
     seen: RefCell<Vec<String>>,
 }
 
 impl Fake {
-    fn new(runtime: &Runtime) -> Rc<Self> {
+    fn new() -> Rc<Self> {
         Rc::new(Fake {
-            runtime: runtime.clone(),
-            health: Cell::default(),
+            health: Cell::new(Err(Code::Unimplemented)),
             seen: RefCell::default(),
         })
     }
@@ -56,6 +62,12 @@ impl Fake {
         let method = call.path().to_owned();
         if method == "/grpc.health.v1.Health/Watch" {
             return self.watch(call).await;
+        }
+        if method == HEALTH_CHECK {
+            call.requests.single().await?;
+            let response = self.health.get().map(health_response);
+            let response = response.map_err(|code| Status::new(code, ""))?;
+            return call.responses.send_message(response).await;
         }
         let header = call.headers().get("x-test");
         let header = header.map(|value| value.to_str().unwrap().to_owned());
@@ -89,19 +101,12 @@ impl Fake {
     async fn watch(&self, mut call: Call) -> Result<(), Status> {
         let mut sent = None;
         loop {
-            let health = self.health.get();
-            let status = health.ok_or_else(|| Status::new(Code::Unimplemented, ""))?;
-            if sent != health {
-                let response = HealthCheckResponse {
-                    status: status.into(),
-                    ..Default::default()
-                };
-                call.responses
-                    .send_message(response.encode_to_bytes())
-                    .await?;
-                sent = health;
+            let status = self.health.get().map_err(|code| Status::new(code, ""))?;
+            if sent != Some(status) {
+                call.responses.send_message(health_response(status)).await?;
+                sent = Some(status);
             }
-            self.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
     }
 }
@@ -117,6 +122,15 @@ impl Service for Fake {
     }
 }
 
+/// The answer of a health service, on the wire.
+fn health_response(status: ServingStatus) -> Bytes {
+    let response = HealthCheckResponse {
+        status: status.into(),
+        ..Default::default()
+    };
+    response.encode_to_bytes()
+}
+
 /// The name of `method` without its service.
 fn name_of(method: &str) -> &str {
     method.rsplit_once('/').unwrap().1
@@ -130,12 +144,8 @@ pub(crate) fn ports() -> MutexGuard<'static, ()> {
     PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    Runtime::block_on_compio(test).unwrap();
-}
-
-async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> TestServer {
-    TestServer::start(runtime, Rc::clone(fake)).await
+async fn start(fake: &Rc<Fake>) -> TestServer {
+    TestServer::start(Rc::clone(fake)).await
 }
 
 fn target_of(server: &TestServer) -> String {
@@ -149,118 +159,148 @@ async fn call(client: &Client, method: &str) -> Result<Bytes, Code> {
 }
 
 /// Waits until `client` answers `expected`, for 10 s at most.
-async fn until(runtime: &Runtime, client: &Client, expected: Result<Bytes, Code>) {
+async fn until(client: &Client, expected: Result<Bytes, Code>) {
     let answered = async {
         while call(client, ECHO).await != expected {
-            runtime.sleep(Duration::from_millis(5)).await;
+            oxia_rt::sleep(Duration::from_millis(5)).await;
         }
     };
-    let answered = runtime.timeout(Duration::from_secs(10), answered).await;
+    let answered = oxia_rt::timeout(Duration::from_secs(10), answered).await;
     assert!(answered.is_ok(), "not {expected:?} after 10 s");
 }
 
 /// A server without the health service is called.
-#[test]
-fn test_client_invoke() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
-        assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
-        // One response, no more and no less
-        assert_eq!(call(&client, NOTHING).await, Err(Code::Internal));
-        assert_eq!(call(&client, TWICE).await, Err(Code::Internal));
+#[compio::test]
+async fn test_client_invoke() {
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
+    // One response, no more and no less
+    assert_eq!(call(&client, NOTHING).await, Err(Code::Internal));
+    assert_eq!(call(&client, TWICE).await, Err(Code::Internal));
 
-        let timeout = Some(Duration::from_millis(20));
-        let late = client.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
-        assert_eq!(late.await.unwrap_err().code(), Code::DeadlineExceeded);
-        server.close().await;
-    });
+    let timeout = Some(Duration::from_millis(20));
+    let late = client.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
+    assert_eq!(late.await.unwrap_err().code(), Code::DeadlineExceeded);
+    server.close().await;
 }
 
 /// Metadata past gRPC C++'s 16 KiB, such as a large bearer token, goes
 /// through, as grpc-go takes up to 16 MiB.
-#[test]
-fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
-        let mut headers = HeaderMap::new();
-        let large = HeaderValue::try_from("a".repeat(20 << 10)).unwrap();
-        headers.insert("x-large", large);
-        let answered = client.invoke(ECHO, Bytes::from("a"), headers, None);
-        assert_eq!(answered.await.unwrap(), "a");
-        server.close().await;
-    });
+#[compio::test]
+async fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    let mut headers = HeaderMap::new();
+    let large = HeaderValue::try_from("a".repeat(20 << 10)).unwrap();
+    headers.insert("x-large", large);
+    let answered = client.invoke(ECHO, Bytes::from("a"), headers, None);
+    assert_eq!(answered.await.unwrap(), "a");
+    server.close().await;
 }
 
 /// A handler that doesn't read holds its client back at the window of 65,535
 /// bytes that Oxia's servers set (routing §8), where grpc-compio's own is
 /// 1 MiB.
-#[test]
-fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
-    run(|runtime| async move {
-        const WINDOW: usize = 65_535;
-        let server = start(&runtime, &Fake::new(&runtime)).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
-        let stream = client.open(HANG, HeaderMap::new(), None);
-        let stream = stream.await.unwrap();
-        let mut sent = 0;
-        let message = Bytes::from(vec![0; 16 * 1024]);
-        while let Ok(taken) = runtime
-            .timeout(
-                Duration::from_millis(200),
-                stream.send_message(message.clone()),
-            )
-            .await
-        {
-            taken.unwrap();
-            sent += message.len();
-            // The client buffers what it takes past the window: less than
-            // another window
-            assert!(sent < 2 * WINDOW, "it sent {sent} bytes");
-        }
-        drop(stream);
-        server.close().await;
-    });
+#[compio::test]
+async fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
+    const WINDOW: usize = 65_535;
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    let stream = client.open(HANG, HeaderMap::new(), None);
+    let stream = stream.await.unwrap();
+    let mut sent = 0;
+    let message = Bytes::from(vec![0; 16 * 1024]);
+    while let Ok(taken) = oxia_rt::timeout(
+        Duration::from_millis(200),
+        stream.send_message(message.clone()),
+    )
+    .await
+    {
+        taken.unwrap();
+        sent += message.len();
+        // The client buffers what it takes past the window: less than
+        // another window
+        assert!(sent < 2 * WINDOW, "it sent {sent} bytes");
+    }
+    drop(stream);
+    server.close().await;
 }
 
 /// The pool asks for its headers at each call.
-#[test]
-fn test_client_pool_adds_its_headers() {
-    run(|runtime| async move {
-        let fake = Fake::new(&runtime);
-        let server = start(&runtime, &fake).await;
-        let calls = Cell::new(0);
-        let headers: HeadersOf = Rc::new(move || {
-            calls.set(calls.get() + 1);
-            vec![("x-test", calls.get().to_string())]
-        });
-        let pool = ClientPool::new(None, Some(headers));
-        let client = pool.connect(&target_of(&server)).unwrap();
-        for _ in 0..2 {
-            call(&client, ECHO).await.unwrap();
-        }
-        assert_eq!(fake.seen.take(), ["1", "2"]);
-
-        let malformed: HeadersOf = Rc::new(|| vec![("x-test", "\n".to_owned())]);
-        let pool = ClientPool::new(None, Some(malformed));
-        let client = pool.connect(&target_of(&server)).unwrap();
-        assert_eq!(call(&client, ECHO).await, Err(Code::Internal));
-        server.close().await;
+#[compio::test]
+async fn test_client_pool_adds_its_headers() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let calls = Cell::new(0);
+    let headers: HeadersOf = Rc::new(move || {
+        calls.set(calls.get() + 1);
+        vec![("x-test", calls.get().to_string())]
     });
+    let pool = ClientPool::new(None, Some(headers));
+    let client = pool.client(&target_of(&server)).unwrap();
+    for _ in 0..2 {
+        call(&client, ECHO).await.unwrap();
+    }
+    assert_eq!(fake.seen.take(), ["1", "2"]);
+
+    let malformed: HeadersOf = Rc::new(|| vec![("x-test", "\n".to_owned())]);
+    let pool = ClientPool::new(None, Some(malformed));
+    let client = pool.client(&target_of(&server)).unwrap();
+    assert_eq!(call(&client, ECHO).await, Err(Code::Internal));
+    server.close().await;
+}
+
+/// A generated client on the client of a pool sends the headers of the pool, and takes responses
+/// as long as Oxia's, not only the 4 MiB that is its own limit.
+#[compio::test]
+async fn test_client_pool_under_a_generated_client() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let headers: HeadersOf = Rc::new(|| vec![("x-test", "of the pool".to_owned())]);
+    let pool = ClientPool::new(None, Some(headers));
+    let client = Grpc::new(pool.client(&target_of(&server)).unwrap());
+    let large = Bytes::from(vec![1; 5 << 20]);
+    let echoed = client.unary(Request::new(large.clone()), ECHO, BytesCodec);
+    assert!(echoed.await.unwrap().into_inner() == large);
+    assert_eq!(fake.seen.take(), ["of the pool"]);
+    server.close().await;
+}
+
+/// The generated client fails a response that doesn't decode as grpc-go's does.
+#[compio::test]
+async fn test_generated_client_refuses_a_response_that_does_not_decode() {
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = Grpc::new(pool.client(&target_of(&server)).unwrap());
+    // Echoed, it is no response: the first field of that isn't a string
+    let request = HealthCheckRequest {
+        service: "a".to_owned(),
+        ..HealthCheckRequest::default()
+    };
+    let codec = MessageCodec::<HealthCheckRequest, HealthCheckResponse>::default();
+    let echoed = client.unary(Request::new(request), ECHO, codec);
+    let status = echoed.await.unwrap_err();
+    assert_eq!(status.code(), Code::Internal);
+    let message = status.message();
+    assert!(
+        message.starts_with("grpc: failed to unmarshal the received message: "),
+        "{message}"
+    );
+    server.close().await;
 }
 
 #[test]
 fn test_client_pool_refuses_malformed_targets() {
     let pool = ClientPool::new(None, None);
-    let client = pool.connect("tls://localhost:1").unwrap();
+    let client = pool.client("tls://localhost:1").unwrap();
     assert_eq!(format!("{client:?}"), "Client { .. }");
     assert_eq!(format!("{pool:?}"), "ClientPool { channels: 1, .. }");
     // No name of a certificate
-    let status = pool.connect("tls://a..b:1").unwrap_err();
+    let status = pool.client("tls://a..b:1").unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
     for target in [
         "",
@@ -269,61 +309,125 @@ fn test_client_pool_refuses_malformed_targets() {
         "a@localhost:1",
         "a b:1",
     ] {
-        let status = pool.connect(target).unwrap_err();
+        let status = pool.client(target).unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument, "{target}");
     }
 }
 
 /// A channel dials again once its server is back.
-#[test]
-fn test_client_reconnects_to_a_restarted_server() {
+#[compio::test]
+async fn test_client_reconnects_to_a_restarted_server() {
     let _ports = ports();
-    run(|runtime| async move {
-        let fake = Fake::new(&runtime);
-        let server = start(&runtime, &fake).await;
-        let target = target_of(&server);
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target).unwrap();
-        call(&client, ECHO).await.unwrap();
-        let port = server.port();
-        server.close().await;
-        assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let target = target_of(&server);
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target).unwrap();
+    call(&client, ECHO).await.unwrap();
+    let port = server.port();
+    server.close().await;
+    assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
 
-        let server = TestServer::start_on(&runtime, port, fake, None).await;
-        until(&runtime, &client, Ok(Bytes::from("a"))).await;
-        server.close().await;
-    });
+    let server = TestServer::start_on(port, fake, None).await;
+    until(&client, Ok(Bytes::from("a"))).await;
+    server.close().await;
 }
 
 /// The calls fail while the server says that it doesn't serve, and go once it
 /// does again.
-#[test]
-fn test_client_pool_watches_the_health() {
-    run(|runtime| async move {
-        let fake = Fake::new(&runtime);
-        fake.health.set(Some(ServingStatus::SERVING));
-        let server = start(&runtime, &fake).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
-        for (status, expected) in [
-            (ServingStatus::SERVING, Ok(Bytes::from("a"))),
-            (ServingStatus::NOT_SERVING, Err(Code::Unavailable)),
-            (ServingStatus::SERVING, Ok(Bytes::from("a"))),
-        ] {
-            fake.health.set(Some(status));
-            until(&runtime, &client, expected).await;
-        }
-        pool.close();
-        server.close().await;
-    });
+#[compio::test]
+async fn test_client_pool_watches_the_health() {
+    let fake = Fake::new();
+    fake.health.set(Ok(ServingStatus::SERVING));
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    for (status, expected) in [
+        (ServingStatus::SERVING, Ok(Bytes::from("a"))),
+        (ServingStatus::NOT_SERVING, Err(Code::Unavailable)),
+        (ServingStatus::SERVING, Ok(Bytes::from("a"))),
+    ] {
+        fake.health.set(Ok(status));
+        until(&client, expected).await;
+    }
+    pool.close();
+    server.close().await;
 }
 
-#[test]
-fn test_client_pool_close_ends_the_calls() {
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
+/// A server that refuses the watch of its health, as one that closes does, gets
+/// no call, not even from a client that is new to it. The calls go once it says
+/// that it serves.
+#[compio::test]
+async fn test_client_pool_calls_no_server_that_refuses_its_watch() {
+    let fake = Fake::new();
+    fake.health.set(Err(Code::Unavailable));
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
+    }
+    fake.health.set(Ok(ServingStatus::SERVING));
+    until(&client, Ok(Bytes::from("a"))).await;
+    pool.close();
+    server.close().await;
+}
+
+/// Without the checks of its health, a server that says that it doesn't serve is called, and answers
+/// so itself.
+#[compio::test]
+async fn test_client_pool_without_health_checks_calls_a_server_that_does_not_serve() {
+    let fake = Fake::new();
+    fake.health.set(Ok(ServingStatus::NOT_SERVING));
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None).without_health_checks();
+    let client = pool.client(&target_of(&server)).unwrap();
+    let response = client.invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), None);
+    let response = HealthCheckResponse::decode_from_slice(&response.await.unwrap()).unwrap();
+    assert_eq!(response.status, ServingStatus::NOT_SERVING);
+    assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
+    pool.close();
+    server.close().await;
+}
+
+/// Without the checks of its health, the calls to a server that is gone fail at once, and go within
+/// about a second once it is back.
+#[compio::test]
+async fn test_client_pool_without_health_checks_reaches_a_server_that_is_back() {
+    let _ports = ports();
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let pool = ClientPool::new(None, None).without_health_checks();
+    let client = pool.client(&target_of(&server)).unwrap();
+    call(&client, ECHO).await.unwrap();
+    let port = server.port();
+    server.close().await;
+    for _ in 0..3 {
+        // Far sooner than its own limit
+        let failed = oxia_rt::timeout(Duration::from_secs(1), call(&client, ECHO)).await;
+        assert_eq!(failed.unwrap(), Err(Code::Unavailable));
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+    }
+
+    let server = TestServer::start_on(port, fake, None).await;
+    let back = until(&client, Ok(Bytes::from("a")));
+    // The longest wait between two dials is 1 s, and a fifth of it at random
+    let back = oxia_rt::timeout(Duration::from_secs(3), back).await;
+    assert!(back.is_ok(), "not reached after 3 s");
+    pool.close();
+    server.close().await;
+}
+
+/// A pool that closes cancels its calls, with or without the checks of the health: no other end of a
+/// connection does.
+#[compio::test]
+async fn test_client_pool_close_ends_the_calls() {
+    let server = start(&Fake::new()).await;
+    for pool in [
+        ClientPool::new(None, None),
+        ClientPool::new(None, None).without_health_checks(),
+    ] {
+        let client = pool.client(&target_of(&server)).unwrap();
         let stream = client.open(HANG, HeaderMap::new(), None);
         let stream = stream.await.unwrap();
         pool.close();
@@ -331,78 +435,69 @@ fn test_client_pool_close_ends_the_calls() {
         let status = stream.send_message(Bytes::new()).await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled);
         assert_eq!(call(&client, ECHO).await, Err(Code::Cancelled));
-        server.close().await;
-    });
+    }
+    server.close().await;
 }
 
 /// Both sides count the calls of Oxia's methods, under Go's names.
-#[test]
-fn test_calls_are_counted() {
+#[compio::test]
+async fn test_calls_are_counted() {
     let _ports = ports();
-    run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target_of(&server)).unwrap();
-        // None of Oxia's: neither side counts it
-        call(&client, ECHO).await.unwrap();
-        call(&client, WRITE).await.unwrap_err();
-        call(&client, CLOSE_SESSION).await.unwrap();
-        // The client that waits for the answer goes away
-        {
-            let mut abandoned = pin!(call(&client, KEEP_ALIVE));
-            while count("server_msg_received", "KeepAlive", "unary", "") == 0 {
-                let waited = runtime.timeout(Duration::from_millis(1), abandoned.as_mut());
-                assert!(waited.await.is_err());
-            }
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target_of(&server)).unwrap();
+    // None of Oxia's: neither side counts it
+    call(&client, ECHO).await.unwrap();
+    call(&client, WRITE).await.unwrap_err();
+    call(&client, CLOSE_SESSION).await.unwrap();
+    // The client that waits for the answer goes away
+    {
+        let mut abandoned = pin!(call(&client, KEEP_ALIVE));
+        while count("server_msg_received", "KeepAlive", "unary", "") == 0 {
+            let waited = oxia_rt::timeout(Duration::from_millis(1), abandoned.as_mut());
+            assert!(waited.await.is_err());
         }
+    }
 
-        let open = |method| client.open(method, HeaderMap::new(), None);
-        let stream = open(RANGE_SCAN).await.unwrap();
-        stream.send_last_message(Bytes::from("a")).await.unwrap();
-        while stream.message().await.unwrap().is_some() {}
-        let stream = open(WRITE_STREAM).await.unwrap();
-        for _ in 0..2 {
-            stream.send_message(Bytes::from("a")).await.unwrap();
-            stream.message().await.unwrap().unwrap();
-        }
-        stream.close_send();
-        assert!(stream.message().await.unwrap().is_none());
-
-        let stream = open(REPLICATE).await.unwrap();
+    let open = |method| client.open(method, HeaderMap::new(), None);
+    let stream = open(RANGE_SCAN).await.unwrap();
+    stream.send_last_message(Bytes::from("a")).await.unwrap();
+    while stream.message().await.unwrap().is_some() {}
+    let stream = open(WRITE_STREAM).await.unwrap();
+    for _ in 0..2 {
         stream.send_message(Bytes::from("a")).await.unwrap();
         stream.message().await.unwrap().unwrap();
-        drop(stream);
-        for (method, rpc_type) in [("KeepAlive", "unary"), ("Replicate", "bidi_stream")] {
-            until_counted(&runtime, "server_handled", method, rpc_type, "Canceled").await;
-        }
+    }
+    stream.close_send();
+    assert!(stream.message().await.unwrap().is_none());
 
-        // Closed, the pool ends the call before it is read
-        let stream = open(LIST).await.unwrap();
-        stream.send_last_message(Bytes::from("a")).await.unwrap();
-        until_counted(&runtime, "server_msg_received", "List", "server_stream", "").await;
-        pool.close();
-        assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
-        until_counted(
-            &runtime,
-            "server_handled",
-            "List",
-            "server_stream",
-            "Canceled",
-        )
-        .await;
-        server.close().await;
+    let stream = open(REPLICATE).await.unwrap();
+    stream.send_message(Bytes::from("a")).await.unwrap();
+    stream.message().await.unwrap().unwrap();
+    drop(stream);
+    for (method, rpc_type) in [("KeepAlive", "unary"), ("Replicate", "bidi_stream")] {
+        until_counted("server_handled", method, rpc_type, "Canceled").await;
+    }
 
-        // The calls that reach no server
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let target = free.local_addr().unwrap().to_string();
-        drop(free);
-        let pool = ClientPool::new(None, None);
-        let client = pool.connect(&target).unwrap();
-        assert_eq!(call(&client, TRUNCATE).await, Err(Code::Unavailable));
-        let timeout = Some(Duration::ZERO);
-        let unopened = client.open(SEND_SNAPSHOT, HeaderMap::new(), timeout);
-        assert_eq!(unopened.await.unwrap_err().code(), Code::DeadlineExceeded);
-    });
+    // Closed, the pool ends the call before it is read
+    let stream = open(LIST).await.unwrap();
+    stream.send_last_message(Bytes::from("a")).await.unwrap();
+    until_counted("server_msg_received", "List", "server_stream", "").await;
+    pool.close();
+    assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
+    until_counted("server_handled", "List", "server_stream", "Canceled").await;
+    server.close().await;
+
+    // The calls that reach no server
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = free.local_addr().unwrap().to_string();
+    drop(free);
+    let pool = ClientPool::new(None, None);
+    let client = pool.client(&target).unwrap();
+    assert_eq!(call(&client, TRUNCATE).await, Err(Code::Unavailable));
+    let timeout = Some(Duration::ZERO);
+    let unopened = client.open(SEND_SNAPSHOT, HeaderMap::new(), timeout);
+    assert_eq!(unopened.await.unwrap_err().code(), Code::DeadlineExceeded);
     // Each side's: started, messages of the request, of the response, handled
     for (method, rpc_type, code, server, client) in COUNTED {
         let of = |counter: &str, code: &str| count(counter, method, rpc_type, code);
@@ -458,9 +553,9 @@ const COUNTED: [(&str, &str, &str, Counts, Counts); 9] = [
 ];
 
 /// Waits until a counter of the calls to `method` isn't 0.
-async fn until_counted(runtime: &Runtime, counter: &str, method: &str, rpc_type: &str, code: &str) {
+async fn until_counted(counter: &str, method: &str, rpc_type: &str, code: &str) {
     while count(counter, method, rpc_type, code) == 0 {
-        runtime.sleep(Duration::from_millis(1)).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
     }
 }
 

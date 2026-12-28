@@ -14,21 +14,18 @@
 
 use std::io;
 
-use buffa::{EnumValue, Message};
-use bytes::Bytes;
+use buffa::EnumValue;
 use clap::{ArgAction, Args};
-use http::HeaderMap;
-use oxia_config::DEFAULT_INTERNAL_PORT;
-use oxia_config::Duration;
+use grpc_compio::Request;
+use oxia_ds_config::DEFAULT_INTERNAL_PORT;
+use oxia_proto::grpc::health::v1::HealthCheckRequest;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
+use oxia_proto::services::health::health_client::HealthClient;
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
+use oxia_yaml::Duration;
 
 use crate::common::tls_version::parse_tls_version;
-
-const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 #[derive(Debug, Args)]
 #[command(
@@ -75,7 +72,7 @@ pub(crate) struct Cmd {
 }
 
 impl Cmd {
-    pub(crate) fn exec(&self) -> io::Result<()> {
+    pub(crate) async fn exec(&self) -> io::Result<()> {
         let tls = self.tls_options().try_into_client_tls_conf();
         let tls = tls.map_err(io::Error::other)?;
         let host = if self.host.is_empty() {
@@ -84,22 +81,15 @@ impl Cmd {
             &self.host
         };
         let target = format!("{host}:{}", self.port);
-        let request = HealthCheckRequest {
+        let mut request = Request::new(HealthCheckRequest {
             service: self.service.clone(),
             ..HealthCheckRequest::default()
-        };
-        let request = Bytes::from(request.encode_to_vec());
-        let timeout = Some(self.timeout.to_duration());
-        let checked = Runtime::block_on_compio(|_| async move {
-            let client = Client::new(build_endpoint(&target, tls)?.connect_lazy());
-            client
-                .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
-                .await
-        })?;
-        let response = checked.map_err(io::Error::other)?;
-        let response =
-            HealthCheckResponse::decode_from_slice(&response).map_err(io::Error::other)?;
-        if response.status != EnumValue::from(ServingStatus::SERVING) {
+        });
+        request.set_timeout(self.timeout.to_duration());
+        let endpoint = build_endpoint(&target, tls).map_err(io::Error::other)?;
+        let client = HealthClient::new(Client::new(endpoint.connect_lazy()));
+        let response = client.check(request).await.map_err(io::Error::other)?;
+        if response.get_ref().status != EnumValue::from(ServingStatus::SERVING) {
             return Err(io::Error::other("unhealthy"));
         }
         Ok(())

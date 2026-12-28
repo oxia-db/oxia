@@ -16,23 +16,37 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-dataserver/oxia-dataserver",
-    "crates/oxia-dataserver/oxia-dsapi",
-    "crates/oxia-dataserver/oxia-dscp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-checksum",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-db",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-key",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-wal",
+    "crates/oxia-coord/oxia-coord-balancer",
+    "crates/oxia-coord/oxia-coord-config",
+    "crates/oxia-coord/oxia-coord-ctl",
+    "crates/oxia-coord/oxia-coord-metadata",
+    "crates/oxia-coord/oxia-coord-reconciler",
+    "crates/oxia-coord/oxia-coord-server",
+    "crates/oxia-coord/oxia-coord-slot",
+    "crates/oxia-ds/oxia-ds-db",
+    "crates/oxia-ds/oxia-ds-server",
+    "crates/oxia-ds/oxia-ds-config",
+    "crates/oxia-ds/oxia-ds-shard",
+    "crates/oxia-ds/oxia-ds-slot",
+    "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
-    "crates/oxia-share/oxia-config",
+    "crates/oxia-share/oxia-banner",
+    "crates/oxia-share/oxia-crc",
     "crates/oxia-share/oxia-error",
+    "crates/oxia-share/oxia-file",
+    "crates/oxia-share/oxia-key",
+    "crates/oxia-share/oxia-lifecycle",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
+    "crates/oxia-share/oxia-net",
+    "crates/oxia-share/oxia-panic",
     "crates/oxia-share/oxia-proto",
     "crates/oxia-share/oxia-rpc",
     "crates/oxia-share/oxia-rt",
+    "crates/oxia-share/oxia-sharding",
+    "crates/oxia-share/oxia-signal",
+    "crates/oxia-share/oxia-stream",
     "crates/oxia-share/oxia-tls",
     "crates/oxia-share/oxia-yaml",
     "crates/oxia-test/oxia-compat",
@@ -42,6 +56,9 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+# The latest version of a value that several threads watch, which they read
+# without a lock (`oxia_async::watch`).
+arc-swap = "1.9"
 # The exponential backoff of the retries, as Go's cenkalti/backoff: without the
 # default features, which add the sleepers of tokio, std and the browser.
 backon = { version = "1.7", default-features = false }
@@ -88,10 +105,19 @@ compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
 compio-sim = { version = "0.4.12", default-features = false }
+# The enum of the states of a shard passes each call on to the state that it is in.
+enum_dispatch = "0.3"
+# The write-ahead log of the shards: one writer and many cursors on compio, in
+# the format of the Go WAL (`Format::V1`). It pins the compio-dst that
+# grpc-compio pins.
+fanwal = "0.9"
 # The trait of the streams that the handlers reply with.
 futures-core = "0.3"
 # The streams that the services of the tests reply with.
 futures-util = { version = "0.3", default-features = false }
+# The random numbers of the system, for the jitter of the backoffs: compio-sim
+# gives those of the seed.
+getrandom = "0.4"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
 grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
@@ -115,6 +141,9 @@ nanometer = { version = "0.2", features = ["sdk"] }
 # cgroup, v1 or v2, rounded up, else the CPUs that it may run on. std's
 # `available_parallelism` rounds the limit down.
 num_cpus = "1.17"
+# The events of the file system, for the configuration file that changes: inotify's
+# on Linux, as Go's fsnotify.
+notify = "9.0.1"
 # The meter provider that the stores export their metrics through (D21), at the
 # version that roble and nanometer pin, patched below
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
@@ -130,24 +159,38 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_custom_reader",
     "experimental_metrics_producer",
 ] }
+oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
-oxia-checksum = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-checksum" }
-oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
-oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
-oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
-oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
-oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
+oxia-banner = { path = "crates/oxia-share/oxia-banner" }
+oxia-coord-balancer = { path = "crates/oxia-coord/oxia-coord-balancer" }
+oxia-coord-config = { path = "crates/oxia-coord/oxia-coord-config" }
+oxia-coord-ctl = { path = "crates/oxia-coord/oxia-coord-ctl" }
+oxia-coord-metadata = { path = "crates/oxia-coord/oxia-coord-metadata" }
+oxia-coord-reconciler = { path = "crates/oxia-coord/oxia-coord-reconciler" }
+oxia-coord-server = { path = "crates/oxia-coord/oxia-coord-server" }
+oxia-coord-slot = { path = "crates/oxia-coord/oxia-coord-slot" }
+oxia-crc = { path = "crates/oxia-share/oxia-crc" }
+oxia-ds-db = { path = "crates/oxia-ds/oxia-ds-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-key = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-key" }
+oxia-file = { path = "crates/oxia-share/oxia-file" }
+oxia-key = { path = "crates/oxia-share/oxia-key" }
+oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
+oxia-net = { path = "crates/oxia-share/oxia-net" }
+oxia-panic = { path = "crates/oxia-share/oxia-panic" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
+oxia-ds-server = { path = "crates/oxia-ds/oxia-ds-server" }
+oxia-ds-config = { path = "crates/oxia-ds/oxia-ds-config" }
+oxia-ds-shard = { path = "crates/oxia-ds/oxia-ds-shard" }
+oxia-ds-slot = { path = "crates/oxia-ds/oxia-ds-slot" }
+oxia-sharding = { path = "crates/oxia-share/oxia-sharding" }
+oxia-signal = { path = "crates/oxia-share/oxia-signal" }
+oxia-stream = { path = "crates/oxia-share/oxia-stream" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
-oxia-wal = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for
 # grpc-compio-build.
@@ -159,8 +202,8 @@ prometheus = { version = "0.14", default-features = false }
 protox = "0.10"
 # As proc-macro2.
 quote = "1"
-# The output of `oxia-rs version -o json`, the options of a shard's term,
-# which its database keeps as Go writes them, and the configuration files of
+# The output of `oxia-rs version -o json`, the configuration of a shard's term,
+# which its database keeps as Go writes it, and the configuration files of
 # the servers.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -174,7 +217,8 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # syncs of the log, and the reads of its files into a reused buffer, and from
 # 0.3.4, for nanometer 0.2.
 roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
-# The limit of a process's open files, which the servers raise and tests lower.
+# The limit of a process's open files, which the servers raise and tests lower, and the
+# signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with
 # crypto/x509, signed with ring, as rustls is here.
@@ -189,9 +233,9 @@ ring = "0.17"
 # configured, for rustls.
 rustls-native-certs = "0.8"
 # SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
-# pipe, which is safe in a signal handler, and it is installed before it
-# returns.
-signal-hook = "0.4.6"
+# socket, which is safe in a signal handler, and it is installed before it
+# returns. Its default features add iterators, which block a thread.
+signal-hook = { version = "0.4.6", default-features = false }
 # The options of a socket that std doesn't set: IPv4's clients on IPv6's, and in
 # tests, sharing a port. compio's version, with the features that compio turns on.
 socket2 = { version = "0.6", features = ["all"] }
@@ -200,6 +244,9 @@ thiserror = "2"
 # The locks of the log, and the queues between the cores, with none of tokio's
 # runtime: its default features are none.
 tokio = "1"
+# The contexts and the trackers of the tasks: futures that run on any runtime. The
+# trackers are behind the feature that turns on tokio's, which nothing starts.
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -264,7 +311,7 @@ needless_for_each = "warn"
 # "Prefer `format!`" to `+` for concatenation.
 string_add = "warn"
 # The code of a module `m` with submodules lives in `m/m.rs`, beside the
-# declarations of `m/mod.rs` (CLAUDE.md, "Module files"), as `db.go` does in
+# declarations of `m/mod.rs` (the rust-code skill, "Module files"), as `db.go` does in
 # the Go package `database`.
 module_inception = "allow"
 

@@ -13,9 +13,11 @@
 // limitations under the License.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::SystemTime;
 
 use jsonwebtoken::DecodingKey;
-use oxia_rt::Runtime;
+use oxia_async::Tasks;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,19 +35,19 @@ use super::verifier::{IdToken, IdTokenVerifier};
 
 /// The claim that names the user when the options name none: Go's
 /// `DefaultUserNameCalm`.
-pub const DEFAULT_USER_NAME_CLAIM: &str = "sub";
+const DEFAULT_USER_NAME_CLAIM: &str = "sub";
 
 /// The configuration of an issuer, as Go's `IssuerConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct IssuerConfig {
+struct IssuerConfig {
     /// The audiences that the tokens may have, separated by commas.
-    pub allowed_audiences: String,
+    allowed_audiences: String,
     /// The claim that names the user, `sub` when empty.
-    pub user_name_claim: String,
+    user_name_claim: String,
     /// The file of the issuer's public keys, in PEM, which the provider uses
     /// instead of fetching the keys that the issuer publishes.
-    pub static_key_file: String,
+    static_key_file: String,
 }
 
 /// The parameters of the provider, as Go's `OIDCOptions`, in JSON: one
@@ -53,18 +55,18 @@ pub struct IssuerConfig {
 /// their audiences and claim. The issuers win when there are any.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct OidcOptions {
+struct OidcOptions {
     /// The issuers, separated by commas (legacy).
     #[serde(rename = "allowedIssueURLs")]
-    pub allowed_issue_urls: String,
+    allowed_issue_urls: String,
     /// The audiences that the tokens may have, separated by commas (legacy).
     #[serde(rename = "allowedAudiences")]
-    pub allowed_audiences: String,
+    allowed_audiences: String,
     /// The claim that names the user, `sub` when empty (legacy).
     #[serde(rename = "userNameClaim")]
-    pub user_name_claim: String,
+    user_name_claim: String,
     /// The configuration of each issuer, by its URL.
-    pub issuers: HashMap<String, IssuerConfig>,
+    issuers: HashMap<String, IssuerConfig>,
 }
 
 impl OidcOptions {
@@ -74,7 +76,7 @@ impl OidcOptions {
     ///
     /// [`OidcError::InvalidArgument`] without an issuer, or without the
     /// audiences of one.
-    pub fn validate(&self) -> Result<(), OidcError> {
+    fn validate(&self) -> Result<(), OidcError> {
         if self.issuers.is_empty() && self.allowed_issue_urls.is_empty() {
             return Err(OidcError::InvalidArgument("empty issuer URL".to_owned()));
         }
@@ -128,7 +130,7 @@ struct Issuer {
 /// It belongs to one core, with the tokens that it verified and the keys that
 /// it fetched: each core makes its own.
 #[derive(Debug)]
-pub struct OidcProvider {
+pub(crate) struct OidcProvider {
     issuers: HashMap<String, Issuer>,
     verified_tokens: TokenCache,
 }
@@ -136,16 +138,16 @@ pub struct OidcProvider {
 impl OidcProvider {
     /// The provider of the parameters `json_param`, as Go's
     /// `NewOIDCProvider`. It fetches the discovery document of each issuer
-    /// that has no static key file with `client`, on `runtime`, and the keys
-    /// when the first token needs them.
+    /// that has no static key file with `client`, and its keys when the first
+    /// token needs them, in one of `tasks`.
     ///
     /// # Errors
     ///
     /// Parameters that aren't JSON, or that [`OidcOptions::validate`]
     /// refuses; a file of static keys that can't be loaded, or an issuer whose
     /// discovery document can't be fetched.
-    pub async fn try_new(
-        runtime: &Runtime,
+    pub(crate) async fn try_new(
+        tasks: &Rc<Tasks>,
         client: &HttpClient,
         json_param: &str,
     ) -> Result<OidcProvider, OidcError> {
@@ -161,12 +163,18 @@ impl OidcProvider {
             let keys = match config.static_key_file.is_empty() {
                 false => IssuerKeys::Static(static_key_verifier(&url, &audiences, &config)?),
                 true => {
-                    let metadata = ProviderMetadata::discover(runtime, client, &url).await;
+                    let metadata = ProviderMetadata::discover(client, &url).await;
                     let metadata = metadata.map_err(|reason| OidcError::Discovery {
                         issuer: url.clone(),
                         reason,
                     })?;
-                    IssuerKeys::Remote(RemoteKeySet::new(client.clone(), metadata, &audiences))
+                    let client = client.clone();
+                    IssuerKeys::Remote(RemoteKeySet::new(
+                        Rc::clone(tasks),
+                        client,
+                        metadata,
+                        &audiences,
+                    ))
                 }
             };
             let user_name_claim = match config.user_name_claim.is_empty() {
@@ -185,12 +193,8 @@ impl OidcProvider {
         })
     }
 
-    async fn authenticate_token(
-        &self,
-        runtime: &Runtime,
-        token: &str,
-    ) -> Result<String, AuthError> {
-        let now = runtime.system_time();
+    async fn authenticate_token(&self, token: &str) -> Result<String, AuthError> {
+        let now = SystemTime::now();
         if let Some(user_name) = self.verified_tokens.get(token, now) {
             return Ok(user_name);
         }
@@ -203,7 +207,7 @@ impl OidcProvider {
         };
         let id_token: IdToken = match &issuer.keys {
             IssuerKeys::Static(verifier) => verifier.verify(token)?,
-            IssuerKeys::Remote(key_set) => key_set.verify(runtime, token).await?,
+            IssuerKeys::Remote(key_set) => key_set.verify(token).await?,
         };
         let Some(Value::String(user_name)) = id_token.claims.get(&issuer.user_name_claim) else {
             return Err(unauthenticated("username not found"));
@@ -215,8 +219,8 @@ impl OidcProvider {
 }
 
 impl AuthenticationProvider for OidcProvider {
-    fn authenticate<'a>(&'a self, runtime: &'a Runtime, token: &'a str) -> Authenticated<'a> {
-        Box::pin(self.authenticate_token(runtime, token))
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
+        Box::pin(self.authenticate_token(token))
     }
 }
 

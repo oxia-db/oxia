@@ -79,12 +79,12 @@ How each thing a Go test relies on converts:
 | In Go | In Rust |
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
-| Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the services, the ctl slot and a shard. |
+| Fakes of the director, dispatcher and controllers | The real ones, on a disk of the test's: a service gets its shard from a director, as in a server. Only the other servers are fakes: the followers of a leader, behind `ReplicationProvider`. |
 | `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
-| `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
+| `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-ds-db`. |
 | Failpoints | The same names (§4). |
-| A server on `localhost:0` | The same, on compio. |
+| A server on `localhost:0` | The same, on compio, on a task of its own, and on ports that the test picks: it waits until their health service answers. |
 | Unexported constructors and struct literals in white-box tests | Tests inside the module they test. |
 | `t.TempDir`, `t.Cleanup`, `t.Context` | Their equivalents in a small test-support crate. |
 
@@ -121,13 +121,12 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   of `tests/control` read the checksums out of the shards' controllers.
 - **What it asks of the Rust client.** Today its only transport is HTTP/2 over a socket,
   and it takes its timers from compio directly. On loopback sockets it runs as it is,
-  in real time. To run under the simulation (§5), it needs two things: a transport that
-  hands its frames to a server in the same process ([routing](3-routing.md) §11), and
-  its clock through the runtime's seam.
-  Both are what a host that embeds Oxia wants from the client anyway. The client lives
-  in a repository of its own, so the seam it shares with the server is a crate both
-  depend on: the runtime crate, published on its own (D36,
-  [implementation plan](implementation-plan.md) §2).
+  in real time. To run under the simulation (§5), it needs a transport that hands its
+  frames to a server in the same process ([routing](3-routing.md) §11), which a host that
+  embeds Oxia wants from the client anyway. The client lives in a repository of its own,
+  so what it shares with the server, the tasks of a thread, is a crate both depend on: the
+  runtime crate, published on its own (D36, [implementation plan](implementation-plan.md)
+  §2).
 - **Across the two implementations**, one process isn't possible, and containers do
   it (D28): integration tests of the Go client against a Rust server, and the mixed
   clusters, where a Rust test starts its Go nodes from the Go image. The Rust client
@@ -144,7 +143,8 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   between the two shows there.
 
 **Maelstrom with both** needs a launcher that Maelstrom runs for every node, and that
-starts the Go node or the Rust node by the node's id.
+starts the Go node or the Rust node by the node's id. Go's adapter of Maelstrom sends its
+streams without the term of the leader, so no Go node can lead a Rust one there until it does.
 
 ## 4. Failpoints
 
@@ -203,28 +203,38 @@ itself: its scheduler, its clock, its random numbers, and machines, processes wi
 cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is the
 compio-dst crates, the same release with compio-sim's hooks and the same library names,
 so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
-other. roble, from crates.io, takes compio itself: the simulated builds load
-`sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
-own, `sim/Cargo.lock` ([sim/README.md](../../sim/README.md)), so roble's files are on
-the simulated disk too. The simulated build has its own target directory, `target/sim`,
-and compiles on Linux only.
+other. roble, from crates.io, takes compio itself, so its files would be on the real
+disk. [`crates/oxia-test/oxia-sim`](../../crates/oxia-test/oxia-sim/README.md) works
+around it until roble takes compio-dst too: the simulated builds load its `config.toml`,
+which patches roble's compio with compio-dst and keeps a lockfile of its own. The
+simulated build has its own target directory, `target/sim`, and compiles on Linux only.
 
-`compio_sim` appears in the code of the other crates only where it puts the real server
-on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
-of compio or compio-dst in their dependencies. It appears in no test of theirs.
+compio-sim replaces libc's clocks and its random numbers too. So the servers read time
+with std's `Instant` and `SystemTime`, sleep on compio's timers, and draw their random
+numbers from the system, with no seam of Oxia's own: a simulation gives them virtual time
+and the numbers of its seed.
+
+`compio_sim` appears in the code of the other crates only for the choice of compio or
+compio-dst in their dependencies, and for the HTTP client of an OIDC issuer, which runs on
+the real compio. It appears in no test of theirs.
 
 ### 5.2 `oxia-integration`
 
 - **The cluster.** Each data server runs as a process of compio-sim on a machine of its
-  own, through `Server::start_on`, on roble's real filesystem over its machine's disk
+  own, whose `DataServer` puts roble's real filesystem over its machine's disk
   of compio-sim, which keeps what the server synced across a crash (`Cluster::disk`). A
   crash kills the process, which ends every task of the server and closes its sockets at
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
   decides.
-- **The coordinator** is a driver that makes the coordinator's calls: elections with
-  Go's retries, fencing a quorum, ensemble changes, shard assignments, and later splits.
-  When the Rust coordinator exists ([the coordinator and the rest](6-coordinator.md)),
-  it replaces the driver as a process of its own, and the scenarios don't change.
+- **The coordinator** is one of two. `Coordinator` is a driver that makes the
+  coordinator's calls, for the scenarios that need an exact order of them: elections with
+  Go's retries, fencing a quorum, ensemble changes, shard assignments, deletions, and
+  splits (`Split`). `Coordinators` are the real ones
+  ([the coordinator and the rest](6-coordinator.md)), each a process of its own, for the
+  scenarios that a coordinator drives by itself. They share the two documents, in memory,
+  and a lease of 15 s that they reach over a network of their own: one of them can die, be
+  cut off from the documents, be paused, or go on as if it still led. A test can hold one
+  at any store of the status and at any call to a data server.
 - **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
   reads, lists and range scans, sessions, notifications, sequential keys and secondary
   indexes. The Rust client of `oxia-client-rust` joins it once it builds under the
@@ -263,11 +273,51 @@ of compio or compio-dst in their dependencies. It appears in no test of theirs.
   checks found wrong, and a seed with any failure fails with them. Until the checkers
   above are built, the scenarios check each key with the `History` of their puts
   (acknowledged, refused or unknown) once the followers have caught up
-  (`wait_caught_up`, `check_history`). A nightly run also draws the shape of the cluster from the seed.
+  (`wait_caught_up`, `check_history`), and compare the records of the members, each of
+  which leads in turn (`check_members`). Those with real coordinators also check what these
+  did (`Coordinators::check`): a term of a shard is of one coordinator and has one leader,
+  nothing in the status goes back, no shard loses two members at once, and a data server is
+  drained only once each shard that had it has caught up without it. A nightly run also
+  draws the shape of the cluster from the seed.
+
+  These scenarios hold the shard to what its design relies on:
+
+  | What happens | What must hold | In |
+  |---|---|---|
+  | A leader crashes, whose followers have committed entries left to apply | The next leader applies them before it serves: its clients miss no write and no session | `tests/races.rs` |
+  | A follower's acks are held back, with a long backlog | The leader reads the acks while it sends, and goes on once the connection died | `tests/races.rs` |
+  | The connection to a follower breaks while its disk holds the entries | The follower serves the leader's next stream once they are durable, and catches up | `tests/races.rs` |
+  | Clients write while a leader is fenced and its appends fail | A write that heard `NotLeader` is never read, and in no member's log | `tests/fault_wal_io.rs` |
+  | Leaders crash while clients create, close and leave their sessions, and go away in the middle of a call | The shard has the sessions that are kept alive, with their records, and nothing of the others | `tests/sessions.rs` |
+  | A shard splits while clients write to it, and the split starts over | The child has the records of its range, all of them and no other one | `tests/split.rs` |
+  | The member that is to lead a child dies as the snapshot of the parent takes its place, and the split goes on | The same | `tests/split.rs` |
+  | An election comes while both followers install a snapshot | No acknowledged write is lost, and the members hold the same records | `tests/split.rs` |
+  | A follower dies at one of the steps that put a snapshot in the place of its files, and its leader too | No acknowledged write is lost: it has all that it had, or the snapshot | `tests/split.rs` |
+  | A follower dies before the new place of its snapshot is durable, and its machine loses power as it finishes the install | The same | `tests/split.rs` |
+  | A follower dies, or its machine loses power, at any operation of an install, and again as it opens the shard | The same | `tests/split.rs` |
+  | A coordinator dies at any step of a split, while clients write | The next one completes it, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A coordinator that was overtaken at any step of a split goes on beside the next one | No acknowledged write is lost, and the members of each shard hold the same | `tests/coordinator_splits.rs` |
+  | A data server dies at any step of a split, the one that leads the parent or another one | The split completes, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A coordinator dies, is paused or goes on without the leadership at any step of an election | The next one goes on from what is stored, no term has two leaders or two coordinators, and no acknowledged write is lost | `tests/takeovers.rs` |
+  | A store of the last coordinator comes late, or someone else stores the status | The late one doesn't go through, and the coordinator that leads goes on from what is there | `tests/takeovers.rs` |
+  | A data server takes the place of another one, and a coordinator dies or is overtaken at any step | The shards move, the one that left is drained, with or without it, and no acknowledged write is lost | `tests/moves.rs` |
+  | The data servers move to other addresses, one after the other, and a coordinator dies on the way | The members of each shard get the new ones, by an election, and no acknowledged write is lost | `tests/moves.rs` |
+  | A coordinator dies or is overtaken as it deletes namespaces, which can be made again meanwhile | They are gone, no deleted shard comes back, and those made again have other shards | `tests/configuration.rs` |
+  | Nobody can read the configuration any more, and the coordinator dies | Nothing is taken away, the shards still get a leader, and all goes on once it is repaired | `tests/configuration.rs` |
+  | A data server restarts at once, closes, dies, or is cut off | Another one leads its shards, or itself again, and it catches up once it is back | `tests/failures.rs` |
+  | The data server that is elected is cut off before it hears that it leads | The shard takes writes as soon as a majority of its members is reached | `tests/failures.rs` |
+  | A member of a child has the first entries of the parent in its log, and the others only a snapshot, as the child elects its first leader | The one that is behind doesn't lead, and gets the rest | `tests/coordinator_splits.rs` |
+  | The same, and that leader dies before the member has caught up | The third one leads, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A member of a child has entries that the parent never committed, and is down as the parent elects | The split waits for it, and empties it: no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
+  | A client stops reading a scan | A new term doesn't wait for it, and a deletion, an install and the shutdown a few seconds at most | `tests/stalls.rs` |
+  | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |
+  | A client scans as its server closes, and stops reading for a while, or for good | It gets every record if it reads on within the grace of the database, and what was sent to it within that of the port. It doesn't hold up the close if it never does | `tests/close.rs` |
+
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact
-  deadline, and the routing while shards come and go on other slots.
+  deadline, and the routing while shards are deleted and made again, as clients call them.
 
 ### 5.3 Running it
 
@@ -276,17 +326,20 @@ of compio or compio-dst in their dependencies. It appears in no test of theirs.
   seeds as the nightly run; `just sim-replay <seed> <scenario>` replays one. They set
   `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
-  where Oxia's are unset. A failing seed is printed with its replay command.
+  where Oxia's are unset. A failing seed is printed with its replay command. With
+  `OXIA_SIM_LOG=1`, the replay writes the logs of the servers, with the virtual time.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
   per test, and `just sim-archive` builds them once into an archive that nextest runs in
-  shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on
+  shards (`--archive-file .. --partition slice:k/n`). `just sim-check` runs clippy on
   the simulated build.
 - **Seed tiers.** The seeds grow with the distance from a change: a pull request runs a
   few per scenario (the first checked to replay), a push to main more, and the nightly
-  run thousands, in 8 shards each (`rust.yaml`, `sim-nightly.yaml`). A pull request's
-  shards split the scenarios, and the others' the seeds: each runs every scenario, on a
-  range of seeds. A scenario that costs more runs fewer, so that a shard of a pull
-  request stays within minutes.
+  run a thousand, other ones each night, in 8 shards each (`rust.yaml`,
+  `sim-nightly.yaml`). A pull request's shards split the scenarios, and the others' the
+  seeds: each runs every scenario, on a range of seeds. A scenario that costs more runs
+  fewer, so that a shard of a pull request stays within minutes, and the nightly run has
+  as many seeds as fit in its hours: one that is cut off loses the same scenarios every
+  night.
 - CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
   the build and every shard passed.
 
@@ -319,7 +372,7 @@ reports, as Go's coordinator negotiates them.
 
 - **Coverage.** The unit tests cover the Rust code 100%, in lines, regions and functions
   (D49), as Go's build fails on a statement that no test runs. A branch that the public
-  behaviour doesn't reach is reached, in this order, as CLAUDE.md says: by making the
+  behaviour doesn't reach is reached, in this order, as the `go-tests` skill says: by making the
   state impossible and removing the branch; by a scenario of `oxia-integration` that
   fails the call through the simulated disk or network (§4); and only for process
   termination (`main`, exit, signals) and what CI can't provide, by marking it
@@ -349,10 +402,10 @@ reports, as Go's coordinator negotiates them.
   of a write, the mixed clusters, Maelstrom. Longer simulations and Maelstrom runs go
   nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
-  the races it looks for inside a shard, and leaves the queues between cores. These are
-  tokio's channels ([routing](3-routing.md) §5), which tokio tests under a concurrency
-  checker, loom. What the server does with a frame is work of one thread, which the
-  simulation runs in any order of the cores' tasks.
+  the races it looks for inside a shard, and leaves what the cores share: their mailboxes,
+  which are grpc-compio's ([routing](3-routing.md) §5), and the watch of the assignments.
+  Each is a value behind a mutex. What the server does with a frame is work of one thread,
+  which the simulation runs in any order of the cores' tasks.
 
 ## 7. Open questions
 

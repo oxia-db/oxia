@@ -138,11 +138,14 @@ fn test_configure_logger_writes_durations_with_their_unit() {
 /// Not in the Go tests.
 #[test]
 fn test_parse_log_level() {
-    assert_eq!(parse_log_level("Debug"), Some(Level::DEBUG));
-    assert_eq!(parse_log_level("info"), Some(Level::INFO));
-    assert_eq!(parse_log_level("WARN"), Some(Level::WARN));
-    assert_eq!(parse_log_level("error"), Some(Level::ERROR));
-    assert_eq!(parse_log_level("verbose"), None);
+    assert_eq!(parse_log_level("Debug"), Ok(Level::DEBUG));
+    assert_eq!(parse_log_level("info"), Ok(Level::INFO));
+    assert_eq!(parse_log_level("WARN"), Ok(Level::WARN));
+    assert_eq!(parse_log_level("error"), Ok(Level::ERROR));
+    assert_eq!(
+        parse_log_level("verbose").unwrap_err().to_string(),
+        "unknown log level (verbose): use one of debug, info, warn or error"
+    );
 }
 
 /// Whether the logger takes the logs at debug, asked from this one callsite.

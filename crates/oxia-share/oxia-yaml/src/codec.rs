@@ -71,6 +71,40 @@ pub fn read_yaml<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CodecE
         })
 }
 
+/// The content of the file at `path`, for [`parse_yaml`].
+///
+/// # Errors
+///
+/// If the file can't be read.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, CodecError> {
+    fs::read(path).map_err(|source| CodecError::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Reads `yaml`, the content of the file at `path`, as [`read_yaml`] does: a caller that reads it as more than
+/// one type has the same content for each.
+///
+/// # Errors
+///
+/// If it isn't YAML of the options.
+pub fn parse_yaml<T: DeserializeOwned + Default>(
+    path: &Path,
+    mut yaml: &[u8],
+) -> Result<T, CodecError> {
+    let mut options = serde_saphyr::Options::default();
+    options.legacy_octal_numbers = true;
+    // The reader skips the null documents, and yields none for an empty file
+    serde_saphyr::read_with_options(&mut yaml, options)
+        .next()
+        .unwrap_or_else(|| Ok(T::default()))
+        .map_err(|source| CodecError::Parse {
+            path: path.to_owned(),
+            source: Box::new(source),
+        })
+}
+
 /// Deserializes a value as yaml.v3 decodes a null into a field: as its zero
 /// value, such as for `server:` with nothing under it, or `dir:` with no
 /// value. For the fields that aren't an `Option`, which takes a null as
@@ -85,4 +119,15 @@ where
     T: Deserialize<'de> + Default,
 {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+/// Gives `value` that of `other`, unless it is set: as in the configuration
+/// files, a value that isn't set is its zero value. So a `true` of `other` wins
+/// over a `false`, unless they are in an `Option`.
+///
+/// It is for the values: options with fields of their own merge field by field.
+pub fn fill_unset<T: Default + PartialEq>(value: &mut T, other: T) {
+    if *value == T::default() {
+        *value = other;
+    }
 }

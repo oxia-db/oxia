@@ -31,8 +31,8 @@ use bytes::Bytes;
 use grpc_compio::Request;
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use grpc_compio::metadata::MetadataMap;
+use http::HeaderMap;
 use http::uri::Authority;
-use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
 use oxia_metrics::grpc::GoMetrics;
 use oxia_tls::ClientTlsConfig;
@@ -91,7 +91,9 @@ pub type HeadersOf = Rc<dyn Fn() -> Vec<(&'static str, String)>>;
 /// fail with `Unavailable` until the server is back, and while it says that it
 /// doesn't serve. A server without the health service counts as healthy. The
 /// watch carries none of the pool's headers and no token, so a port that
-/// requires a token refuses it, and with it the calls.
+/// requires a token refuses it, and with it the calls. A pool
+/// [without the checks](Self::without_health_checks) leaves the health to its
+/// user.
 ///
 /// Dropped, the pool closes, as with [`close`](Self::close).
 pub struct ClientPool {
@@ -100,6 +102,8 @@ pub struct ClientPool {
     channels: RefCell<BTreeMap<String, Channel>>,
     tls: Option<ClientTlsConfig>,
     headers: Option<HeadersOf>,
+    /// Whether a channel watches the health of its server.
+    checks_health: bool,
 }
 
 impl fmt::Debug for ClientPool {
@@ -119,23 +123,39 @@ impl ClientPool {
             channels: RefCell::default(),
             tls,
             headers,
+            checks_health: true,
         }
     }
 
-    /// The client of `target`: `host:port`, or `tls://host:port` for the
-    /// system's TLS without one of the pool's own.
+    /// The same pool, whose channels don't watch the health of their servers: a
+    /// call goes out whatever the server says of itself, for who decides whether
+    /// it is healthy, as the coordinator does.
+    #[must_use]
+    pub fn without_health_checks(mut self) -> Self {
+        self.checks_health = false;
+        self
+    }
+
+    /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
+    ///
+    /// The target is `host:port`, or `tls://host:port` for the system's TLS without one of the
+    /// pool's own.
     ///
     /// # Errors
     ///
     /// As [`build_endpoint`].
-    pub fn connect(&self, target: &str) -> Result<Client, Status> {
+    pub fn client(&self, target: &str) -> Result<Client, Status> {
         let mut channels = self.channels.borrow_mut();
         let channel = match channels.get(target) {
             Some(channel) => channel.clone(),
             None => {
                 let endpoint = build_endpoint(target, self.tls.clone())?;
-                // Only the channels with a list of addresses check the health
-                let channel = Channel::balance_list([endpoint.health_check_service("")]);
+                let channel = if self.checks_health {
+                    // Only the channels with a list of addresses check the health
+                    Channel::balance_list([endpoint.health_check_service("")])
+                } else {
+                    Channel::from_endpoint(endpoint)
+                };
                 channels.insert(target.to_owned(), channel.clone());
                 channel
             }
@@ -161,7 +181,8 @@ impl Drop for ClientPool {
     }
 }
 
-/// The client of a server, whose messages are those of the wire.
+/// The client of a server. Its own calls take the messages as they are on the wire, and a generated
+/// client goes on it for those of a service.
 #[derive(Clone)]
 pub struct Client {
     channel: Channel,
@@ -171,6 +192,25 @@ pub struct Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
+impl GrpcService for Client {
+    /// Opens a call with the headers of the pool. Its responses can be as long as Oxia's messages:
+    /// the limit of a generated client, 4 MiB by default, doesn't count.
+    async fn call(
+        &self,
+        path: &str,
+        mut request: Request<()>,
+        _max_response_size: usize,
+    ) -> Result<grpc_compio::client::ClientStream, Status> {
+        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
+            let value = value
+                .parse()
+                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
+            request.metadata_mut().insert(name, value);
+        }
+        self.channel.call(path, request, MAX_GRPC_FRAME_SIZE).await
     }
 }
 
@@ -195,22 +235,16 @@ impl Client {
     pub async fn open(
         &self,
         method: &str,
-        mut headers: HeaderMap,
+        headers: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        for (name, value) in self.headers.iter().flat_map(|headers| headers()) {
-            let value = HeaderValue::try_from(value)
-                .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
-            headers.insert(HeaderName::from_static(name), value);
-        }
         let mut request = Request::new(());
         *request.metadata_mut() = MetadataMap::from_headers(headers);
         if let Some(timeout) = timeout {
             request.set_timeout(timeout);
         }
-        let opened = self.channel.call(method, request, MAX_GRPC_FRAME_SIZE);
         Ok(ClientStream {
-            stream: opened.await?,
+            stream: self.call(method, request, MAX_GRPC_FRAME_SIZE).await?,
         })
     }
 

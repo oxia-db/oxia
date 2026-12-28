@@ -86,11 +86,11 @@ jobs:
           for pod in $(kubectl -n oxia get pods -l app.kubernetes.io/component=server -o name); do
             logs=$(kubectl -n oxia logs "$pod" -c server)
             if [ "${{ matrix.impl }}" = rust ] || [ $(( ${pod##*-} % 2 )) -eq 1 ]; then
-              grep "oxia_rs::server: Started the data server" <<< "$logs"
+              grep "oxia_ds_server::dataserver: Started Grpc server" <<< "$logs"
               rust=$((rust + 1))
             else
               grep "Chaos test: the data server is go's" <<< "$logs"
-              if grep "oxia_rs" <<< "$logs"; then exit 1; fi
+              if grep "oxia_ds_server" <<< "$logs"; then exit 1; fi
               go=$((go + 1))
             fi
           done

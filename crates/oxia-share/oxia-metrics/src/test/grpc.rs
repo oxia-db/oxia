@@ -19,10 +19,10 @@ use super::*;
 use crate::gather;
 
 #[test]
-fn test_register_pre_initializes_series() {
+fn test_register_metrics_pre_initializes_series() {
     let service = "replication.OxiaLogReplication";
 
-    register(service);
+    register_metrics(service);
 
     let text = gather();
     let of_service = |name: &str| -> Vec<&str> {

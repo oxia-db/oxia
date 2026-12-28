@@ -1,0 +1,31 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The question where a shard is, and its answer.
+
+use grpc_compio::routing::SlotId;
+use tokio::sync::oneshot;
+
+/// Where is `shard`? One that no slot has may be assigned one.
+#[derive(Debug)]
+pub struct FindOrAssign {
+    /// The shard of a call.
+    pub(crate) shard: i64,
+    /// Whether the shard is assigned to a slot if none has it: for some calls
+    /// of the server's own instance. Any other may only find the shard, as a
+    /// client's, who may have come to the wrong server.
+    pub(crate) may_assign: bool,
+    /// Gets the slot of the shard, or None if no slot has it.
+    pub(crate) reply: oneshot::Sender<Option<SlotId>>,
+}

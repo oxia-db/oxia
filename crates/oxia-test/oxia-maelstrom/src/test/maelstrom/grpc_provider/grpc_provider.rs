@@ -14,10 +14,11 @@
 
 use super::*;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::grpc_provider::tests::*;
-use crate::maelstrom::messages::tests::{Closed, capture_logs};
+use crate::maelstrom::messages::tests::{Buffer, Closed, capture_logs};
 use crate::maelstrom::messages::{MsgType, OxiaProto};
 use crate::maelstrom::messages::{Parsed, parse_request};
 use crate::proto::replication::NewTermResponse;
@@ -26,8 +27,8 @@ use crate::proto::replication::{
     TruncateRequest,
 };
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_response() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_response() {
     run(|env| async move {
         let requests = [
             (
@@ -107,11 +108,12 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_response() {
             panic!("{proto:?}")
         };
         assert_eq!(process.value, i64::from(std::process::id()));
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_carries_the_messages() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_carries_the_messages() {
     run(|env| async move {
         let request = NewTermRequest {
             namespace: "default".to_owned(),
@@ -131,11 +133,12 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_carries_the_messages() {
             panic!("{proto:?}")
         };
         assert_eq!(response.head_entry_id.offset, 7);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_error() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_error() {
     run(|env| async move {
         env.fake.fail.set(true);
         let proto = OxiaProto::NewTermRequest(NewTermRequest::default());
@@ -148,11 +151,12 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_replies_with_error() {
         assert_eq!(error.body.base.in_reply_to, Some(3));
         assert_eq!(error.body.code, 1000);
         assert_eq!(error.body.text, "rpc error: code = Unavailable desc = down");
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_replies_error_on_unknown_type() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_replies_error_on_unknown_type() {
     run(|env| async move {
         let proto = OxiaProto::NewTermResponse(NewTermResponse::default());
 
@@ -163,14 +167,15 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_replies_error_on_unknown_typ
         let error = error_of(&env.output.lines()[0]);
         assert_eq!(error.body.text, "unknown request type term-resp");
         assert!(env.fake.calls.borrow().is_empty());
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_unreachable_server() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_unreachable_server() {
     run(|env| async move {
         let provider = GrpcProvider::new(
-            &env.runtime,
+            CancellationToken::new(),
             Arc::clone(&env.output_arc),
             "%zz",
             "%zz",
@@ -191,11 +196,12 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_unreachable_serv
             "{}",
             error.body.text
         );
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_undecodable_response() {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_undecodable_response() {
     run(|env| async move {
         env.fake.garbage.set(true);
         let proto = OxiaProto::NewTermRequest(NewTermRequest::default());
@@ -205,18 +211,47 @@ fn test_maelstrom_grpc_provider_handle_oxia_request_fails_on_an_undecodable_resp
             .await;
 
         assert_eq!(error_of(&env.output.lines()[0]).body.code, 1000);
-    });
+    })
+    .await;
 }
 
-#[test]
-fn test_maelstrom_grpc_provider_send_response_logs_write_failure() {
-    let logs = capture_logs(|| {
+#[compio::test]
+async fn test_maelstrom_grpc_provider_send_response_logs_write_failure() {
+    let logs = capture_logs(async {
         run_with(Closed, |env| async move {
             env.provider
                 .handle_oxia_request(&oxia_request("n1", "health", 9), None)
                 .await;
-        });
-    });
+        })
+        .await;
+    })
+    .await;
 
     assert!(logs.contains("Failed to send the error"), "{logs}");
+}
+
+/// The close returns once the calls in the background have ended, although the data server never
+/// answers them.
+#[compio::test]
+async fn test_maelstrom_grpc_provider_close_ends_the_calls() {
+    // It takes the connections, and reads nothing
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap().to_string();
+    let output = Arc::new(Output::new("n2", Buffer::default()));
+    let ctx = CancellationToken::new();
+    let provider = GrpcProvider::new(ctx, output, &address, &address, "maelstrom");
+    let calling = Rc::clone(&provider);
+    provider.spawn(async move {
+        let proto = OxiaProto::NewTermRequest(NewTermRequest::default());
+        let request = oxia_request("n1", "term-req", 3);
+        calling.handle_oxia_request(&request, Some(proto)).await;
+    });
+    provider.handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
+    oxia_rt::sleep(Duration::from_millis(20)).await;
+    assert_eq!(Rc::strong_count(&provider), 3);
+
+    let closed = oxia_rt::timeout(Duration::from_secs(5), provider.close()).await;
+
+    closed.expect("the close doesn't wait for the data server");
+    assert_eq!(Rc::strong_count(&provider), 1);
 }

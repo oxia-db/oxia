@@ -15,9 +15,11 @@
 use std::io;
 
 use buffa::Message as _;
-use bytes::Bytes;
+use grpc_compio::Request;
+use grpc_compio::client::Grpc;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
+use oxia_proto::services::MessageCodec;
 
 use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
 use crate::maelstrom::messages::{
@@ -93,7 +95,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn write(&self, request: WriteRequest) -> Result<(), String> {
-        let response: WriteResponse = self.call(&self.public, WRITE, &request).await?;
+        let response: WriteResponse = self.call(&self.public, WRITE, request).await?;
         match response.puts.first().map(|put| put.status) {
             Some(status) if status == PbStatus::OK => Ok(()),
             status => Err(format!("Failed to perform write op: {status:?}")),
@@ -127,27 +129,26 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn read_call(&self, request: &ReadRequest) -> Result<PbReadResponse, Status> {
-        let client = self.pool.connect(&self.public)?;
+        let client = self.pool.client(&self.public)?;
         let stream = client.open(READ, HeaderMap::new(), None);
         let stream = stream.await?;
-        stream.send_last_message(request.encode_to_bytes()).await?;
+        stream.send_message(request.encode_to_bytes()).await?;
+        stream.close_send();
         let response = stream.message().await?;
         let response = response.ok_or_else(|| Status::new(Code::Internal, "no response"))?;
         let decoded = PbReadResponse::decode_from_slice(&response);
         decoded.map_err(|error| Status::new(Code::Internal, error.to_string()))
     }
 
-    pub(super) async fn call<Res: buffa::Message + Default>(
+    pub(super) async fn call<Res: buffa::Message + 'static>(
         &self,
         target: &str,
         method: &str,
-        request: &impl buffa::Message,
+        request: impl buffa::Message + 'static,
     ) -> Result<Res, String> {
-        let client = self.pool.connect(target).map_err(status_text)?;
-        let request = Bytes::from(request.encode_to_vec());
-        let response = client.invoke(method, request, HeaderMap::new(), None);
-        let response = response.await.map_err(status_text)?;
-        Res::decode_from_slice(&response).map_err(|error| error.to_string())
+        let client = Grpc::new(self.pool.client(target).map_err(status_text)?);
+        let response = client.unary(Request::new(request), method, MessageCodec::default());
+        Ok(response.await.map_err(status_text)?.into_inner())
     }
 }
 

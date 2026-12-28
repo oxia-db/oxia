@@ -23,10 +23,17 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-buffa.workspace = true
-buffa-types.workspace = true
+# The JSON mapping, for the documents of the coordinator, which are stored with it
+buffa = { workspace = true, features = ["json"] }
+buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 grpc-compio.workspace = true
+oxia-key.workspace = true
+# The durations of a configuration
+oxia-yaml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [build-dependencies]
 buffa-build.workspace = true
@@ -37,7 +44,16 @@ quote.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-oxia-rt.workspace = true
+# The counter of the bytes that the decode of a request allocates (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
+
+# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
+# compio-sim's hooks (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

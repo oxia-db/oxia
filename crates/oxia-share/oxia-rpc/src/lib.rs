@@ -13,13 +13,17 @@
 // limitations under the License.
 
 //! The gRPC clients of Oxia, as `common/rpc` is in Go: over TCP or TLS, with
-//! their pool, and the limits of gRPC's messages and metadata that both sides
-//! keep. The servers, and the checks of the authority and of the instance id of a
-//! call, are in `oxia-dsapi`.
+//! their pool, the limits of gRPC's messages and metadata that both sides keep,
+//! and the [`authority`] and the [`headers`] that a call names. Of the servers, only what a port is
+//! made from is here ([`server`]): each component has its own.
 
+pub mod authority;
 pub mod client;
+pub mod error;
 pub mod grpc;
+pub mod headers;
 mod proxy;
+pub mod server;
 
 #[cfg(any(test, feature = "test-util"))]
 #[path = "test/lib.rs"]

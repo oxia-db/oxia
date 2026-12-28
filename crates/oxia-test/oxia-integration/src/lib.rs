@@ -22,6 +22,8 @@
 //! slow down (`compio_sim::net`).
 
 #[cfg(compio_sim)]
+mod calls;
+#[cfg(compio_sim)]
 mod checks;
 #[cfg(compio_sim)]
 mod client;
@@ -30,24 +32,34 @@ mod cluster;
 #[cfg(compio_sim)]
 mod coordinator;
 #[cfg(compio_sim)]
+mod coordinators;
+#[cfg(compio_sim)]
 mod fs;
 #[cfg(compio_sim)]
 mod history;
+#[cfg(compio_sim)]
+mod host;
 #[cfg(compio_sim)]
 mod join;
 #[cfg(compio_sim)]
 mod metrics;
 #[cfg(compio_sim)]
 mod runner;
+#[cfg(compio_sim)]
+mod split;
+#[cfg(compio_sim)]
+mod workload;
 
 #[cfg(compio_sim)]
-pub use checks::{check_history, wait_caught_up};
+pub use checks::{add_followers, check_history, check_members, wait_caught_up, wait_until};
 #[cfg(compio_sim)]
-pub use client::Client;
+pub use client::{Client, StalledRead, StalledScan};
 #[cfg(compio_sim)]
-pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR};
+pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
+#[cfg(compio_sim)]
+pub use coordinators::{Call, Coordinators, Hold, Loss, Method, Step, is_steady, namespace};
 #[cfg(compio_sim)]
 pub use history::History;
 #[cfg(compio_sim)]
@@ -56,3 +68,7 @@ pub use join::{join, join_all};
 pub use metrics::counter;
 #[cfg(compio_sim)]
 pub use runner::{COSTLY_SHARE, ENV_PREFIX, REAL_CALLS, costly_scenario, scenario, test};
+#[cfg(compio_sim)]
+pub use split::Split;
+#[cfg(compio_sim)]
+pub use workload::Workload;
