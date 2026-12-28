@@ -2790,6 +2790,9 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
+ "getrandom 0.4.3",
  "http",
  "oxia-async",
  "oxia-backoff",

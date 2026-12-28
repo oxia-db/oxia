@@ -1,0 +1,358 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::pin::pin;
+
+use super::*;
+use crate::DocumentKind;
+use crate::metadata::tests::fixtures::{
+    FakeProvider, Faults, config, leader, namespace_status, put, standby, status, store_with,
+    stored,
+};
+use crate::{MemoryStore, MetadataProvider};
+
+/// A leader with a cluster, whose stores wait, and one change that is being stored.
+struct Storing {
+    store: MemoryStore,
+    metadata: Rc<Metadata<FakeProvider>>,
+    faults: Rc<Faults>,
+}
+
+impl Storing {
+    async fn new() -> Self {
+        let store = store_with(Some(config()), Some(status())).await;
+        let (metadata, faults) = leader(&store).await;
+        faults.hold_stores();
+        Storing {
+            store,
+            metadata,
+            faults,
+        }
+    }
+}
+
+/// Lets the tasks do all that they can.
+async fn settle() {
+    for _ in 0..10 {
+        oxia_rt::yield_now().await;
+    }
+}
+
+/// The changes that come while a store is under way go together in the next one, in their order.
+#[compio::test]
+async fn test_changes_are_stored_in_groups() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let first = metadata.allocate_shard_ids(1);
+    let others = async {
+        settle().await;
+        assert_eq!(faults.stores.get(), 1);
+        // Each on top of the ones before it, stored or not
+        let changes = async {
+            tokio::join!(
+                metadata.allocate_shard_ids(2),
+                metadata.create_namespace_status("other", namespace_status(&[1, 2])),
+                metadata.delete_shard_status("other", 1),
+                metadata.allocate_shard_ids(3),
+            )
+        };
+        let released = async {
+            settle().await;
+            // Until then, nobody reads them
+            assert_eq!(*metadata.status().await.unwrap(), status());
+            assert_eq!(faults.stores.get(), 1);
+            faults.release_stores();
+        };
+        tokio::join!(changes, released).0
+    };
+    let (first, (second, created, deleted, third)) = tokio::join!(first, others);
+    assert_eq!(first.unwrap(), 0);
+    assert_eq!(second.unwrap(), 1);
+    created.unwrap();
+    deleted.unwrap();
+    assert_eq!(third.unwrap(), 3);
+    assert_eq!(faults.stores.get(), 2);
+
+    let current = metadata.status().await.unwrap();
+    assert_eq!(current.shard_id_generator, 6);
+    assert_eq!(current.namespaces["other"], namespace_status(&[2]));
+    assert_eq!(stored::<ClusterStatus>(&store).await.document, *current);
+    // The snapshot follows without a load
+    assert_eq!(faults.status_loads.get(), 0);
+    metadata.close().await;
+}
+
+/// A change that fails its own checks fails alone, and leaves nothing behind.
+#[compio::test]
+async fn test_a_change_that_fails_its_checks_fails_alone() {
+    let Storing {
+        metadata, faults, ..
+    } = Storing::new().await;
+    let refused = metadata.patch_shard_status("default", 0, |shard| {
+        shard.term = 99;
+        Outcome::Unchanged(Err::<(), _>("refused"))
+    });
+    let accepted = metadata.patch_shard_status("default", 0, |shard| {
+        shard.term += 1;
+        Outcome::Changed(shard.term)
+    });
+    let release = async {
+        settle().await;
+        faults.release_stores();
+    };
+    let (first, missing, refused, accepted, ()) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.patch_shard_status("default", 5, |_| Outcome::Changed(())),
+        refused,
+        accepted,
+        release,
+    );
+    first.unwrap();
+    assert!(matches!(
+        missing,
+        Err(MetadataError::ShardMissing { id: 5, .. })
+    ));
+    assert_eq!(refused.unwrap(), Err("refused"));
+    assert_eq!(accepted.unwrap(), 2);
+    assert_eq!(faults.stores.get(), 2);
+    let shard = &metadata.status().await.unwrap().namespaces["default"].shards[&0];
+    assert_eq!(shard.term, 2);
+    metadata.close().await;
+}
+
+/// A change that does nothing after others relies on theirs: it ends with them.
+#[compio::test]
+async fn test_a_change_that_does_nothing_waits_for_the_ones_before_it() {
+    let Storing {
+        metadata, faults, ..
+    } = Storing::new().await;
+    let create = || metadata.create_namespace_status("other", namespace_status(&[1]));
+    let mut created = pin!(create());
+    let mut again = pin!(create());
+    tokio::select! {
+        biased;
+        _ = &mut created => panic!("it isn't stored"),
+        _ = &mut again => panic!("the other one isn't stored"),
+        () = settle() => {}
+    }
+    // It doesn't exist after all
+    faults.fail_stores();
+    faults.release_stores();
+    for result in [created.await, again.await] {
+        assert_eq!(result.unwrap_err().to_string(), "store failure");
+    }
+    assert_eq!(faults.stores.get(), 1);
+
+    faults.store.take();
+    create().await.unwrap();
+    let error = create().await.unwrap_err();
+    assert!(
+        matches!(&error, MetadataError::NamespaceExists(name) if name == "other"),
+        "{error}"
+    );
+    // The second one had nothing to store
+    assert_eq!(faults.stores.get(), 2);
+    metadata.close().await;
+}
+
+/// A store that fails takes the changes since with it, and the next read loads what is there.
+#[compio::test]
+async fn test_a_failed_store_fails_its_changes() {
+    for is_applied in [false, true] {
+        let Storing {
+            metadata, faults, ..
+        } = Storing::new().await;
+        faults.fail_stores();
+        faults.is_applied.set(is_applied);
+        let release = async {
+            settle().await;
+            faults.release_stores();
+        };
+        let (first, second, third, ()) = tokio::join!(
+            metadata.allocate_shard_ids(1),
+            metadata.allocate_shard_ids(2),
+            metadata.allocate_shard_ids(4),
+            release
+        );
+        for result in [first, second, third] {
+            assert_eq!(result.unwrap_err().to_string(), "store failure");
+        }
+        assert_eq!(faults.stores.get(), 1);
+
+        faults.store.take();
+        let first = i64::from(is_applied);
+        assert_eq!(metadata.status().await.unwrap().shard_id_generator, first);
+        assert_eq!(faults.status_loads.get(), 1);
+        // Its version is the one of what is there
+        assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), first);
+        assert_eq!(faults.status_loads.get(), 1);
+        metadata.close().await;
+    }
+}
+
+/// A caller that goes away doesn't stop its change.
+#[compio::test]
+async fn test_a_change_goes_on_without_its_caller() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    for ids in [1, 2] {
+        tokio::select! {
+            biased;
+            _ = metadata.allocate_shard_ids(ids) => panic!("the store waits"),
+            () = settle() => {}
+        }
+    }
+    faults.release_stores();
+    settle().await;
+    let stored = stored::<ClusterStatus>(&store).await.document;
+    assert_eq!(stored.shard_id_generator, 3);
+    assert_eq!(*metadata.status().await.unwrap(), stored);
+    metadata.close().await;
+}
+
+/// The store that is under way ends as it can, and the changes that wait for the next one fail.
+#[compio::test]
+async fn test_a_lost_leadership_fails_the_changes_that_wait() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let lose = async {
+        settle().await;
+        store.revoke_leadership();
+        metadata.leadership_lost().await;
+        faults.release_stores();
+    };
+    let (first, second, ()) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.allocate_shard_ids(1),
+        lose
+    );
+    assert_eq!(first.unwrap(), 0);
+    let error = second.unwrap_err();
+    assert!(matches!(error, MetadataError::LeadershipLost), "{error}");
+    assert_eq!(faults.stores.get(), 1);
+    metadata.close().await;
+}
+
+/// A close waits for the store that is under way, and fails the changes that wait for the next one.
+#[compio::test]
+async fn test_close_waits_for_the_store() {
+    let Storing {
+        store,
+        metadata,
+        faults,
+    } = Storing::new().await;
+    let close = async {
+        settle().await;
+        let release = async {
+            settle().await;
+            assert_eq!(metadata.leader().as_deref(), Some("coordinator-0"));
+            faults.release_stores();
+        };
+        tokio::join!(metadata.close(), release);
+    };
+    let (first, second, ()) = tokio::join!(
+        metadata.allocate_shard_ids(1),
+        metadata.allocate_shard_ids(1),
+        close
+    );
+    assert_eq!(first.unwrap(), 0);
+    let error = second.unwrap_err();
+    assert!(matches!(error, MetadataError::Closed), "{error}");
+    let stored = stored::<ClusterStatus>(&store).await.document;
+    assert_eq!(stored.shard_id_generator, 1);
+    assert_eq!(metadata.leader(), None);
+}
+
+/// A new leader can store the status before this one learns that it lost the leadership. Its version
+/// refuses the store, and the process goes on.
+#[compio::test]
+async fn test_metadata_status_version_conflict_while_leading_fails() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, _) = leader(&store).await;
+    let mut newer = status();
+    newer.shard_id_generator = 5;
+    put(&store, &newer).await;
+
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert!(
+        matches!(error, MetadataError::VersionOutdated(DocumentKind::Status)),
+        "{error}"
+    );
+    // Another try is made on what is there
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 5);
+    metadata.close().await;
+}
+
+/// Those that read while there is no snapshot wait for one load, and a load that fails is reported to each
+/// without being kept.
+#[compio::test]
+async fn test_metadata_reads_return_status_load_error() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, faults) = standby(&store);
+    faults.fail_loads(DocumentKind::Status);
+    let error = metadata.status().await.unwrap_err();
+    assert_eq!(error.to_string(), "load failure");
+
+    faults.load.take();
+    faults.status_loads.set(0);
+    let (first, second) = tokio::join!(metadata.status(), metadata.status());
+    assert_eq!(*first.unwrap(), status());
+    assert_eq!(*second.unwrap(), status());
+    assert_eq!(faults.status_loads.get(), 1);
+    metadata.close().await;
+}
+
+/// After a store that failed, a change fails rather than being made on what may be outdated.
+#[compio::test]
+async fn test_metadata_status_writes_return_load_error() {
+    let store = store_with(Some(config()), Some(status())).await;
+    let (metadata, faults) = leader(&store).await;
+    faults.fail_stores();
+    metadata.allocate_shard_ids(1).await.unwrap_err();
+    faults.fail_loads(DocumentKind::Status);
+    let error = metadata.allocate_shard_ids(1).await.unwrap_err();
+    assert_eq!(error.to_string(), "load failure");
+    assert_eq!(faults.stores.get(), 1);
+    metadata.close().await;
+}
+
+/// The metadata on the memory of the simulation: another coordinator goes on where the first one stopped.
+#[compio::test]
+async fn test_metadata_takes_over() {
+    let store = store_with(Some(config()), None).await;
+    let (first, _) = leader(&store).await;
+    let (second, _) = standby(&store);
+    first
+        .create_namespace_status("default", namespace_status(&[0]))
+        .await
+        .unwrap();
+    let instance_id = first.status().await.unwrap().instance_id.clone();
+    let (took_over, ()) = tokio::join!(second.become_leader(), first.close());
+    took_over.unwrap();
+    let status = second.status().await.unwrap();
+    assert_eq!(status.instance_id, instance_id);
+    assert_eq!(status.namespaces["default"], namespace_status(&[0]));
+    let provider: &FakeProvider = &second.provider;
+    assert_eq!(provider.leader().as_deref(), Some("coordinator-0"));
+    second.close().await;
+}
