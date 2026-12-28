@@ -192,6 +192,53 @@ pub struct LeaderHint<'a> {
     pub leader: &'a str,
 }
 
+/// The key of the address of the coordinator that leads, in the metadata of an
+/// `ErrorInfo`: Go's `ErrorMetadataCoordinatorLeader`.
+const COORDINATOR_LEADER: &str = "coordinator-leader";
+
+/// The coordinator that leads, which the status of one that doesn't tells the
+/// client to go to, as Go's `WithCoordinatorLeaderHint`.
+#[derive(Debug, Clone, Copy)]
+pub struct CoordinatorLeaderHint<'a> {
+    /// Its address. The status carries no hint when it is empty, as when
+    /// nobody knows who leads.
+    pub leader: &'a str,
+}
+
+impl CoordinatorLeaderHint<'_> {
+    /// The status of `error`, whose text is `message`, with this hint, as
+    /// [`ProtocolError::status`] gives one with the hint of a shard's leader.
+    pub fn status(self, error: ProtocolError, message: impl Into<String>) -> Status {
+        let mut info = ErrorInfo {
+            reason: error.reason().to_owned(),
+            domain: DOMAIN.to_owned(),
+            ..Default::default()
+        };
+        if !self.leader.is_empty() {
+            info.metadata
+                .insert(COORDINATOR_LEADER.to_owned(), self.leader.to_owned());
+        }
+        let detail = Any {
+            type_url: ErrorInfo::TYPE_URL.to_owned(),
+            value: info.encode_to_bytes(),
+            ..Default::default()
+        };
+        write_details(error.code(), &message.into(), vec![detail])
+    }
+}
+
+/// The address of the coordinator that leads, if `status` names it, as Go's
+/// `GetCoordinatorLeaderHint` reads the [hint](CoordinatorLeaderHint) of one
+/// that doesn't.
+#[must_use]
+pub fn coordinator_leader(status: &Status) -> Option<String> {
+    let details = read_details(status);
+    let mut infos = details.iter().filter_map(error_info);
+    let mut info = infos.find(|info| info.domain == DOMAIN)?;
+    let leader = info.metadata.remove(COORDINATOR_LEADER)?;
+    (!leader.is_empty()).then_some(leader)
+}
+
 /// The details of `status`, from the `google.rpc.Status` of the same code that
 /// carries them. Others are left out, as grpc-go leaves them out.
 fn read_details(status: &Status) -> Vec<Any> {
