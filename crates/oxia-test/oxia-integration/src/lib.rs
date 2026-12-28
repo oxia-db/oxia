@@ -59,7 +59,7 @@ pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
-pub use coordinators::{Call, Method};
+pub use coordinators::{Call, Hold, Method, Step};
 #[cfg(compio_sim)]
 pub use history::History;
 #[cfg(compio_sim)]
