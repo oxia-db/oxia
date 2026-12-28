@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::below;
+use oxia_error::Code;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, check_members,
     costly_scenario, counter, join, join_all, scenario, wait_caught_up, wait_until,
@@ -518,6 +519,13 @@ fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
             cluster.kill(first);
             cluster.kill(next);
             cluster.start(next).await.expect("the next leader starts");
+            // The coordinator connects to it again after a while, and an election calls it once
+            let answers = async || {
+                let status = coordinator.check_status(next).await;
+                !status.is_err_and(|status| status.code() == Code::Unavailable)
+            };
+            let answered = wait_until(CATCH_UP, "the next leader", answers).await;
+            answered.expect("the coordinator connects");
             // Alone, it opens the shard, which tells what it knows, and no leader is elected
             net::partition(cluster.machine(member), Group::outside());
             let alone = coordinator.elect().await;
