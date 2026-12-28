@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::Message;
 use http::HeaderMap;
-use oxia_error::Code;
 use oxia_metadata::{MemoryProvider, MetadataProvider};
-use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthListRequest, HealthListResponse};
 use oxia_rpc::client::ClientStream;
 
+use super::*;
 use crate::tests::fixtures::{Fixture, check_health, serving_status};
 
 /// Both ports say that a standby serves, as its admin service does: it sends the admins on. They know no
@@ -82,4 +79,23 @@ async fn test_health_watch_ends_as_the_coordinator_closes() {
     assert_eq!(next(&known).await, None);
     assert_eq!(next(&unknown).await, None);
     coordinator.close().await.unwrap();
+}
+
+/// Until its ports stop, a coordinator that closes says so to each probe, and to no new watch.
+#[compio::test]
+async fn test_health_of_a_coordinator_that_closes() {
+    let ctx = CancellationToken::new();
+    ctx.cancel();
+    let service = HealthService::new(ctx);
+    let request = || {
+        let request = HealthCheckRequest::default().encode_to_bytes();
+        Request::new(RequestView::<HealthCheckRequest>::decode(request).unwrap())
+    };
+    let checked = service.check(request()).await.unwrap();
+    let status = serving_status(checked.get_ref());
+    assert_eq!(status, ServingStatus::NOT_SERVING);
+
+    let refused = service.watch(request()).await.err().unwrap();
+    let expected = Some(ProtocolError::ResourceUnavailable);
+    assert_eq!(ProtocolError::from_status(&refused), expected);
 }

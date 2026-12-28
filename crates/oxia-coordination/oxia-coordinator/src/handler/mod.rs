@@ -23,7 +23,3 @@ mod namespaces;
 
 pub(crate) use self::admin::AdminService;
 pub(crate) use self::health::HealthService;
-
-#[cfg(test)]
-#[path = "../test/handler/mod.rs"]
-mod tests;

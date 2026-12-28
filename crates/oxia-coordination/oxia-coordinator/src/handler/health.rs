@@ -31,6 +31,10 @@ use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 use oxia_stream::{ReplyStream, stream_replies};
 
+#[cfg(test)]
+#[path = "../test/handler/health.rs"]
+mod tests;
+
 /// The health service of a coordinator, whose context ends as it closes, before its ports stop.
 #[derive(Debug)]
 pub(crate) struct HealthService(CancellationToken);
