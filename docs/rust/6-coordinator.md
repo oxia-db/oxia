@@ -225,7 +225,8 @@ What the ported tests define (D5). Some things worth knowing beforehand:
     where Go's split elects them before that. Their data is safe by then: a majority of
     each child has all of it.
   - The copies of the children of a split that is given up are deleted, where Go leaves
-    them on the data servers.
+    them on the data servers. A data server that is down then keeps its copies: nothing
+    in the status tells of them any more.
 
 ## 4. Raft
 
@@ -434,6 +435,14 @@ shard's, so each has to look out for the other.
   make a controller for each, which has nothing to wait for.
 - **What the status stores of a split is as Go stores it**, so that a coordinator of
   either language goes on with a split that the other one started.
+- **The writes to the parent wait** from the freeze until a child leads: 0.1 to 0.6 s in
+  the runs of §5.11. If the leading coordinator dies in between, they wait for the next
+  one, which is up to 18 s with a Lease, as Go's. A coordinator that dies in another phase
+  delays the split, and no write.
+- **The automatic splits measure the disk space of a shard**, as Go's do. After a split,
+  each child still has the data of the other one on disk, until compactions drop it, which
+  took some members more than 3 minutes for 20 MB. A child that is still over the limit
+  after the cooldown, 5 minutes by default, is split again.
 
 ### 5.7 The calls to the data servers
 
