@@ -29,10 +29,10 @@ use oxia_proto::replication::Feature;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
-use crate::director::RoleCounts;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::role_counts::RoleCounts;
 use crate::traits::ShardLifecycle;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard};
 use crate::{

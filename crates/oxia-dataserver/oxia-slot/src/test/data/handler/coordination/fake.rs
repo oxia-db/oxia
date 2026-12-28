@@ -70,7 +70,7 @@ pub(super) struct FakeDirector(FakeShard);
 impl ShardDirector for FakeDirector {
     type Shard = FakeShard;
 
-    fn get(&self, _: i64, _: Option<Role>) -> Result<FakeShard, ShardError> {
+    fn get(&self, _: i64) -> Result<FakeShard, ShardError> {
         Ok(self.0.clone())
     }
 

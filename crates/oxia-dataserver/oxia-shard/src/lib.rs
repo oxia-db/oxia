@@ -46,13 +46,15 @@ pub mod error;
 mod handler;
 mod log;
 pub mod replication;
+mod role_counts;
 mod shard;
 mod state;
 mod status;
 mod traits;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
-pub use self::director::{Director, LeaderCount};
+pub use self::director::Director;
+pub use self::role_counts::LeaderCount;
 pub use self::shard::Shard;
 pub use self::state::fenced::FencedHead;
 pub use self::state::leader::{

@@ -18,9 +18,11 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
-use oxia_db::tests::poll_now;
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 
-use super::fixtures::{ASSIGNED, NAMESPACE, lead, simulate};
+use super::fixtures::{ASSIGNED, NAMESPACE, Sd, lead, simulate};
+use crate::ShardReader;
 use crate::error::ShardError;
 use crate::{
     INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardSession,
@@ -36,7 +38,7 @@ async fn test_shard_director_get_or_create_keeps_the_shard() {
         assert_eq!(shard.id(), 1);
 
         shard.new_term(Some(3), None).await.unwrap();
-        for same in [director.get(1, None), director.get_or_create(1, NAMESPACE)] {
+        for same in [director.get(1), director.get_or_create(1, NAMESPACE)] {
             assert!(same.unwrap().is_same(&shard));
         }
         assert_eq!(shard.get_status().await.unwrap().term, 3);
@@ -52,18 +54,19 @@ async fn test_shard_director_get_says_why_a_shard_is_not_here() {
     simulate(async |env| {
         let director = &env.director;
         director.get_or_create(1, NAMESPACE).unwrap();
-        for role in [None, Some(Role::Follower)] {
-            let error = director.get(2, role).unwrap_err();
+        // The first is assigned, and no call has made it yet
+        for id in [2, ASSIGNED] {
+            let error = director.get(id).unwrap_err();
             assert!(matches!(error, ShardError::NotMember), "{error}");
+            let error = director.get_leader(id).unwrap_err();
+            let role = Role::NotMember;
+            let not_leader = matches!(error, ShardError::NotLeader { role: r } if r == role);
+            assert!(not_leader, "{error}");
         }
-        let error = director.get(2, Some(Role::Leader)).unwrap_err();
-        let role = Role::NotMember;
-        let not_leader = matches!(error, ShardError::NotLeader { role: r } if r == role);
-        assert!(not_leader, "{error}");
 
         director.close().await;
-        for role in [None, Some(Role::Follower), Some(Role::Leader)] {
-            let error = director.get(2, role).unwrap_err();
+        for error in [director.get(2), director.get_leader(2)] {
+            let error = error.unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
         }
     })
@@ -78,11 +81,11 @@ async fn test_shard_director_makes_only_the_shards_of_its_slot() {
         let director = &env.director;
         let error = director.get_or_create(ASSIGNED, NAMESPACE).unwrap_err();
         assert!(matches!(error, ShardError::NotMember), "{error}");
-        director.get(ASSIGNED, None).unwrap_err();
+        director.get(ASSIGNED).unwrap_err();
 
         for _ in 0..2 {
             director.assign(ASSIGNED);
-            director.get(ASSIGNED, None).unwrap_err();
+            director.get(ASSIGNED).unwrap_err();
             let shard = director.get_or_create(ASSIGNED, NAMESPACE).unwrap();
             shard.delete(1).await.unwrap();
             director.remove(ASSIGNED);
@@ -93,52 +96,68 @@ async fn test_shard_director_makes_only_the_shards_of_its_slot() {
     .await;
 }
 
-/// A shard is given in the role that the call expects, or in any role to one that expects none. A
-/// client that expects a leader hears the role of the shard, which tells it where to go.
+/// A shard is given whatever its role. A client hears that from the shard as each of its calls starts, which
+/// tells it where to go, also from one that is closed.
 #[compio::test]
 async fn test_shard_director_get_checks_the_role() {
     simulate(async |env| {
         let director = &env.director;
         let shard = director.get_or_create(1, NAMESPACE).unwrap();
-        let check = |role| {
-            director.get(1, None).unwrap();
-            assert!(director.get(1, Some(role)).unwrap().is_same(&shard));
-            for other in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
-                if other == role {
-                    continue;
-                }
-                let error = director.get(1, Some(other)).unwrap_err();
-                let refused = match error {
-                    ShardError::NotLeader { role: r } => r == role && other == Role::Leader,
-                    ShardError::RoleInvalid { role: r } => r == role && other != Role::Leader,
-                    _ => false,
-                };
-                assert!(refused, "{other:?} of a {role:?}: {error}");
+        let check = async |role| {
+            assert!(director.get(1).unwrap().is_same(&shard));
+            let leader = director.get_leader(1).unwrap();
+            assert_eq!(leader.role(), role);
+            for refused in refusals(&leader).await {
+                let of_role = matches!(refused, ShardError::NotLeader { role: r } if r == role);
+                assert!(of_role, "{role:?}: {refused}");
             }
         };
-        check(Role::NotMember);
+        check(Role::NotMember).await;
         shard.new_term(Some(1), None).await.unwrap();
-        check(Role::Fenced);
+        check(Role::Fenced).await;
         let leadership = Leadership {
             term: 1,
             replication_factor: 1,
             ..Leadership::default()
         };
         shard.lead(leadership).await.unwrap();
-        check(Role::Leader);
+        assert_eq!(director.get(1).unwrap().role(), Role::Leader);
         shard.truncate(1, INVALID_OFFSET).await.unwrap();
-        check(Role::Follower);
+        check(Role::Follower).await;
 
-        // A closed one has no role, but is here for the late calls
+        // A closed one is here for the late calls
         shard.close().await;
-        for role in [Role::Fenced, Role::Follower, Role::Leader] {
-            let error = director.get(1, Some(role)).unwrap_err();
-            assert!(matches!(error, ShardError::Closed), "{error}");
+        for refused in refusals(&director.get(1).unwrap()).await {
+            assert!(matches!(refused, ShardError::Closed), "{refused}");
         }
-        assert!(director.get(1, None).unwrap().is_same(&shard));
         director.close().await;
     })
     .await;
+}
+
+/// What each call of a client hears from `shard`, which doesn't lead.
+async fn refusals(shard: &Sd) -> Vec<ShardError> {
+    let write = || puts(vec![put("a", "v")]);
+    let writes = stream::iter([Ok::<_, ShardError>(write())]);
+    let written = pin!(shard.write_stream(writes)).next().await.unwrap();
+    [
+        shard.write(write()).await.map(drop),
+        written.map(drop),
+        shard.read(&ReadRequestView::default()).await.map(drop),
+        shard.list(&ListRequestView::default()).await.map(drop),
+        shard
+            .range_scan(&RangeScanRequestView::default())
+            .await
+            .map(drop),
+        shard.sequence_updates(b"a").await.map(drop),
+        shard.notifications(None).await.map(drop),
+        shard.create_session(5_000, b"a").await.map(drop),
+        shard.keep_alive(1).await,
+        shard.close_session(1).await,
+    ]
+    .into_iter()
+    .map(Result::unwrap_err)
+    .collect()
 }
 
 /// A deleted shard stays, and refuses its calls, until the director forgets
@@ -150,12 +169,12 @@ async fn test_shard_director_remove_forgets_a_deleted_shard() {
         let shard = director.get_or_create(1, NAMESPACE).unwrap();
         shard.open(None).await.unwrap();
         shard.delete(-1).await.unwrap();
-        let deleted = director.get(1, None).unwrap();
+        let deleted = director.get(1).unwrap();
         let err = deleted.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         director.remove(1);
-        director.get(1, None).unwrap_err();
+        director.get(1).unwrap_err();
         director.assign(1);
 
         let new = director.get_or_create(1, NAMESPACE).unwrap();
@@ -182,7 +201,7 @@ async fn test_shard_director_close_closes_the_shards() {
         for _ in 0..2 {
             director.close().await;
             for shard in [&leading, &following, &unopened] {
-                let here = director.get(shard.id(), None).unwrap();
+                let here = director.get(shard.id()).unwrap();
                 for err in [
                     here.get_status().await.unwrap_err(),
                     here.open(None).await.unwrap_err(),

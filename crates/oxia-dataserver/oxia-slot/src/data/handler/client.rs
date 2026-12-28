@@ -104,11 +104,6 @@ impl<D: ShardDirector + 'static> ClientService<D> {
         }))
     }
 
-    /// The shard `id`, which leads.
-    fn leader(&self, id: i64) -> Result<D::Shard, ShardError> {
-        self.director.get(id, Some(Role::Leader))
-    }
-
     /// The status of `error`, of a call to `shard` that failed as `message` says, which is
     /// logged. The clients of a shard that another member leads get the leader that the
     /// assignments name: not those of one that has no leader yet, or whose writes are frozen
@@ -158,7 +153,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         check_keys(&request)?;
         let shard = require_shard(request.shard)?;
         let failed = |error| self.complain("Failed to perform write operation", shard, error);
-        let leader = self.leader(shard).map_err(failed)?;
+        let leader = self.director.get_leader(shard).map_err(failed)?;
         let written = leader.write(request).await.map_err(failed)?;
         let response = written.await.map_err(failed)?;
         Ok(Response::new(response.encode_to_bytes()))
@@ -184,28 +179,33 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             // once, so that a client may send them all before it reads the first
             MAX_WRITE_STREAM_PENDING_WRITES,
             |requests, replies| async move {
-                let failed = "Failed to perform write operation";
-                let leader = service.leader(shard);
-                let leader = leader.map_err(|error| service.complain(failed, shard, error))?;
+                let message = "Failed to perform write operation";
+                let leader = service.director.get_leader(shard);
+                let leader = leader.map_err(|error| service.complain(message, shard, error))?;
                 let requests = stream::try_unfold(requests, async |mut requests| {
-                    let request = requests.next().await?;
+                    let request = requests.next().await.map_err(ShardError::from)?;
                     request.as_ref().map_or(Ok(()), check_keys)?;
-                    Ok::<_, Status>(request.map(|request| (request, requests)))
+                    Ok::<_, WritingFailed>(request.map(|request| (request, requests)))
                 });
                 let mut responses = pin!(leader.write_stream(requests));
                 let writing = async {
                     while let Some(response) = responses.try_next().await? {
-                        replies.send(response.encode_to_vec()).await?;
+                        let sent = replies.send(response.encode_to_vec()).await;
+                        sent.map_err(ShardError::from)?;
                     }
                     Ok(())
                 };
                 let written = tokio::select! {
                     biased;
                     // The other may wait for a write that no follower takes
-                    () = replies.client_gone() => Err(ClientGone.into()),
+                    () = replies.client_gone() => Err(ShardError::from(ClientGone).into()),
                     written = writing => written,
                 };
-                written.map_err(|error: Status| complain(failed, error))
+                written.map_err(|error| match error {
+                    WritingFailed::Request(status) => complain(message, status),
+                    // It may not lead, and the client then hears who does
+                    WritingFailed::Shard(error) => service.complain(message, shard, error),
+                })
             },
         );
         Ok(Response::new(written))
@@ -221,7 +221,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             let request = request.reborrow();
             let shard = require_shard(request.shard)?;
             let read: Result<(), ShardError> = async {
-                let leader = service.leader(shard)?;
+                let leader = service.director.get_leader(shard)?;
                 let mut gets = leader.read(request).await?;
                 let rest = ReadResponse::default();
                 let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
@@ -247,7 +247,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             let request = request.reborrow();
             let shard = require_shard(request.shard)?;
             let listed: Result<(), ShardError> = async {
-                let leader = service.leader(shard)?;
+                let leader = service.director.get_leader(shard)?;
                 let mut keys = leader.list(request).await?;
                 // The responses say whether they include the end that the request asks for
                 let rest = ListResponse {
@@ -277,7 +277,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             let request = request.reborrow();
             let shard = require_shard(request.shard)?;
             let scanned: Result<(), ShardError> = async {
-                let leader = service.leader(shard)?;
+                let leader = service.director.get_leader(shard)?;
                 let mut records = leader.range_scan(request).await?;
                 let rest = RangeScanResponse {
                     end_inclusive: records.is_end_inclusive(),
@@ -312,7 +312,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             let shard = request.shard;
             tracing::debug!(shard, "Get sequence update request");
             let served: Result<(), ShardError> = async {
-                let leader = service.leader(shard)?;
+                let leader = service.director.get_leader(shard)?;
                 let mut last_keys = leader.sequence_updates(request.key).await?;
                 let mut response = GetSequenceUpdatesResponse::default();
                 while let Some(key) = last_keys.next().await {
@@ -341,7 +341,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
             let shard = request.shard;
             tracing::debug!(shard, "Get notifications");
             let served: Result<(), ShardError> = async {
-                let leader = service.leader(shard)?;
+                let leader = service.director.get_leader(shard)?;
                 let after = request.start_offset_exclusive;
                 let mut notifications = leader.notifications(after).await?;
                 loop {
@@ -364,7 +364,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         let request = request.get_ref().reborrow();
         let (shard, timeout_ms) = (request.shard, request.session_timeout_ms);
         let failed = |error| self.complain("Failed to create session", shard, error);
-        let leader = self.leader(shard).map_err(failed)?;
+        let leader = self.director.get_leader(shard).map_err(failed)?;
         let created = leader.create_session(timeout_ms, request.client_identity);
         let response = CreateSessionResponse {
             session_id: created.await.map_err(failed)?,
@@ -380,7 +380,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         let request = request.get_ref().reborrow();
         let (shard, session) = (request.shard, request.session_id);
         tracing::debug!(shard, session, "Session keep alive");
-        let kept = async { self.leader(shard)?.keep_alive(session).await }.await;
+        let kept = async { self.director.get_leader(shard)?.keep_alive(session).await }.await;
         kept.map_err(|error| self.complain("Failed to listen to heartbeats", shard, error))?;
         Ok(Response::new(
             KeepAliveResponse::default().encode_to_bytes(),
@@ -393,7 +393,13 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
     ) -> Result<Response<Bytes>, Status> {
         let request = request.get_ref().reborrow();
         let (shard, session) = (request.shard, request.session_id);
-        let closed = async { self.leader(shard)?.close_session(session).await }.await;
+        let closed = async {
+            self.director
+                .get_leader(shard)?
+                .close_session(session)
+                .await
+        }
+        .await;
         closed.map_err(|error| match error {
             ShardError::SessionNotFound => Status::from(error),
             error => self.complain("Failed to close session", shard, error),
@@ -401,6 +407,26 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         Ok(Response::new(
             CloseSessionResponse::default().encode_to_bytes(),
         ))
+    }
+}
+
+/// Why a stream of writes ended before its last response.
+enum WritingFailed {
+    /// A request of the client isn't valid, or its stream failed.
+    Request(Status),
+    /// The shard refused a write, or the client is gone.
+    Shard(ShardError),
+}
+
+impl From<Status> for WritingFailed {
+    fn from(status: Status) -> Self {
+        WritingFailed::Request(status)
+    }
+}
+
+impl From<ShardError> for WritingFailed {
+    fn from(error: ShardError) -> Self {
+        WritingFailed::Shard(error)
     }
 }
 

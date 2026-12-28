@@ -34,7 +34,6 @@ use oxia_proto::replication::{
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::error::ShardError;
 use oxia_shard::{
     FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, ShardControl,
     ShardDirector,
@@ -167,16 +166,9 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             }),
         };
         let added = async {
-            // Only the leader takes the call, as with Go's `GetLeader`: it is refused for that if the shard
-            // isn't here. In another role, the shard refuses it itself, once it has checked its term: a
-            // call of an earlier one isn't to be tried again
-            let leader = self.slot_ctx.local().director.get(shard, None);
-            let leader = leader.map_err(|error| match error {
-                ShardError::NotMember => ShardError::NotLeader {
-                    role: Role::NotMember,
-                },
-                error => error,
-            })?;
+            // In another role, the shard refuses it once it has checked its term: a call of an earlier one
+            // isn't to be tried again
+            let leader = self.slot_ctx.local().director.get_leader(shard)?;
             leader.add_follower(new_follower).await
         };
         added.await.inspect_err(|error| {
@@ -197,13 +189,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
         tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
         let removed = async {
-            let leader = self.slot_ctx.local().director.get(shard, None);
-            let leader = leader.map_err(|error| match error {
-                ShardError::NotMember => ShardError::NotLeader {
-                    role: Role::NotMember,
-                },
-                error => error,
-            })?;
+            let leader = self.slot_ctx.local().director.get_leader(shard)?;
             leader.remove_observer(term, &follower, target_shard).await
         };
         removed.await.inspect_err(|error| {
@@ -220,13 +206,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let (shard, term, frozen) = (request.shard, request.term, request.frozen);
         tracing::info!(shard, term, frozen, "Received FreezeShard request");
         let head_offset = async {
-            let leader = self.slot_ctx.local().director.get(shard, None);
-            let leader = leader.map_err(|error| match error {
-                ShardError::NotMember => ShardError::NotLeader {
-                    role: Role::NotMember,
-                },
-                error => error,
-            })?;
+            let leader = self.slot_ctx.local().director.get_leader(shard)?;
             leader.freeze(term, frozen).await
         };
         let head_offset = head_offset
@@ -271,7 +251,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// The status of the shard, whatever its role.
     async fn get_status(&self, request: Request<RequestView<GetStatusRequest>>) -> Answer {
         let request = request.get_ref().reborrow();
-        let shard = self.slot_ctx.local().director.get(request.shard, None)?;
+        let shard = self.slot_ctx.local().director.get(request.shard)?;
         let status = shard.get_status().await?;
         let serving_status = match status.role {
             Role::NotMember => ServingStatus::NOT_MEMBER,

@@ -79,7 +79,7 @@ async fn test_shard_placement_asks_until_the_shard_is_made() {
         assert!(poll_now(second.as_mut()).is_pending());
         drop(held);
         assert_eq!((first.await, second.await), (here, here));
-        assert!(director.get(1, None).is_err());
+        assert!(director.get(1).is_err());
         assert_eq!(recall(1), Lookup::Miss);
 
         let made = director.get_or_create(1, NAMESPACE).unwrap();
@@ -90,11 +90,11 @@ async fn test_shard_placement_asks_until_the_shard_is_made() {
         assert_eq!(recall(1), Lookup::Miss);
         for may_assign in [false, true] {
             assert_eq!(resolve(&placement, 1, may_assign).await.await, here);
-            assert!(director.get(1, None).is_err());
+            assert!(director.get(1).is_err());
         }
         // Another shard goes to the other slot, and leaves nothing here
         assert_eq!(open(2).await.await, Some(SlotId::new(1)));
-        assert!(director.get(2, None).is_err());
+        assert!(director.get(2).is_err());
     };
     on_data_slot(Start::Bound, check, stop).await;
 }
@@ -116,7 +116,7 @@ async fn test_shard_placement_remembers_the_other_slots() {
         assert_eq!(recall(2), Lookup::Miss);
         assert_eq!(open(2).await.await, Some(SlotId::new(1)));
         assert_eq!(recall(2), Lookup::Slot(SlotId::new(1)));
-        assert!(slot_ctx.local().director.get(2, None).is_err());
+        assert!(slot_ctx.local().director.get(2).is_err());
         // Another port of the slot asks by itself
         let other = ShardPlacement::new(slot_ctx.clone());
         assert_eq!(other.lookup(RouteKey::from(2)), Lookup::Miss);

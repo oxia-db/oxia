@@ -104,14 +104,14 @@ async fn test_internal_calls_for_a_shard_that_is_not_here() {
                 "{path}"
             );
         }
-        assert!(env.director.get(1, None).is_err());
+        assert!(env.director.get(1).is_err());
         env.director.close().await;
         for (path, message) in calls {
             let status = env.answer(path, &message).await.expect_err(path);
             let expected = Some(ProtocolError::ResourceUnavailable);
             assert_eq!(ProtocolError::from_status(&status), expected, "{path}");
         }
-        assert!(env.director.get(1, None).is_err());
+        assert!(env.director.get(1).is_err());
     })
     .await;
 }

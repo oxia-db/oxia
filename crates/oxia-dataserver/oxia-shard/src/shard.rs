@@ -30,11 +30,11 @@ use oxia_metrics::{
 use roble::Fs;
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::director::RoleCounts;
 use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::role_counts::RoleCounts;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
@@ -168,7 +168,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Closes the shard, as the server shuts down, and waits until its files are closed. One that fails
     /// to close is logged, and is closed all the same.
     ///
-    /// Closing it again does nothing, but waits for the first close. One that is dropped halfway, as the slot drops
+    /// Closing it again does nothing, but waits for the first close, unless both come at the same time: the second
+    /// can then return before the files are closed. One that is dropped halfway, as the slot drops
     /// its shutdown once its grace is over, leaves the rest to the next one, or has begun to close the files,
     /// which goes on to its end.
     pub async fn close(&self) {

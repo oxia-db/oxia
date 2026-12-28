@@ -29,7 +29,8 @@ use crate::{
 
 /// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It
 /// has the control of the shard first, one after the other, in the order in which they came, and calls the state
-/// that the shard is in then. What is the same in every state is here. Those that only a leader takes go to it at once.
+/// that the shard is in then. What is the same in every state is here. Those that only a leader takes go to it
+/// at once.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F, R> {
     fn role(&self) -> Role {
         let state = self.inner.state.borrow();

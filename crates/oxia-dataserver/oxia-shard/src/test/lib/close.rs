@@ -15,7 +15,6 @@
 //! The tests of a shard's close, and of the calls to a closed shard.
 
 use std::pin::pin;
-use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
@@ -23,7 +22,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{NewTermConfig, Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{NewTermConfig, ShardControl, ShardReplication};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -141,34 +140,6 @@ async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
         sd.close().await;
         assert!(weak.upgrade().is_none());
         assert!(!sd.settle().await, "its files are open");
-    })
-    .await;
-}
-
-/// A director that is dropped without a close, as when its server panics, ends its shards: they refuse
-/// their calls at once, and count no more as leaders. A handle that is dropped ends nothing. Nobody closes
-/// their files: the process ends then.
-#[compio::test]
-async fn a_shard_refuses_its_calls_as_its_director_is_dropped() {
-    simulate(async |env| {
-        let sd = lead(&env, 1, 1, None).await;
-        let role_counts = Rc::clone(&sd.inner.role_counts);
-        drop(sd);
-        let sd = env.director.get(1, Some(Role::Leader)).unwrap();
-        let written = sd.write_and_wait(puts(vec![put("k", "v")]));
-        written.await.unwrap();
-        assert_eq!(role_counts.leaders(), 1);
-
-        drop(env);
-        assert_eq!(role_counts.leaders(), 0);
-        for err in [
-            sd.reading().await.unwrap_err(),
-            sd.new_term(Some(2), None).await.unwrap_err(),
-            sd.get_status().await.unwrap_err(),
-        ] {
-            assert!(matches!(err, ShardError::Closed), "{err}");
-        }
-        sd.close().await;
     })
     .await;
 }

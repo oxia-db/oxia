@@ -53,7 +53,7 @@ async fn test_ctl_slot_find_places_a_new_shard_once() {
                 let owner = open(slot_ctx, shard).await;
                 answers.lock().unwrap().push((shard, owner));
                 let is_here = owner == Some(slot_ctx.id().index() as u32);
-                let made = slot_ctx.local().director.get(shard, None).is_ok();
+                let made = slot_ctx.local().director.get(shard).is_ok();
                 assert_eq!(made, is_here);
             }
         },
@@ -74,7 +74,7 @@ async fn test_ctl_slot_find_creates_nothing_for_other_calls() {
         async |slot_ctx, steps| {
             let find = || find_slot(slot_ctx, 1, false);
             assert_eq!(find().await, None);
-            assert!(slot_ctx.local().director.get(1, None).is_err());
+            assert!(slot_ctx.local().director.get(1).is_err());
             steps.wait().await;
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
@@ -109,8 +109,8 @@ async fn test_ctl_slot_left_keeps_the_slot_of_the_shard() {
             steps.wait().await;
             assert_eq!(open(slot_ctx, 1).await, Some(0));
             steps.wait().await;
-            assert_eq!(director.get(1, None).is_ok(), is_first);
-            assert!(director.get(3, None).is_err());
+            assert_eq!(director.get(1).is_ok(), is_first);
+            assert!(director.get(3).is_err());
             // The calls for it still come there
             let found = find_slot(slot_ctx, 3, false).await;
             assert_eq!(found, Some(SlotId::new(0)));
@@ -132,7 +132,7 @@ async fn test_ctl_slot_assigns_a_shard_away_from_the_leaders() {
             }
             assert_eq!(open(slot_ctx, 1).await, Some(0));
             assert_eq!(open(slot_ctx, 2).await, Some(1));
-            let led = slot_ctx.local().director.get(1, None).unwrap();
+            let led = slot_ctx.local().director.get(1).unwrap();
             led.new_term(Some(1), None).await.unwrap();
             let leadership = Leadership {
                 term: 1,
@@ -213,8 +213,8 @@ async fn test_ctl_slot_lead_initial_shards() {
                 state.assignments.changed().await;
             }
             for shard in 0..3 {
-                let led = state.director.get(shard, Some(Role::Leader));
-                assert_eq!(led.is_ok(), shard % 2 == id);
+                let led = state.director.get(shard).map(|shard| shard.role());
+                assert_eq!(led.ok(), (shard % 2 == id).then_some(Role::Leader));
                 let slot = find_slot(slot_ctx, shard, false).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
             }
@@ -235,7 +235,7 @@ async fn test_ctl_slot_lead_initial_shards() {
             // A shard at the last term can't lead again
             steps.wait().await;
             if id == 1 {
-                let shard = state.director.get(1, None).unwrap();
+                let shard = state.director.get(1).unwrap();
                 shard.new_term(Some(i64::MAX), None).await.unwrap();
                 let error = lead(slot_ctx, 3).await.unwrap_err();
                 assert!(error.to_string().starts_with("failed to lead shard 1: "));
@@ -255,8 +255,8 @@ async fn test_ctl_slot_leads_one_initial_shard_at_least() {
             if slot_ctx.id() == SlotId::new(0) {
                 lead(slot_ctx, 0).await.unwrap();
                 let director = &slot_ctx.local().director;
-                assert!(director.get(0, Some(Role::Leader)).is_ok());
-                assert!(director.get(1, None).is_err());
+                assert_eq!(director.get(0).unwrap().role(), Role::Leader);
+                assert!(director.get(1).is_err());
             }
         },
         async |ctl| {

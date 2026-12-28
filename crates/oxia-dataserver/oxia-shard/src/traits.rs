@@ -408,20 +408,29 @@ pub trait ShardDirector {
     /// What it holds: a handle, whose clones are the same shard.
     type Shard: ShardWriter + ShardReader + ShardSession + ShardControl + ShardReplication + Clone;
 
-    /// The shard `id`, which must have the role `role`, if one is given.
-    ///
-    /// A call of a client gives the leader's, and hears at once that the client has to go
-    /// elsewhere. The calls that change the shard give none: it takes them in their order, and
-    /// checks its role as each of them starts.
+    /// The shard `id`, whatever its role: it checks that itself as each call starts.
     ///
     /// # Errors
     ///
-    /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
-    /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
-    /// - [`ShardError::RoleInvalid`]: `role` is another one, which the shard doesn't have.
-    /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
-    ///   closed, for a call with a role.
-    fn get(&self, id: i64, role: Option<Role>) -> Result<Self::Shard, ShardError>;
+    /// - [`ShardError::NotMember`]: the slot doesn't run the shard, or no call has made it yet.
+    /// - [`ShardError::Closed`]: the same, and the server closes.
+    fn get(&self, id: i64) -> Result<Self::Shard, ShardError>;
+
+    /// The shard `id`, for a call that only a leader takes, as Go's `GetLeader`. It refuses the call itself if it
+    /// doesn't lead, and one that isn't here is no leader either.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the slot doesn't run the shard, or no call has made it yet.
+    /// - [`ShardError::Closed`]: the same, and the server closes.
+    fn get_leader(&self, id: i64) -> Result<Self::Shard, ShardError> {
+        self.get(id).map_err(|error| match error {
+            ShardError::NotMember => ShardError::NotLeader {
+                role: Role::NotMember,
+            },
+            error => error,
+        })
+    }
 
     /// The slot has the shard `id`: from now on, until it is [forgotten](Self::remove), a call may make it
     /// here. The table of the server says so, as a shard never runs on two slots.

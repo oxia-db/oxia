@@ -90,11 +90,11 @@ async fn test_data_slot_forgets_a_deleted_shard() {
         waited.unwrap_err();
         // Its files are gone, and it refuses the calls
         assert!(shard.get_status().await.is_err());
-        assert!(director.get(1, None).is_ok());
+        assert!(director.get(1).is_ok());
 
         drop(held);
         deleting.await;
-        assert!(director.get(1, None).is_err());
+        assert!(director.get(1).is_err());
         assert_eq!(find_slot(slot_ctx, 1, false).await, Some(SlotId::new(0)));
     };
     on_data_slot(Start::Bound, check, stop).await;
@@ -183,14 +183,14 @@ async fn test_data_slot_shuts_down() {
         // They close
         assert!(poll_now(changed).is_ready());
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
-        let closed = state.director.get(1, None).unwrap();
+        let closed = state.director.get(1).unwrap();
         let error = closed.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
         // The ctl slot places it here, and the call for it doesn't have the slot serve again
         assert_eq!(find_slot(slot_ctx, 2, true).await, Some(SlotId::new(0)));
         let error = state.director.get_or_create(2, NAMESPACE).unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
-        assert!(state.director.get(2, None).is_err());
+        assert!(state.director.get(2).is_err());
         assert_eq!(find_slot(slot_ctx, 2, false).await, Some(SlotId::new(0)));
         assert!(state.tasks.is_closing());
         // It gives no answer: the ctl slot takes it for one that has stopped

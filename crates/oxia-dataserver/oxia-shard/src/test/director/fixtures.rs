@@ -14,7 +14,6 @@
 
 //! The director of a slot that the tests run on, and what fills its shards.
 
-use crate::director::RoleCounts;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -155,17 +154,10 @@ pub fn new_director<F: Fs>(
     Rc::new(director)
 }
 
-impl RoleCounts {
-    /// How many shards the slot says to lead.
-    pub(crate) fn leaders(&self) -> usize {
-        self.leaders.get()
-    }
-}
-
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// How many shards the slot says to lead.
     pub(crate) fn leaders(&self) -> usize {
-        self.role_counts.leaders()
+        self.role_counts.leaders.get()
     }
 
     pub fn databases(&self) -> &Factory<F> {

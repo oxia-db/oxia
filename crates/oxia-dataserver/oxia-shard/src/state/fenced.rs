@@ -205,8 +205,8 @@ async fn head<F: Fs + 'static, R: ReplicationProvider + 'static>(
     })
 }
 
-/// Fences the shard of `storage`, whose state has closed, in `term`, or in the next one without it, with
-/// `config`: the call of the [`Shard`] checked both.
+/// Fences the shard of `storage`, whose state has closed, in `term`, with `config`. The call of the [`Shard`]
+/// checked both, and has numbered the term if its caller didn't, so there always is one.
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
@@ -236,9 +236,8 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         // The member still knows what its leaders told it
         storage.commit.hear(heard);
     }
-    let next = storage.db.reader().term().number + 1;
     let recorded = Term {
-        number: term.unwrap_or(next),
+        number: term.expect("the shard numbers the term"),
         config: TermConfig::of_new_term(config),
     };
     if let Err(error) = storage.db.set_term(&recorded, now_millis()).await {
