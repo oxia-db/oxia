@@ -14,3 +14,14 @@
 
 //! The provider on Kubernetes, as Go's `metadata/provider/kubernetes`: a `ConfigMap` for each document,
 //! and the Lease of the coordinator that leads.
+//!
+//! It talks to the API server over plain HTTP, as the service account of its pod ([`ApiServer`]).
+
+mod api_server;
+mod client;
+mod objects;
+#[cfg(test)]
+#[path = "../test/kubernetes/mod.rs"]
+mod tests;
+
+pub use self::api_server::ApiServer;
