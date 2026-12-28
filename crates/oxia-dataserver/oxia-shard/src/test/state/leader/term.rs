@@ -15,6 +15,7 @@
 //! The tests of the changes of term and of role.
 
 use crate::log::tests::entry_at;
+use crate::tests::files::close_files;
 use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
@@ -621,7 +622,8 @@ async fn test_leader_controller_become_leader_fails_when_the_features_cant_be_en
         assert!(matches!(err, ShardError::LogFailed(_)), "{err}");
         assert_eq!((shard.role(), shard.term().await), (Role::Fenced, 1));
         assert_eq!(new_term(&shard, 2).await.unwrap().commit_offset, 5);
-        shard.close().await;
+        let (log, db, _) = shard.close_state().await;
+        let _ = close_files(log, db).await;
     })
     .await;
 }

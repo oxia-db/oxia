@@ -1,0 +1,322 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of a snapshot that loads beside the shard, while that goes on, and of what it finds as it takes
+//! its place. Not in the Go tests: there, the first chunk takes the place of the log and the database.
+
+use std::path::Path;
+use std::pin::pin;
+use std::time::Duration;
+
+use buffa::Message;
+use oxia_db::kvstore::tests::DirFs;
+use oxia_db::tests::{poll_now, put, puts, record_term, write_entry};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_proto::replication::SnapshotChunk;
+use oxia_rt::{JoinHandle, spawn};
+use oxia_stream::LocalClient;
+use roble::Fs;
+
+use super::fixtures::*;
+use crate::error::ShardError;
+use crate::{Role, ShardControl, ShardReplication};
+
+/// A snapshot under way, whose leader has sent its first chunk, and has the others.
+struct Loading {
+    leader: LocalClient,
+    others: Vec<SnapshotChunk>,
+    installing: JoinHandle<Result<(), ShardError>>,
+}
+
+impl Loading {
+    /// The install number `n` of the server, of the snapshot `chunks` of the leader of `term`.
+    async fn start(env: &Env, fc: &Fc<DirFs>, n: u32, term: i64, chunks: &[SnapshotChunk]) -> Self {
+        let (leader, requests, replies) = LocalClient::open(AHEAD);
+        let installing = spawn({
+            let fc = fc.clone();
+            async move { fc.install_snapshot(term, None, requests, replies).await }
+        });
+        let (first, others) = chunks.split_first().unwrap();
+        leader.send(first.encode_to_vec()).await;
+        env.eventually(async || has_files(env, n).await).await;
+        Loading {
+            leader,
+            others: others.to_vec(),
+            installing,
+        }
+    }
+
+    /// The leader sends the others, and the shard answers.
+    async fn finish(self) -> Result<(), ShardError> {
+        for chunk in self.others {
+            self.leader.send(chunk.encode_to_vec()).await;
+        }
+        self.leader.finish().await;
+        self.installing.await.unwrap()
+    }
+}
+
+/// Whether the install number `n` of the server has files on disk, beside the database.
+async fn has_files(env: &Env, n: u32) -> bool {
+    let staged = format!("data/snapshots/shard-{SHARD}/install-{n}");
+    let files = env.fs.list(Path::new(&staged)).await;
+    files.is_ok_and(|files| !files.is_empty())
+}
+
+/// The snapshot of the leader of `term`, once it has applied the entries of `offsets` too.
+async fn chunks_after(env: &Env, term: i64, offsets: std::ops::Range<i64>) -> Vec<SnapshotChunk> {
+    let mut db = env.open_leader_db().await;
+    for offset in offsets {
+        let key = format!("key-{offset}");
+        let entry = write_entry(offset, puts(vec![put(key, format!("value-{offset}"))]));
+        apply(&mut db, &entry).await;
+    }
+    let config = TermConfig::default();
+    let recorded = record_term(&mut db, term, &config, 0);
+    recorded.await.unwrap();
+    db.close().await.unwrap();
+    env.leader_chunks(term).await
+}
+
+fn assert_outdated(installed: Result<(), ShardError>, at: i64) {
+    let err = installed.unwrap_err();
+    assert!(
+        matches!(err, ShardError::SnapshotOutdated { offset } if offset == at),
+        "{err}"
+    );
+}
+
+/// The leader gave up on a snapshot, and sent the next one, which holds more. The first one is of the same term,
+/// and would take the member back: the leader counts on what the member told it since.
+#[compio::test]
+async fn a_snapshot_that_is_late_does_not_replace_the_next_one() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let first = chunks_after(&env, 1, 0..5).await;
+        let next = chunks_after(&env, 1, 5..8).await;
+        let late = Loading::start(&env, &fc, 1, 1, &first).await;
+        env.install_snapshot(&fc, &next).await.unwrap();
+
+        assert_outdated(late.finish().await, 4);
+        assert!(!has_files(&env, 1).await);
+        assert_eq!(
+            (fc.settled_role().await, fc.applied_offset().await),
+            (Role::Follower, 7)
+        );
+        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+        fc.close().await;
+    })
+    .await;
+}
+
+/// The same with entries after the next snapshot, which the member acknowledged, and hasn't applied: the leader
+/// may have committed them with its ack.
+#[compio::test]
+async fn a_snapshot_that_is_late_does_not_drop_entries_of_its_term() {
+    for with_next in [true, false] {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let chunks = chunks_after(&env, 1, 0..5).await;
+            if !with_next {
+                // Its log has the entries up to there: the snapshot was for nothing
+                env.append_uncommitted_entries(&fc, 5).await;
+            }
+            let late = Loading::start(&env, &fc, 1, 1, &chunks).await;
+            if with_next {
+                env.install_snapshot(&fc, &chunks).await.unwrap();
+            }
+            let stream = env.append_entries(&fc, 1);
+            for offset in 5..8 {
+                let append = add_request(1, offset, &[("a", "v")], INVALID_OFFSET);
+                stream.add_request(append).await;
+                assert_eq!(stream.get_response().await, offset);
+            }
+            stream.end().await.unwrap();
+
+            assert_outdated(late.finish().await, 4);
+            let status = get_status(&fc).await.unwrap();
+            assert_eq!((status.role, status.head_offset), (Role::Follower, 7));
+            fc.close().await;
+        })
+        .await;
+    }
+}
+
+/// While a stream of the leader is open, no snapshot takes its place, whatever it holds.
+#[compio::test]
+async fn a_snapshot_does_not_take_its_place_under_a_stream() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let late = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+
+        let err = late.finish().await.unwrap_err();
+        assert!(matches!(err, ShardError::StreamAlreadyOpen), "{err}");
+        stream.end().await.unwrap();
+        fc.close().await;
+    })
+    .await;
+}
+
+/// Entries of an earlier term past the snapshot go: the leader of the term doesn't have them.
+#[compio::test]
+async fn a_snapshot_replaces_entries_of_an_earlier_term() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 9).await;
+        new_term(&fc, 2).await.unwrap();
+        let chunks = chunks_after(&env, 2, 0..5).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(get_status(&fc).await.unwrap().head_offset, 4);
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A new term doesn't wait for a snapshot of the term before, nor does a stream, which a leader whose log still
+/// has every entry tries. The snapshot is refused once it is whole, and its files go.
+#[compio::test]
+async fn a_later_term_refuses_a_snapshot_that_loads() {
+    // The leader says its term, or only its chunks do
+    for said in [1, INVALID_TERM] {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let chunks = chunks_after(&env, 1, 0..5).await;
+            let loading = Loading::start(&env, &fc, 1, said, &chunks).await;
+            let fenced = oxia_rt::timeout(Duration::from_secs(10), new_term(&fc, 2)).await;
+            let fenced = fenced.expect("it waits for the snapshot").unwrap();
+            assert_eq!(head(&fenced), (INVALID_TERM, INVALID_OFFSET));
+
+            let err = loading.finish().await.unwrap_err();
+            match said {
+                INVALID_TERM => assert!(matches!(err, ShardError::StreamEnded), "{err}"),
+                _ => assert!(
+                    matches!(
+                        err,
+                        ShardError::TermInvalid {
+                            term: 1,
+                            current: 2
+                        }
+                    ),
+                    "{err}"
+                ),
+            }
+            assert!(!has_files(&env, 1).await);
+            assert_eq!(
+                (fc.settled_role().await, fc.term().await),
+                (Role::Fenced, 2)
+            );
+            fc.close().await;
+        })
+        .await;
+    }
+}
+
+/// A member without a term takes the snapshot of any leader. One that got an earlier term meanwhile, from a
+/// coordinator that is late, doesn't.
+#[compio::test]
+async fn a_member_without_a_term_that_gets_another_one_refuses_the_snapshot() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        let chunks = chunks_after(&env, 5, 0..5).await;
+        let loading = Loading::start(&env, &fc, 1, 5, &chunks).await;
+        assert_eq!(new_term(&fc, 3).await.unwrap().term, 3);
+        let err = loading.finish().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::TermInvalid {
+                    term: 5,
+                    current: 3
+                }
+            ),
+            "{err}"
+        );
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A deletion ends the snapshots that load, and waits until their files are gone: the next shard of this id has
+/// its files there.
+#[compio::test]
+async fn a_deletion_waits_until_the_files_of_the_snapshots_are_gone() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let first = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let second = Loading::start(&env, &fc, 2, 1, &chunks).await;
+        let deleted = oxia_rt::timeout(Duration::from_secs(10), fc.delete(1)).await;
+        deleted.expect("it waits for the leader").unwrap();
+        for (loading, n) in [(first, 1), (second, 2)] {
+            assert!(!has_files(&env, n).await);
+            let err = loading.installing.await.unwrap().unwrap_err();
+            assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+        }
+        assert_eq!(env.open().await.term().await, INVALID_TERM);
+    })
+    .await;
+}
+
+/// The close waits for a snapshot that takes its place, and closes the files that the shard has then: they open
+/// again.
+#[compio::test]
+async fn a_shard_that_closes_as_a_snapshot_takes_its_place_closes_its_files() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        // The database waits for it as it closes
+        let using = fc.db().await.unwrap();
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let mut finishing = pin!(loading.finish());
+        let taking = oxia_rt::timeout(Duration::from_millis(100), finishing.as_mut()).await;
+        taking.expect_err("it doesn't wait for the reader");
+        let mut closing = pin!(fc.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+        drop(using);
+        tokio::join!(closing, finishing).1.ok();
+
+        let fc = env.open().await;
+        assert_eq!((fc.term().await, fc.applied_offset().await), (1, 4));
+        assert_eq!(read_value(&fc, "key-3").await.as_deref(), Some("value-3"));
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A member that got the range of a split child since doesn't take a snapshot that has all of the parent.
+#[compio::test]
+async fn a_snapshot_without_the_range_of_the_child_is_refused() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let stream = env.append_entries_of(&fc, 1, split_test_range());
+        stream.end().await.unwrap();
+        assert_outdated(loading.finish().await, 4);
+        fc.close().await;
+    })
+    .await;
+}

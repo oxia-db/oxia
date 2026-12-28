@@ -177,9 +177,10 @@ async fn a_change_has_its_turn_before_a_later_term_that_fails() {
         let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
         assert!(poll_now(truncating.as_mut()).is_pending());
         let mut fencing = pin!(sd.new_term(Some(2), None));
+        // Nothing of the truncation of an empty log needs this disk
+        env.fs.fail_at(1);
         assert!(poll_now(fencing.as_mut()).is_pending());
         assert_eq!(truncating.await.unwrap(), INVALID_OFFSET);
-        env.fs.fail_at(1);
         let err = fencing.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         env.fs.stop_failing();

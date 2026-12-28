@@ -13,7 +13,6 @@
 // limitations under the License.
 //! The leader of a shard: what it has, and the calls to it that change the shard, or that only it takes.
 
-use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -29,6 +28,7 @@ use super::session::Sessions;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::apply_committed::ApplyWorker;
 use crate::state::delete;
 use crate::state::fenced::{fence, truncate};

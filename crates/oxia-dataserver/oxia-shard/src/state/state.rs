@@ -36,7 +36,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use enum_dispatch::enum_dispatch;
-use oxia_db::{INVALID_TERM, feature};
+use oxia_db::{Database, DatabaseReader, INVALID_TERM, feature};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -171,13 +171,14 @@ pub(crate) async fn delete<F: Fs + 'static, R: ReplicationProvider + 'static>(
     tracing::info!(
         namespace = shard.inner.namespace,
         shard = shard.inner.id,
+        term = storage.db.reader().term().number,
         "Deleting shard"
     );
     // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
     // it adds this member again, would take them for the new one, caught up
     shard.become_closed();
     // The snapshots that load write nothing where the next shard of this id has its files
-    shard.inner.loads.close().await;
+    shard.close_loads().await;
     let deleted = storage.delete().await;
     deleted.map_err(|error| error.change_failed("delete shard failed"))?;
     shard.inner.tasks.ctx().cancel();

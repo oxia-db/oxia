@@ -13,7 +13,6 @@
 // limitations under the License.
 //! A shard without a term, [`NotMember`].
 
-use crate::state::ShardLifecycle;
 use std::cell::Cell;
 
 use oxia_async::Promise;
@@ -24,6 +23,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::state::{check_delete, check_new_term};
 use crate::state::storage::Storage;
 use crate::state::{delete, fence};

@@ -477,6 +477,9 @@ async fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
         std::fs::set_permissions(&shards, writable).unwrap();
         let fenced = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&fenced), (INVALID_TERM, 99));
+        // The deletion that failed ended the snapshots of then, not those of now
+        let chunks = env.snapshot_chunks(2).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
         fc.close().await;
     })
     .await;

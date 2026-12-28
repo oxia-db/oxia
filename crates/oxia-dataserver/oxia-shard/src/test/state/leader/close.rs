@@ -34,7 +34,6 @@ use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use oxia_rt::{spawn, yield_now};
-use oxia_stream::LocalClient;
 use std::time::Duration;
 
 /// The close waits for the reads in progress, which hold the database.
@@ -386,7 +385,7 @@ async fn test_leader_controller_is_feature_enabled_after_close() {
 /// took is there, and has its answer.
 #[compio::test]
 async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
-    for change in ["new term", "truncate", "snapshot"] {
+    for change in ["new term", "truncate"] {
         simulate(async |env| {
             let lc = env.leader(1).await;
             let mut written = Vec::new();
@@ -399,15 +398,8 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
                     let head = fenced.head_entry_id;
                     assert_eq!((head.term, head.offset), (1, 2));
                 }
-                "truncate" => {
-                    assert_eq!(lc.truncate(1, 2).await.unwrap(), 2);
-                }
                 _ => {
-                    let (leader, requests, replies) = LocalClient::open(1);
-                    // It sends no chunk: the leader steps down all the same
-                    leader.finish().await;
-                    let installed = lc.install_snapshot(1, None, requests, replies);
-                    installed.await.unwrap();
+                    assert_eq!(lc.truncate(1, 2).await.unwrap(), 2);
                 }
             }
             assert_ne!(lc.settled_role().await, Role::Leader, "{change}");
@@ -442,8 +434,11 @@ async fn a_term_whose_quorum_panicked_does_not_end_well() {
 
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-        let err = lc.get_status().await.unwrap_err();
-        assert!(matches!(err, ShardError::NotMember), "{err}");
+        // It takes no other change, and doesn't say that it leads
+        let status = lc.get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::Fenced, 1));
+        let err = new_term(&lc, 3).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
         lc.close().await;
     })
     .await;

@@ -14,7 +14,6 @@
 
 //! How a fenced shard becomes the leader of its term.
 
-use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -33,6 +32,7 @@ use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::state::storage::Storage;

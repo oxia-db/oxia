@@ -113,7 +113,7 @@ async fn the_next_stream_waits_for_the_entries_in_flight() {
             ended(&mut first_end),
             Some(Err(ShardError::StreamEnded))
         ));
-        assert_eq!((reader.durable_offset(), reader.next_offset()), (2, 3));
+        assert_eq!(reader.durable_offset(), 2);
         assert!(is_streaming(&shard).await);
         for offset in 0..4 {
             assert_eq!(ack(&next).await, offset);

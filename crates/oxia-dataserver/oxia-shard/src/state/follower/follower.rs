@@ -13,7 +13,6 @@
 // limitations under the License.
 //! A shard that follows the leader of its term.
 
-use crate::state::ShardLifecycle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -26,6 +25,7 @@ use super::take_entries::{EntriesWorker, LeaderStream};
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::fenced::{fence, truncate};
 use crate::state::leader::become_leader;

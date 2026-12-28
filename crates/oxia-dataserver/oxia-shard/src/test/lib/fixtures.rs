@@ -14,7 +14,6 @@
 
 //! What the tests ask a shard, and the reads and the writes of a client.
 
-use crate::state::ShardLifecycle;
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
@@ -27,17 +26,18 @@ use oxia_proto::io::oxia::proto::v1::{
     WriteResponse,
 };
 use oxia_proto::replication::Feature;
+use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::director::RoleCounts;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard};
 use crate::{
     Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter, SplitRange,
 };
-use oxia_stream::{Replies, Requests};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -127,7 +127,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     /// Waits for the changes asked for before, and opens nothing. Returns whether the files of the shard are open.
     pub(crate) async fn settle(&self) -> bool {
-        drop(self.inner.control.lock().await);
+        // As the changes do, whose tasks have it in the order in which they started
+        let shard = self.clone();
+        let settled = self
+            .inner
+            .tasks
+            .run(async move { shard.control().await.map(drop) });
+        let _ = settled.await;
         self.inner.state.borrow().is_some()
     }
 

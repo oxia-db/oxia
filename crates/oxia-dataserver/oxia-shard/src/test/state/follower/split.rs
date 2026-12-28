@@ -176,6 +176,14 @@ async fn test_follower_split_hash_range_ends_at_new_term() {
         .await;
 
         stream.end().await.unwrap();
+        delete(&fc, 2).await.unwrap();
+
+        // Nor does a snapshot of the next term have the range
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
+            .await;
+        new_term(&fc, 2).await.unwrap();
         env.install_split_test_snapshot(&fc, None, 2, &TermConfig::default())
             .await;
         let all: Vec<_> = SPLIT_TEST_KEYS

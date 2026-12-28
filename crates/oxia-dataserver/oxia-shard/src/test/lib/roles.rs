@@ -144,12 +144,12 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
                 (Role::Fenced, 2)
             );
             lead_again(&sd, 2).await.unwrap();
+            // It leads until a snapshot is whole
             install(term).await.unwrap();
             assert_eq!(
                 (sd.settled_role().await, sd.term().await),
-                (Role::Fenced, 2)
+                (Role::Leader, 2)
             );
-            lead_again(&sd, 2).await.unwrap();
         }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await;

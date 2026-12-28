@@ -15,11 +15,6 @@
 //! The files that the tests of a shard's parts run on, its log and its database, and how the two open and
 //! close together. The tests of the states have what becomes of them.
 
-use crate::replication::ReplicationProvider;
-use crate::state::ShardLifecycle;
-use crate::state::Storage;
-use crate::state::leader::Leader;
-use crate::state::leader::quorum::Quorum;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -35,8 +30,13 @@ use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
 };
+use crate::replication::ReplicationProvider;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::state::ShardLifecycle;
+use crate::state::Storage;
 use crate::state::apply_committed::Applying;
+use crate::state::leader::Leader;
+use crate::state::leader::quorum::Quorum;
 use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig, Shard};

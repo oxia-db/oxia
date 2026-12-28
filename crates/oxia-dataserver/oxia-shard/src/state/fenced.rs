@@ -20,7 +20,6 @@
 //! - it [drops](truncate) those that the leader of the term doesn't have,
 //!   when the leader asks.
 
-use crate::state::ShardLifecycle;
 use std::cell::Cell;
 
 use buffa::EnumValue;
@@ -33,6 +32,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::follower::{Follower, follow};
 use crate::state::leader::become_leader;

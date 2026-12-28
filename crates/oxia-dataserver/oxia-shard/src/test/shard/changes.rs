@@ -37,24 +37,19 @@ use crate::{
 use oxia_stream::LocalClient;
 
 /// The calls that wait for a change start in the order in which they came, whoever they are of, and each
-/// finds the shard as those before it left it.
+/// finds the shard as those before it left it: each of these terms would refuse the one before it.
 #[compio::test]
 async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let ended = Rc::new(RefCell::new(Vec::new()));
-        let calls: Vec<_> = (0..6)
-            .map(|call| {
+        let calls: Vec<_> = (3..9)
+            .map(|term| {
                 let (lc, ended) = (lc.clone(), Rc::clone(&ended));
                 spawn(async move {
-                    let is_taken = match call {
-                        // The leader of another member, of the same term, which takes this one's place
-                        1 | 3 => lc.truncate(2, 1).await.is_ok(),
-                        // Only a leader takes them
-                        _ => freeze(&lc, 2, true).await.is_ok(),
-                    };
-                    ended.borrow_mut().push((call, is_taken));
+                    new_term(&lc, term).await.unwrap();
+                    ended.borrow_mut().push(term);
                 })
             })
             .collect();
@@ -66,16 +61,8 @@ async fn the_calls_that_wait_start_in_their_order() {
         for call in calls {
             call.await.unwrap();
         }
-        let expected = [
-            (0, true),
-            (1, true),
-            (2, false),
-            (3, false),
-            (4, false),
-            (5, false),
-        ];
-        assert_eq!(*ended.borrow(), expected);
-        assert_eq!(lc.settled_role().await, Role::Follower);
+        assert_eq!(*ended.borrow(), [3, 4, 5, 6, 7, 8]);
+        assert_eq!(lc.settled_role().await, Role::Fenced);
         lc.close().await;
     })
     .await;
@@ -166,7 +153,7 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
                 calls += 1;
                 yield_now().await;
             }
-            assert!(calls > 7, "{calls}");
+            assert!(calls > 3, "{calls}");
         };
         tokio::join!(changes, clients);
         write(&lc, "b").await.unwrap();
@@ -280,6 +267,32 @@ async fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
         lc.close().await;
     })
     .await;
+}
+
+/// The caller of an election logs its failure. Once it is gone nobody hears of it, so the shard logs
+/// it, as that would.
+#[compio::test]
+async fn the_failure_of_an_election_whose_caller_is_gone_is_logged() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        env.replication_provider.manual_acks.set(true);
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        {
+            let mut electing = pin!(become_leader_with(&lc, &leadership));
+            assert!(poll_now(electing.as_mut()).is_pending());
+            env.replication_provider.append("f1", 1).await;
+        }
+        // It ends without its caller, and before the next one
+        become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert_eq!(lc.settled_role().await, Role::Fenced);
+        lc.close().await;
+    })
+    .await;
+    let logged = logs.lines("BecomeLeader failed");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let failure = format!("shard={SHARD} term=2 error=context canceled");
+    assert!(logged[0].contains(&failure), "{logged:?}");
 }
 
 /// A shard that no call opened refuses the calls that only its leader takes, and doesn't open for

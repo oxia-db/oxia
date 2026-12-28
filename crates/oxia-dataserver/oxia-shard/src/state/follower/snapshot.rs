@@ -13,7 +13,6 @@
 // limitations under the License.
 //! The install of the snapshot of a leader, in place of the log and the database.
 
-use crate::state::ShardLifecycle;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_async::CancellationToken;
@@ -25,13 +24,14 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::state::check_stream_term;
 use crate::state::storage::Storage;
 use crate::state::{ShardState, now_millis};
 use crate::{Shard, SplitRange};
 
 /// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
-/// doesn't say it. The shard then follows the leader, which gets
+/// doesn't say it, as long as `ctx` lasts. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
@@ -55,13 +55,13 @@ use crate::{Shard, SplitRange};
 ///   snapshot failed.
 /// - [`ShardError::Closed`]: the shard is closed, or deleted.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
+    ctx: &CancellationToken,
     shard: &Shard<F, R>,
     term: i64,
     split: Option<SplitRange>,
     mut requests: Requests,
     replies: Replies,
 ) -> Result<(), ShardError> {
-    let ctx = shard.inner.loads.ctx();
     let came = shard.inner.state.borrow().clone();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
@@ -193,8 +193,8 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     Ok(split)
 }
 
-/// Checks that the shard, which is in `state`, and has the range of `split`, if any, loses nothing by the snapshot that is `loaded`, which can be
-/// late: its leader gave up on it, and sent another since, or entries, which the member acknowledged. So the
+/// Checks that the shard, which is in `state`, and has the range of `split`, if any, loses nothing by the
+/// snapshot that is `loaded`, which can be late: its leader gave up on it, and sent another since, or entries, which the member acknowledged. So the
 /// term alone doesn't tell.
 ///
 /// The member may have entries of an earlier term past the snapshot, which its leader doesn't have. It has none

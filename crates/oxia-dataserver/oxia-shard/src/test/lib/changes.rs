@@ -67,9 +67,9 @@ Replicate -            |member No  |member     |ok         |stream     |ok      
 Replicate 1            |member No  |member     |term       |term       |term       |term       |term       |term
 Replicate 2            |member No  |member     |ok         |ok         |ok         |ok         |ok         |ok Fe2
 Replicate 3            |member No  |member     |term       |term       |term       |term       |term       |term
-InstallSnapshot -      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok Fe2
+InstallSnapshot -      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok
 InstallSnapshot 1      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
-InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok Fe2
+InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok
 InstallSnapshot 3      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
 AddFollower 1          |leader     |leader     |term       |term       |term       |term       |term       |term
 AddFollower 2          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |full

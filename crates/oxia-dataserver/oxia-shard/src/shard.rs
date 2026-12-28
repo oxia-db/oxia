@@ -15,7 +15,6 @@
 //! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
 //! state is, for the calls that change it and for those who don't wait for them.
 
-use crate::state::ShardLifecycle;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -29,13 +28,14 @@ use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
 use roble::Fs;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::director::RoleCounts;
 use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
 use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
@@ -81,7 +81,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) control: Mutex<()>,
     /// The snapshots that load beside the state: what they wait for, a leader that may be gone, holds up no change.
     /// The deletion of the shard ends them, and the close. The context is a child of the one of `tasks`.
-    pub(crate) loads: Tasks,
+    pub(crate) loads: RefCell<Tasks>,
     /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
@@ -151,7 +151,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
             ),
-            loads: Tasks::new(tasks.ctx().child_token()),
+            loads: RefCell::new(Tasks::new(tasks.ctx().child_token())),
             tasks,
             role_counts,
             control: Mutex::default(),
@@ -172,7 +172,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn close(&self) {
         // The change that runs ends, and those that wait hear that the shard is closed
         self.inner.tasks.close().await;
-        self.inner.loads.close().await;
+        self.close_loads().await;
         let state = self.inner.state.borrow().clone();
         let Some(state) = state else { return };
         // It has closed already in another close, or as a change panicked
@@ -185,6 +185,25 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             Ok(()) => tracing::info!(shard, "Closed the shard"),
             Err(error) => tracing::error!(shard, %error, "Closed the shard with error"),
         }
+    }
+
+    /// Ends the snapshots that load, and waits until each has removed its files, or is in its place. Those that come
+    /// later are of others, for a deletion that fails.
+    pub(crate) async fn close_loads(&self) {
+        let ctx = self.inner.tasks.ctx().child_token();
+        let loads = self.inner.loads.replace(Tasks::new(ctx));
+        loads.close().await;
+    }
+
+    /// The control of the shard, for a change, once those that came before have ended.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Closed`]: the shard closes, or is deleted.
+    pub(crate) async fn control(&self) -> Result<MutexGuard<'_, ()>, ShardError> {
+        let control = self.inner.control.lock();
+        let control = self.inner.tasks.ctx().run_until_cancelled(control).await;
+        control.ok_or(ShardError::Closed)
     }
 
     /// The state, for a change that has the control. The files open first if they aren't open, the database with
@@ -214,6 +233,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "Opened the shard"
             );
             self.become_fenced(storage);
+        }
+        // It may close since
+        if self.inner.tasks.is_closing() {
+            return Err(ShardError::Closed);
         }
         let state = self.inner.state.borrow().clone();
         state.ok_or(ShardError::Closed)
