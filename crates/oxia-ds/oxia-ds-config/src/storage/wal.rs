@@ -50,6 +50,14 @@ pub struct WalConfig {
     /// Not in Go.
     #[serde(rename = "cacheSizeBytes", deserialize_with = "null_as_default")]
     pub cache_size_bytes: usize,
+    /// The size of a segment file, in bytes: whole blocks of 32 KiB, at least 64 KiB. None for the
+    /// default of the logs, 64 MiB.
+    ///
+    /// For tests only: the simulated disk copies a whole segment at each sync, so small ones make a
+    /// scenario many times faster. It is no key of the file and no flag, as an entry has to fit in a
+    /// segment: a smaller size would refuse writes that the other servers of a shard take.
+    #[serde(skip)]
+    pub segment_size: Option<u64>,
 }
 
 impl WalConfig {
@@ -59,11 +67,13 @@ impl WalConfig {
             sync,
             retention,
             cache_size_bytes,
+            segment_size,
         } = other;
         fill_unset(&mut self.dir, dir);
         fill_unset(&mut self.sync, sync);
         fill_unset(&mut self.retention, retention);
         fill_unset(&mut self.cache_size_bytes, cache_size_bytes);
+        fill_unset(&mut self.segment_size, segment_size);
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
