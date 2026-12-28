@@ -57,7 +57,11 @@ tracing.workspace = true
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["async-await-macro"] }
+jsonwebtoken.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-tls = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
+serde_json.workspace = true
 tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with

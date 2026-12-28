@@ -19,6 +19,7 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::*;
 use crate::tests::fixtures::{Fixture, data_servers, namespace};
+use crate::tests::gated_provider::lead_without_status;
 
 #[test]
 fn test_management_server_view_of_a_namespace() {
@@ -72,6 +73,30 @@ async fn test_management_server_list_and_get_namespaces() {
         assert_eq!(get(name).await.unwrap_err().code(), code, "{name:?}");
     }
     coordinator.close().await.unwrap();
+}
+
+/// Go's `TestManagementServerListNamespacesStatusLoadError` too.
+#[compio::test]
+async fn test_management_server_get_namespace_status_load_error() {
+    let mut config = data_servers(1);
+    config.namespaces = vec![namespace("ns-1", 1, 1)];
+    let metadata = lead_without_status(&config).await;
+    let request = GetNamespaceRequest {
+        namespace: "ns-1".to_owned(),
+        ..Default::default()
+    };
+    for (failed, action) in [
+        (list(&metadata).await.map(drop), "list namespaces"),
+        (
+            get(&metadata, &request).await.map(drop),
+            "get namespace \"ns-1\"",
+        ),
+    ] {
+        let failed = failed.unwrap_err();
+        assert_eq!(failed.code(), Code::Internal);
+        let expected = format!("failed to {action}: the Status isn't valid: a broken edit");
+        assert_eq!(failed.message(), expected);
+    }
 }
 
 #[compio::test]

@@ -14,20 +14,26 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
+use http::HeaderMap;
+use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_error::Code;
 use oxia_metadata::{MemoryProvider, MetadataProvider};
 use oxia_metrics::MetricOptions;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterStatus, CreateNamespaceRequest, CreateNamespaceResponse, Namespace,
 };
 use oxia_tls::TlsOptions;
+use oxia_tls::tests::TempDir;
 
 use crate::config::{Config, PROVIDER_CONFIGMAP, PROVIDER_FILE};
-use crate::tests::fixtures::{Fixture, boot, is_free, namespace, run};
-use crate::{CancellationToken, Coordinator};
+use crate::tests::fixtures::{
+    Fixture, boot, check_health, connect, is_free, namespace, run, serving_status,
+};
+use crate::{CancellationToken, Coordinator, Lifecycle};
 
 #[compio::test]
 async fn test_new_rejects_invalid_options() {
@@ -143,6 +149,86 @@ async fn test_new_in_a_context_that_has_ended() {
     assert!(status.instance_id.is_empty());
 }
 
+/// One that is told to end as it looks up the address of a port starts nothing either.
+#[compio::test]
+async fn test_new_in_a_context_that_ends_as_it_starts() {
+    let fixture = Fixture::new();
+    let ctx = CancellationToken::new();
+    let mut config = fixture.config();
+    config.server.internal.bind_address = "localhost:0".to_owned();
+    let mut coordinator = fixture.coordinator(ctx.clone(), config);
+    let shown = format!("{coordinator:?}");
+    assert!(shown.contains("localhost:0"), "{shown}");
+
+    let (ended, ()) = tokio::join!(coordinator.bootstrap(), async { ctx.cancel() });
+    ended.unwrap();
+    coordinator.close().await.unwrap();
+    let status: ClusterStatus = fixture.stored().await;
+    assert!(status.instance_id.is_empty());
+}
+
+/// The ports serve TLS and check the token of each call, with the configuration of each.
+#[compio::test]
+async fn test_new_serves_tls_and_checks_the_tokens() {
+    let fixture = Fixture::new();
+    let dir = TempDir::new("coordinator-security");
+    let mut config = fixture.config();
+    let (public, internal) = (&mut config.server.public, &mut config.server.internal);
+    public.tls = dir.key_pair("public");
+    internal.tls = dir.key_pair("internal");
+    let (options, token) = authentication(&dir);
+    public.auth = options.clone();
+    internal.auth = options;
+    let without_tls = [&config.server.public, &config.server.internal].map(|port| {
+        let mut port = port.clone();
+        port.tls = TlsOptions::default();
+        connect(&port)
+    });
+    let coordinator = boot(config, |ctx, config| fixture.coordinator(ctx, config)).await;
+
+    for client in [&coordinator.public, &coordinator.internal] {
+        let check = async |headers: HeaderMap| {
+            let path = "/grpc.health.v1.Health/Check";
+            let checked = client.invoke(path, Bytes::new(), headers, None).await;
+            checked.map(|answer| serving_status(&answer))
+        };
+        let refused = check(HeaderMap::new()).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Unauthenticated);
+        let mut headers = HeaderMap::new();
+        headers.insert(METADATA_AUTHORIZATION_KEY, token.parse().unwrap());
+        assert_eq!(check(headers).await.unwrap(), ServingStatus::SERVING);
+    }
+    for client in &without_tls {
+        let refused = check_health(client, "").await.unwrap_err();
+        assert_eq!(refused.code(), Code::Unavailable);
+    }
+    coordinator.close().await.unwrap();
+}
+
+/// The authentication of a port that takes the tokens of an issuer, whose key goes in `dir`, and the header
+/// of a call with a token of it.
+fn authentication(dir: &TempDir) -> (AuthOptions, String) {
+    let issuer = "https://issuer.example.com";
+    let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let key_file = dir.write("token-key.pem", &signing.public_key_pem());
+    let params = serde_json::json!({
+        "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
+    });
+    let options = AuthOptions {
+        provider: PROVIDER_OIDC.to_owned(),
+        provider_params: params.to_string(),
+        ..AuthOptions::default()
+    };
+    let expiry = SystemTime::now() + Duration::from_secs(3600);
+    let expiry = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let claims = serde_json::json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": expiry});
+    let signing = signing.serialize_pem();
+    let signing = jsonwebtoken::EncodingKey::from_ed_pem(signing.as_bytes()).unwrap();
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    let token = jsonwebtoken::encode(&header, &claims, &signing).unwrap();
+    (options, format!("{TOKEN_PREFIX}{token}"))
+}
+
 /// A standby coordinator serves its metrics while it waits for the leadership, and reports whether it holds
 /// it.
 #[compio::test]
@@ -176,14 +262,12 @@ async fn test_new_serves_metrics_as_standby() {
 #[compio::test]
 async fn test_new_on_files() {
     let fixture = Fixture::new();
-    let name = format!("oxia-coordinator-files-{}", std::process::id());
-    let dir = Dir(std::env::temp_dir().join(name));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let path = dir.0.join("cluster.yaml");
+    let dir = TempDir::new("coordinator-files");
+    let path = dir.path("cluster.yaml");
     std::fs::write(&path, "namespaces: [").unwrap();
     let mut config = fixture.config();
     config.metadata.provider_name = PROVIDER_FILE.to_owned();
-    config.metadata.file.dir.clone_from(&dir.0);
+    config.metadata.file.dir = dir.path("").into();
 
     let first = boot(config.clone(), Coordinator::new).await;
     let refusal = first.refusal().await.unwrap();
@@ -199,7 +283,7 @@ async fn test_new_on_files() {
 
     first.close().await.unwrap();
     standby.wait_until_it_leads().await;
-    let status = std::fs::read_to_string(dir.0.join("cluster-status.json")).unwrap();
+    let status = std::fs::read_to_string(dir.path("cluster-status.json")).unwrap();
     assert!(status.contains("instanceId: "), "{status}");
 
     // Once the file is broken, the admins still see the last configuration, and change nothing on top of it
@@ -253,13 +337,4 @@ fn get_metrics(address: &str) -> std::io::Result<String> {
     let mut response = String::new();
     stream.read_to_string(&mut response)?;
     Ok(response)
-}
-
-/// A directory, removed after the test.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

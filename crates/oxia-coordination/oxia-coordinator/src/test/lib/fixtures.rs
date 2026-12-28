@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_error::Status;
+use oxia_error::{Code, Status};
 use oxia_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
@@ -29,7 +29,9 @@ use oxia_proto::io::oxia::proto::v1::{
     ListNamespacesResponse, Namespace,
 };
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::server::GrpcPortConfig;
 use oxia_rt::{JoinHandle, spawn};
+use oxia_tls::TlsOptions;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 use tracing::{Dispatch, Level};
 
@@ -200,12 +202,18 @@ pub(crate) async fn boot<P: MetadataProvider, C: CoordinationProvider>(
     new: impl FnOnce(CancellationToken, Config) -> Coordinator<P, C>,
 ) -> Running {
     let server = &config.server;
-    let ports = [&server.public, &server.internal].map(|port| port.bind_address.clone());
+    let ports = [server.public.clone(), server.internal.clone()];
     let ctx = CancellationToken::new();
     let serving = spawn(run(new(ctx.clone(), config)));
     let start = Instant::now();
     for port in &ports {
-        while check_health(&connect(port), "").await.is_err() {
+        loop {
+            match check_health(&connect(port), "").await {
+                Ok(_) => break,
+                // It checks the tokens
+                Err(refused) if refused.code() == Code::Unauthenticated => break,
+                Err(_) => {}
+            }
             assert!(!serving.is_finished(), "it doesn't start");
             assert!(start.elapsed() < LIMIT, "it doesn't answer");
             oxia_rt::sleep(Duration::from_millis(1)).await;
@@ -220,8 +228,20 @@ pub(crate) async fn boot<P: MetadataProvider, C: CoordinationProvider>(
     }
 }
 
-pub(crate) fn connect(address: &str) -> Client {
-    Client::new(build_endpoint(address, None).unwrap().connect_lazy())
+/// A client of `port`, over TLS if it has it, whoever signed its certificate.
+pub(crate) fn connect(port: &GrpcPortConfig) -> Client {
+    let is_enabled = port.tls.is_enabled();
+    let tls = TlsOptions {
+        enabled: Some(is_enabled),
+        insecure_skip_verify: is_enabled,
+        ..TlsOptions::default()
+    };
+    let tls = tls.try_into_client_tls_conf().unwrap();
+    Client::new(
+        build_endpoint(&port.bind_address, tls)
+            .unwrap()
+            .connect_lazy(),
+    )
 }
 
 /// What the port of `client` says of the health of `service`, which is empty for the whole coordinator.
@@ -332,5 +352,14 @@ impl io::Write for Output {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// Waits until `condition` is true.
+pub(crate) async fn eventually(condition: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < LIMIT, "it never comes");
+        oxia_rt::sleep(Duration::from_millis(1)).await;
     }
 }

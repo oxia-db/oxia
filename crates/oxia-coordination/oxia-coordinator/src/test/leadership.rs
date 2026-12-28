@@ -12,19 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxia_error::coordinator_leader;
-use oxia_metadata::error::MetadataError;
-use oxia_metadata::{Document, DocumentKind, MemoryProvider, MemoryStore, Version, Versioned};
+use oxia_metadata::{MemoryProvider, MemoryStore, Version};
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
 use oxia_rt::{JoinHandle, spawn};
-use tokio::sync::Notify;
 
 use super::*;
 use crate::rpc::tests::FakeDataServers;
-use crate::tests::fixtures::{NAME, coordinator, data_servers};
+use crate::tests::fixtures::{NAME, coordinator, data_servers, eventually};
+use crate::tests::gated_provider::{Gate, GatedProvider};
 
 const OTHER: &str = "coordinator-1";
 
@@ -196,82 +194,5 @@ impl Fixture {
     async fn refusal(&self) -> ProtocolError {
         let refusal = self.leadership.cluster().await.unwrap_err();
         ProtocolError::from_status(&refusal).unwrap()
-    }
-}
-
-/// What the loads of the status meet.
-#[derive(Default)]
-struct Gate {
-    /// How many have started.
-    loads: Cell<usize>,
-    is_invalid: Cell<bool>,
-    is_held: Cell<bool>,
-    released: Notify,
-}
-
-impl Gate {
-    fn release(&self) {
-        self.is_held.set(false);
-        self.released.notify_waiters();
-    }
-}
-
-struct GatedProvider {
-    provider: MemoryProvider,
-    gate: Rc<Gate>,
-}
-
-impl MetadataProvider for GatedProvider {
-    async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
-        if D::KIND == DocumentKind::Status {
-            self.gate.loads.set(self.gate.loads.get() + 1);
-            if self.gate.is_held.get() {
-                self.gate.released.notified().await;
-            }
-            if self.gate.is_invalid.get() {
-                return Err(MetadataError::DocumentInvalid {
-                    kind: D::KIND,
-                    reason: "a broken edit".to_owned(),
-                });
-            }
-        }
-        self.provider.load().await
-    }
-
-    async fn store<D: Document>(
-        &self,
-        document: &D,
-        version: &Version,
-    ) -> Result<Version, MetadataError> {
-        self.provider.store(document, version).await
-    }
-
-    async fn config_changed(&self) {
-        self.provider.config_changed().await;
-    }
-
-    async fn become_leader(&self) -> Result<(), MetadataError> {
-        self.provider.become_leader().await
-    }
-
-    async fn leadership_lost(&self) {
-        self.provider.leadership_lost().await;
-    }
-
-    fn leader(&self) -> Option<String> {
-        self.provider.leader()
-    }
-
-    async fn close(&self) {
-        self.provider.close().await;
-    }
-}
-
-/// Waits until `condition` is true.
-async fn eventually(condition: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !condition() {
-        assert!(start.elapsed() < Duration::from_secs(10), "it never comes");
-        oxia_rt::sleep(Duration::from_millis(1)).await;
     }
 }

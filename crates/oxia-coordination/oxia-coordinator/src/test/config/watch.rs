@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use oxia_logging::LogOptions;
+use oxia_tls::tests::TempDir;
 use tracing::Level;
 
 use super::*;
@@ -29,8 +30,8 @@ use crate::tests::fixtures::CapturedLogs;
 #[compio::test]
 async fn test_watch_config() {
     let logs = CapturedLogs::new(Level::INFO);
-    let dir = Dir::new();
-    let path = dir.0.join("coordinator.yaml");
+    let dir = TempDir::new("coordinator-watch");
+    let path = PathBuf::from(dir.path("coordinator.yaml"));
     let level = |level: &str| format!("observability: {{ log: {{ level: {level} }} }}\n");
     fs::write(&path, level("info")).unwrap();
     let mut flags = Config::default();
@@ -90,22 +91,4 @@ fn test_needs_restart() {
     assert!(!needs_restart(&config, &current));
     current.server.public.bind_address = "127.0.0.1:1".to_owned();
     assert!(needs_restart(&config, &current));
-}
-
-/// A directory, removed after the test.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        let name = format!("oxia-coordinator-watch-{}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
-        fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
