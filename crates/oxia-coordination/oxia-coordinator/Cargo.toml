@@ -51,13 +51,17 @@ oxia-yaml.workspace = true
 # The name of the host
 rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["async-await-macro"] }
+jsonwebtoken.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-tls = { workspace = true, features = ["test-util"] }
+rcgen.workspace = true
 tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with

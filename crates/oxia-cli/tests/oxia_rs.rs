@@ -483,6 +483,99 @@ fn test_health_checks_the_readiness_of_a_standalone_server() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
 }
 
+/// The coordinator serves until SIGTERM, then closes and exits 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_coordinator_stops_on_sigterm() {
+    let dir = TempDir::new("coordinator-flags");
+    let coordinator = RunningServer::start(&[
+        "coordinator",
+        "-p",
+        "127.0.0.1:0",
+        "-i",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--file-clusters-status-path",
+        &dir.path("status.json"),
+    ]);
+    coordinator.wait_for(INTERNAL_PORT);
+    let port = format!("--port={}", coordinator.internal_port());
+    let health = oxia_rs(&["health", "--host=127.0.0.1", &port]);
+    assert_eq!(health.status.code(), Some(0), "{health:?}");
+    let logs = coordinator.stop("TERM");
+    assert!(logs.contains("Shutting down the coordinator"), "{logs}");
+    assert_eq!(logs.matches("Started Grpc server").count(), 2, "{logs}");
+    let fields = [
+        ("Component", "COORDINATOR"),
+        ("Public Endpoint", "127.0.0.1:0"),
+        ("Internal Endpoint", "127.0.0.1:0"),
+        ("Metrics Endpoint", "http://127.0.0.1:0/metrics"),
+        ("Pprof Endpoint", "disabled"),
+    ];
+    assert_banner(&logs, &fields);
+}
+
+/// The coordinator of --sconfig takes the changes of the file, and leaves out those that don't parse; with
+/// JSON logs, it prints no banner; SIGINT stops it too.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_coordinator_with_sconfig() {
+    let dir = TempDir::new("coordinator-sconfig");
+    let config = |level: &str| {
+        format!(
+            "server: {{ public: {{ bindAddress: '127.0.0.1:0' }}, internal: {{ bindAddress: \
+             '127.0.0.1:0' }} }}\nmetadata: {{ providerName: memory }}\nobservability: {{ metric: \
+             {{ enabled: false }}, log: {{ level: {level} }} }}\n"
+        )
+    };
+    let path = dir.path("coordinator.yaml");
+    std::fs::write(&path, config("info")).unwrap();
+    let coordinator = RunningServer::start(&["-j", "coordinator", "--sconfig", &path]);
+    coordinator.wait_for("Started Grpc server");
+
+    std::fs::write(&path, "server: [").unwrap();
+    coordinator.wait_for("parse updated configuration file failed");
+    std::fs::write(&path, config("debug")).unwrap();
+    coordinator.wait_for("configuration file has changed.");
+    coordinator.wait_for("reconfigured log options");
+    assert_no_banner(&coordinator.stop("INT"));
+}
+
+/// The command fails, with its error, on a configuration that it can't read, parse or use.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_coordinator_returns_its_errors() {
+    let dir = TempDir::new("coordinator-errors");
+    let invalid = dir.path("invalid.yaml");
+    std::fs::write(&invalid, "server:\n  public: [invalid yaml syntax\n").unwrap();
+    let removed = dir.path("removed.yaml");
+    std::fs::write(&removed, "server: { admin: {} }\n").unwrap();
+    let ports = "-p=127.0.0.1:0 -i=127.0.0.1:0 -m=127.0.0.1:0";
+    let missing = dir.path("missing.yaml");
+    let outside_a_pod = format!("{ports} --metadata=configmap --k8s-namespace=oxia");
+    let cases = [
+        (format!("--sconfig={missing}"), "No such file or directory"),
+        (format!("--sconfig={invalid}"), "yaml"),
+        (
+            format!("--sconfig={removed}"),
+            "the key server.admin was removed",
+        ),
+        ("--metadata=raft".to_owned(), "must be one of"),
+        (outside_a_pod, "no Kubernetes here"),
+    ];
+    for (args, expected) in cases {
+        let args: Vec<&str> = ["coordinator"].into_iter().chain(args.split(' ')).collect();
+        let out = oxia_rs(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("Error: ") && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// With JSON logs, the data server prints no banner, which would break their
 /// parsing.
 #[cfg(target_os = "linux")]

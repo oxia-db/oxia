@@ -13,13 +13,15 @@
 // limitations under the License.
 
 use std::cell::RefCell;
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::process;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::{Code, Status};
 use oxia_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
@@ -28,7 +30,11 @@ use oxia_proto::io::oxia::proto::v1::{
     ListNamespacesResponse, Namespace,
 };
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::server::GrpcPortConfig;
 use oxia_rt::{JoinHandle, spawn};
+use oxia_tls::TlsOptions;
+use tracing::subscriber::{DefaultGuard, NoSubscriber};
+use tracing::{Dispatch, Level};
 
 use crate::config::{Config, PROVIDER_MEMORY};
 use crate::error::CoordinatorError;
@@ -46,7 +52,7 @@ pub(crate) const NAME: &str = "coordinator-0";
 /// time has, so that one that a test frees stays free.
 pub(crate) struct Fixture {
     pub(crate) store: MemoryStore,
-    /// The UDP ports of the numbers that the test has picked, which only one process can have.
+    /// The UDP ports of the numbers that the test has picked, which only one test can have.
     kept: RefCell<Vec<UdpSocket>>,
     _turn: MutexGuard<'static, ()>,
 }
@@ -83,16 +89,20 @@ impl Fixture {
         provider.load().await.unwrap().document
     }
 
-    /// An address of 127.0.0.1 that nobody has, for a server that starts later.
+    /// An address of 127.0.0.1 that nobody has, for a server that starts later. Its port is below those that a
+    /// system gives its clients, of this process or of another: one could have it before the server otherwise.
     pub(crate) fn free_address(&self) -> String {
-        loop {
-            let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-            let address = picked.local_addr().unwrap();
-            if let Ok(kept) = UdpSocket::bind(address) {
+        let ports = (10_000..15_000).cycle();
+        for port in ports.skip(process::id() as usize % 5_000) {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            if let Ok(kept) = UdpSocket::bind(address)
+                && TcpListener::bind(address).is_ok()
+            {
                 self.kept.borrow_mut().push(kept);
                 return address.to_string();
             }
         }
+        unreachable!("the ports have no end")
     }
 
     /// The configuration of the coordinator [`NAME`], on free ports, without metrics.
@@ -176,21 +186,6 @@ impl Running {
         }
     }
 
-    /// Waits until it answers the admin calls with `error`.
-    pub(crate) async fn wait_until_it_refuses(&self, error: ProtocolError) -> Status {
-        let start = Instant::now();
-        loop {
-            let refusal = self.refusal().await;
-            if let Some(refusal) = &refusal
-                && ProtocolError::from_status(refusal) == Some(error)
-            {
-                return refusal.clone();
-            }
-            assert!(start.elapsed() < LIMIT, "{refusal:?}");
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
-    }
-
     /// Has it end, as its host does, and waits until it has closed.
     pub(crate) async fn close(self) -> Result<(), CoordinatorError> {
         self.ctx.cancel();
@@ -212,13 +207,23 @@ pub(crate) async fn boot<P: MetadataProvider, C: CoordinationProvider>(
     new: impl FnOnce(CancellationToken, Config) -> Coordinator<P, C>,
 ) -> Running {
     let server = &config.server;
-    let ports = [&server.public, &server.internal].map(|port| port.bind_address.clone());
+    let ports = [server.public.clone(), server.internal.clone()];
     let ctx = CancellationToken::new();
     let serving = spawn(run(new(ctx.clone(), config)));
     let start = Instant::now();
     for port in &ports {
-        while check_health(&connect(port), "").await.is_err() {
-            assert!(!serving.is_finished(), "it doesn't start");
+        loop {
+            match check_health(&connect(port), "").await {
+                Ok(_) => break,
+                // It checks the tokens
+                Err(refused) if refused.code() == Code::Unauthenticated => break,
+                Err(_) => {}
+            }
+            assert!(
+                !serving.is_finished(),
+                "it doesn't start: {:?}",
+                serving.await
+            );
             assert!(start.elapsed() < LIMIT, "it doesn't answer");
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
@@ -232,8 +237,20 @@ pub(crate) async fn boot<P: MetadataProvider, C: CoordinationProvider>(
     }
 }
 
-pub(crate) fn connect(address: &str) -> Client {
-    Client::new(build_endpoint(address, None).unwrap().connect_lazy())
+/// A client of `port`, over TLS if it has it, whoever signed its certificate.
+pub(crate) fn connect(port: &GrpcPortConfig) -> Client {
+    let is_enabled = port.tls.is_enabled();
+    let tls = TlsOptions {
+        enabled: Some(is_enabled),
+        insecure_skip_verify: is_enabled,
+        ..TlsOptions::default()
+    };
+    let tls = tls.try_into_client_tls_conf().unwrap();
+    Client::new(
+        build_endpoint(&port.bind_address, tls)
+            .unwrap()
+            .connect_lazy(),
+    )
 }
 
 /// What the port of `client` says of the health of `service`, which is empty for the whole coordinator.
@@ -295,5 +312,63 @@ pub(crate) fn coordinator(name: &str) -> CoordinatorIdentity {
         name: name.to_owned(),
         public_address: format!("{name}.example.com:6651"),
         ..Default::default()
+    }
+}
+
+/// What the thread of a test logs, instead of its output.
+pub(crate) struct CapturedLogs {
+    output: Output,
+    _logger: DefaultGuard,
+    /// tracing asks a subscriber once whether it wants a line, as long as it is the only one: another test,
+    /// without any, could have the answer kept for this one.
+    _other: Dispatch,
+}
+
+impl CapturedLogs {
+    /// Of `level` and above.
+    pub(crate) fn new(level: Level) -> Self {
+        let other = Dispatch::new(NoSubscriber::default());
+        let output = Output::default();
+        let writer = output.clone();
+        let logger = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(level)
+            .with_writer(move || writer.clone())
+            .finish();
+        CapturedLogs {
+            output,
+            _logger: tracing::subscriber::set_default(logger),
+            _other: other,
+        }
+    }
+
+    /// The lines so far.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let output = self.output.0.lock().unwrap();
+        let output = String::from_utf8_lossy(&output);
+        output.lines().map(str::to_owned).collect()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Waits until `condition` is true.
+pub(crate) async fn eventually(condition: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < LIMIT, "it never comes");
+        oxia_rt::sleep(Duration::from_millis(1)).await;
     }
 }

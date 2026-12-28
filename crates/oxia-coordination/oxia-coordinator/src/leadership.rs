@@ -28,6 +28,10 @@ use tracing::warn;
 use crate::cluster::{Cluster, ClusterPeriods};
 use crate::rpc::CoordinationProvider;
 
+#[cfg(test)]
+#[path = "test/leadership.rs"]
+mod tests;
+
 /// The leadership of the coordinator, over its metadata, and the [`Cluster`], which exists only while the
 /// coordinator leads.
 pub(crate) struct Leadership<P: MetadataProvider, C: CoordinationProvider> {

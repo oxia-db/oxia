@@ -20,3 +20,4 @@
 )]
 
 pub(crate) mod fixtures;
+pub(crate) mod gated_provider;
