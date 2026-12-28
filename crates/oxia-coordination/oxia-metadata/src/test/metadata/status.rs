@@ -361,7 +361,8 @@ async fn test_a_leadership_that_comes_back_waits_for_the_stores() {
     assert_eq!(first.unwrap(), 0);
     assert_eq!(second.unwrap(), 1);
     leads.unwrap();
-    assert_eq!(faults.stores.get(), 2);
+    // The last one is that of the new leadership
+    assert_eq!(faults.stores.get(), 3);
     assert_eq!(metadata.status().await.unwrap().shard_id_generator, 2);
     // Its version is the one of what is there
     assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 2);
