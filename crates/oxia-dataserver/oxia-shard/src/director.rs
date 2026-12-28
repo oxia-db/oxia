@@ -45,36 +45,20 @@ pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// serve.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
-    /// Counts the shards that lead, for whoever has a clone of it.
-    leaders: LeaderCount,
-    /// How many shards lead, and how many follow, which the slots add up, as Go's director counts those
-    /// of the server. Each shard counts itself there.
-    leaders_count: Rc<UpDownCounter>,
-    followers_count: Rc<UpDownCounter>,
+    /// Each shard counts itself there.
+    role_counts: Rc<RoleCounts>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     /// The director of a data slot, without any shard yet. Those that lead count in `leaders`.
     #[must_use]
     pub fn new(config: DirectorConfig<F, R>, leaders: LeaderCount) -> Self {
-        let counter = |name, description| {
-            let counter = new_up_down_counter(name, description, Unit::NONE, &[]);
-            Rc::new(counter)
-        };
         Director {
             shards: RefCell::default(),
             assigned: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
-            leaders,
-            leaders_count: counter(
-                "oxia_server_leaders_count",
-                "The number of leader controller in a dataserver",
-            ),
-            followers_count: counter(
-                "oxia_server_followers_count",
-                "The number of follower controller in a dataserver",
-            ),
+            role_counts: Rc::new(RoleCounts::new(leaders)),
         }
     }
 }
@@ -150,9 +134,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             id,
             namespace,
             Rc::clone(&self.config),
-            self.leaders.clone(),
-            Rc::clone(&self.leaders_count),
-            Rc::clone(&self.followers_count),
+            Rc::clone(&self.role_counts),
         );
         shards.insert(id, shard.clone());
         Ok(shard)
@@ -185,22 +167,54 @@ impl LeaderCount {
         // Relaxed: it guards no other data
         self.0.load(Ordering::Relaxed)
     }
-
-    /// Counts one more shard, until what this returns is dropped.
-    pub(crate) fn count_one(&self) -> CountedLeader {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        CountedLeader(self.clone())
-    }
 }
 
-/// Has a shard count among the leaders of its slot until it is dropped, so that the count is right
-/// however the shard stops leading.
-pub(crate) struct CountedLeader(LeaderCount);
+/// How many shards of a data slot lead, and how many are open and don't: those count as followers, as Go's
+/// controllers do.
+#[derive(Debug)]
+pub(crate) struct RoleCounts {
+    /// For the slots, which place a new shard by it.
+    leaders: LeaderCount,
+    /// For the metrics, which add up the slots, as Go's director counts the shards of the server.
+    leaders_count: UpDownCounter,
+    followers_count: UpDownCounter,
+}
 
-impl Drop for CountedLeader {
-    fn drop(&mut self) {
-        let LeaderCount(count) = &self.0;
-        count.fetch_sub(1, Ordering::Relaxed);
+impl RoleCounts {
+    /// None of any role yet. Those that lead count in `leaders` too.
+    pub(crate) fn new(leaders: LeaderCount) -> Self {
+        let counter = |name, description| new_up_down_counter(name, description, Unit::NONE, &[]);
+        RoleCounts {
+            leaders,
+            leaders_count: counter(
+                "oxia_server_leaders_count",
+                "The number of leader controller in a dataserver",
+            ),
+            followers_count: counter(
+                "oxia_server_followers_count",
+                "The number of follower controller in a dataserver",
+            ),
+        }
+    }
+
+    /// A shard goes from the role `before` to the role `after`, or none while its files aren't open.
+    pub(crate) fn change(&self, before: Option<Role>, after: Option<Role>) {
+        match after {
+            None => {}
+            Some(Role::Leader) => {
+                self.leaders.0.fetch_add(1, Ordering::Relaxed);
+                self.leaders_count.inc();
+            }
+            Some(_) => self.followers_count.inc(),
+        }
+        match before {
+            None => {}
+            Some(Role::Leader) => {
+                self.leaders.0.fetch_sub(1, Ordering::Relaxed);
+                self.leaders_count.dec();
+            }
+            Some(_) => self.followers_count.dec(),
+        }
     }
 }
 

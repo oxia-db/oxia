@@ -137,7 +137,6 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         worker,
         serving: Rc::new(serving),
         tasks,
-        _counted: shard.inner.leaders.count_one(),
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         let files = leader.close().await;

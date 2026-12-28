@@ -20,7 +20,6 @@ use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
-use oxia_metrics::{Unit, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
@@ -29,6 +28,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::director::RoleCounts;
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
@@ -127,7 +127,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Returns whether the files of the shard are open.
     pub(crate) async fn settle(&self) -> bool {
         let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.status().is_ok()
+        self.inner.state.borrow().status().is_ok()
     }
 
     /// The database and the log.
@@ -159,9 +159,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.role()
     }
 
+    /// The role that the others see now.
+    pub fn role(&self) -> Role {
+        self.inner.state.borrow().role()
+    }
+
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        (self.status()).map_or(INVALID_TERM, |status| status.term)
+        self.shown().0.unwrap_or(INVALID_TERM)
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -234,19 +239,26 @@ pub(crate) fn new_shard<F: Fs + 'static, R: ReplicationProvider + 'static>(
     namespace: &str,
     config: DirectorConfig<F, R>,
 ) -> Shard<F, R> {
-    let count = Rc::new(new_up_down_counter("unused", "", Unit::NONE, &[]));
     Shard::new(
         CancellationToken::new(),
         id,
         namespace,
         Rc::new(config),
-        LeaderCount::default(),
-        Rc::clone(&count),
-        count,
+        Rc::new(RoleCounts::new(LeaderCount::default())),
     )
 }
 
 /// Counts one more shard among the `leaders` of a slot, until what this returns is dropped.
 pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
-    leaders.count_one()
+    struct Leads(RoleCounts);
+
+    impl Drop for Leads {
+        fn drop(&mut self) {
+            self.0.change(Some(Role::Leader), None);
+        }
+    }
+
+    let counts = RoleCounts::new(leaders.clone());
+    counts.change(None, Some(Role::Leader));
+    Leads(counts)
 }

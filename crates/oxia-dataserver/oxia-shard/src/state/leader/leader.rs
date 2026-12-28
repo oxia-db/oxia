@@ -21,7 +21,6 @@ use oxia_db::DbReader;
 use roble::Fs;
 
 use super::Serving;
-use crate::director::CountedLeader;
 use crate::error::ShardError;
 use crate::log::LogReader;
 use crate::replication::ReplicationProvider;
@@ -42,8 +41,6 @@ pub(crate) struct Leader<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// Those that propose on their own: the records of the checksum, and the filter of a split
     /// child. Their context is the one of the leader, the parent of the others.
     pub(super) tasks: Tasks,
-    /// It counts as a leader for as long as it is there, and no longer for a call that holds what it serves.
-    pub(super) _counted: CountedLeader,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
@@ -55,7 +52,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             worker,
             serving,
             tasks,
-            ..
+            shard: _,
         } = self;
         tasks.ctx().cancel();
         let (log, commit) = serving.quorum.close().await;

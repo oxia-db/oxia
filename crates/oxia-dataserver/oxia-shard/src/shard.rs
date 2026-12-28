@@ -26,12 +26,12 @@ use oxia_db::WeakDbReader;
 use oxia_db::{Database, DatabaseReader};
 use oxia_key::compare::Encoder;
 use oxia_metrics::{
-    LatencyHistogram, SyncGauge, Unit, UpDownCounter, labels_for_shard, new_latency_histogram,
-    new_sync_gauge,
+    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use crate::director::RoleCounts;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader, WatchedOffset};
 use crate::replication::ReplicationProvider;
@@ -39,7 +39,7 @@ use crate::state::ShardState;
 use crate::state::State;
 use crate::state::leader::Serving;
 use crate::state::{CommitOffset, OpenFiles};
-use crate::{DirectorConfig, LeaderCount, Role, ShardStatus};
+use crate::{DirectorConfig, Role, ShardStatus};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
 /// has the traits of all of its callers. The clients take what it shows, and the other calls
@@ -90,12 +90,8 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) checksum: SyncGauge,
     /// The CRC of the record of that request in the log.
     pub(crate) wal_checksum: SyncGauge,
-    /// Counts the shards of the slot that lead.
-    pub(crate) leaders: LeaderCount,
-    /// Where the shard counts itself: one that is open and doesn't lead is a follower, as Go's controllers
-    /// count.
-    leaders_count: Rc<UpDownCounter>,
-    followers_count: Rc<UpDownCounter>,
+    /// The shards of the slot by their role, where [`put`](Shard::put) counts this one.
+    pub(crate) role_counts: Rc<RoleCounts>,
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
     #[cfg(any(test, feature = "test-util"))]
@@ -164,16 +160,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for Shard<F, 
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The shard `id` of `namespace`, of the director of `config`, which no call opened yet. `ctx`
-    /// is its context, whose parent ends it. It counts itself in `leaders_count` or in
-    /// `followers_count`, and in `leaders` while it serves its clients.
+    /// is its context, whose parent ends it. It counts itself in `role_counts`.
     pub(crate) fn new(
         ctx: CancellationToken,
         id: i64,
         namespace: &str,
         config: Rc<DirectorConfig<F, R>>,
-        leaders: LeaderCount,
-        leaders_count: Rc<UpDownCounter>,
-        followers_count: Rc<UpDownCounter>,
+        role_counts: Rc<RoleCounts>,
     ) -> Self {
         let labels = labels_for_shard(namespace, id);
         let latency = |name, description| new_latency_histogram(name, description, &labels);
@@ -200,11 +193,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "The current WAL checksum value",
             ),
             tasks,
-            leaders,
+            role_counts,
             control: Mutex::default(),
             state: RefCell::new(StatePlace::Closed),
-            leaders_count,
-            followers_count,
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         };
@@ -336,21 +327,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         }
     }
 
-    /// Puts `next` in the place of the state, and gives what was there. The shard counts as a leader, or, as
-    /// Go's controllers, as a follower if it is open and doesn't lead.
+    /// Puts `next` in the place of the state, gives what was there, and counts the shard by its role.
     pub(crate) fn put(&self, next: StatePlace<F, R>) -> StatePlace<F, R> {
-        let count_of = |place: &StatePlace<F, R>| match place {
+        let role_of = |place: &StatePlace<F, R>| match place {
             StatePlace::Closed => None,
-            StatePlace::Open(ShardState::Leader(_)) => Some(&self.inner.leaders_count),
-            StatePlace::Changing { .. } | StatePlace::Open(_) => Some(&self.inner.followers_count),
+            place => Some(place.role()),
         };
-        if let Some(count) = count_of(&next) {
-            count.inc();
-        }
+        let role = role_of(&next);
         let before = self.inner.state.replace(next);
-        if let Some(count) = count_of(&before) {
-            count.dec();
-        }
+        self.inner.role_counts.change(role_of(&before), role);
         before
     }
 
