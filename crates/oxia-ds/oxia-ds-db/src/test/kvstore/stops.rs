@@ -85,8 +85,8 @@ async fn test_store_without_the_marker_of_its_manifest_is_refused() {
     .await;
 }
 
-/// oxia#2552: a server that stops as it deletes the store of a shard has the store whole at its next start, or none, and
-/// can delete it. What was in its place before doesn't come back.
+/// oxia#2552: a server that stops as it deletes the store of a shard has the store whole at its next start, or none,
+/// and can delete it. What was in its place before doesn't come back.
 #[compio::test]
 async fn test_store_whose_deletion_stopped_is_deleted_again() {
     for stop in Stop::ALL {
