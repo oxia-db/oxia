@@ -123,6 +123,42 @@ async fn test_lead_again_after_a_lost_leadership() {
     lead.await.unwrap();
 }
 
+/// Someone else stores the status while the coordinator leads, such as one of Go that hasn't heard that it lost the
+/// leadership. The next change finds it out: the coordinator goes on with another cluster, from what is there, and
+/// keeps the leadership. The more often it happens, the longer it waits.
+#[compio::test]
+async fn test_lead_again_after_a_status_that_someone_else_stored() {
+    let coordinator = Fixture::new().await;
+    let lead = coordinator.lead();
+    let mut last = Instant::now();
+    let mut waits = Vec::new();
+    for number in 1..=6 {
+        eventually(|| coordinator.leads()).await;
+        waits.push(last.elapsed());
+        let cluster = coordinator.leadership.cluster().await.unwrap();
+        coordinator.former.replace(Some(cluster));
+        let mut status: ClusterStatus = coordinator.shared.stored().await;
+        status.shard_id_generator = 10 * number;
+        coordinator.shared.put(&status).await;
+
+        let metadata = &coordinator.leadership.metadata;
+        last = Instant::now();
+        metadata.allocate_shard_ids(1).await.unwrap_err();
+        eventually(|| !coordinator.leads()).await;
+        assert_eq!(metadata.leader().as_deref(), Some(NAME));
+    }
+    // At least 0.1 s, then half as long again each time
+    assert!(waits[1] >= Duration::from_millis(100), "{waits:?}");
+    assert!(waits[5] >= Duration::from_millis(506), "{waits:?}");
+
+    eventually(|| coordinator.leads()).await;
+    let metadata = &coordinator.leadership.metadata;
+    assert_eq!(metadata.allocate_shard_ids(1).await.unwrap(), 60);
+    assert_eq!(coordinator.led.borrow().len(), 7);
+    coordinator.ctx.cancel();
+    lead.await.unwrap();
+}
+
 /// The end of its context has a coordinator give up its leadership, and a standby stop its wait.
 #[compio::test]
 async fn test_lead_ends_with_its_context() {

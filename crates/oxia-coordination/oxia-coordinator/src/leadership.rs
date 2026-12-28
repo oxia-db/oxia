@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::pin::pin;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
@@ -31,6 +32,9 @@ use crate::rpc::CoordinationProvider;
 #[cfg(test)]
 #[path = "test/leadership.rs"]
 mod tests;
+
+/// How long a cluster runs until the wait before the next one is the shortest again: as long as the longest wait.
+const STEADY_AFTER: Duration = Duration::from_secs(60);
 
 /// The leadership of the coordinator, over its metadata, and the [`Cluster`], which exists only while the
 /// coordinator leads.
@@ -69,7 +73,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
     }
 
     /// Leads whenever it can, until `ctx` ends: it waits for the leadership, starts the cluster, closes it
-    /// once the leadership is lost, and waits again. It closes the metadata last.
+    /// once the leadership is lost, and waits again. It does the same if someone else stores the status, but leads
+    /// again without a wait for the others: the next cluster starts from what is there, and verifies every shard. It
+    /// closes the metadata last.
     ///
     /// Go's coordinator ends its process instead, as it loses the leadership or can't read a document: this
     /// one goes on as a standby, and tries again.
@@ -94,8 +100,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
             };
             match status {
                 Ok(status) => {
+                    let started = Instant::now();
                     self.run_cluster(&ctx, status.instance_id.clone()).await;
-                    back_off = new_back_off();
+                    // One that ends again and again, as someone else keeps storing the status, waits longer and longer
+                    if started.elapsed() >= STEADY_AFTER {
+                        back_off = new_back_off();
+                    }
+                    let wait = back_off.next().unwrap_or_default();
+                    ctx.run_until_cancelled(oxia_rt::sleep(wait)).await;
                 }
                 Err(error) => {
                     let wait = back_off.next().unwrap_or_default();
