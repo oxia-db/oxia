@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::time::Duration;
 
 use oxia_auth::{AuthOptions, PROVIDER_OIDC};
@@ -95,6 +97,31 @@ async fn test_the_ports_have_their_tls_and_authentication() {
     coordinator.close().await.unwrap();
 }
 
+/// A client of either port can cancel any number of calls before the coordinator takes them up, as when their
+/// deadlines pass together: its other calls go on.
+#[compio::test]
+async fn test_the_ports_take_any_number_of_cancelled_calls() {
+    let fixture = Fixture::new();
+    let config = fixture.config();
+    let server = &config.server;
+    let addresses = [&server.public, &server.internal].map(|port| port.bind_address.clone());
+    let store = fixture.store.clone();
+    let coordinator = boot(config, |ctx, config| {
+        serve(
+            ctx,
+            config,
+            move |_, config| Ok(MemoryProvider::new(&store, &config.name)),
+            |_| FakeDataServers::default(),
+        )
+    })
+    .await;
+
+    let [public, internal] = addresses.map(|address| closed_by_cancelled_calls(&address, 2_000));
+    assert_eq!(public, None, "public");
+    assert_eq!(internal, None, "internal");
+    coordinator.close().await.unwrap();
+}
+
 /// An authentication that can't be configured fails the start, whichever port has it.
 #[compio::test]
 async fn test_a_port_with_an_unknown_authentication_fails_the_start() {
@@ -118,5 +145,69 @@ async fn test_a_port_with_an_unknown_authentication_fails_the_start() {
             error.contains("not implemented: authentication provider"),
             "{error}"
         );
+    }
+}
+
+/// Why the port at `address` closes the connection of a client that opens and cancels `calls` calls in one
+/// write, None if it answers the next call. The frames are written by hand, as a client of HTTP/2 doesn't
+/// send a call that it cancels at once.
+fn closed_by_cancelled_calls(address: &str, calls: u32) -> Option<String> {
+    const DATA: u8 = 0;
+    const HEADERS: u8 = 1;
+    const RST_STREAM: u8 = 3;
+    const SETTINGS: u8 = 4;
+    const GOAWAY: u8 = 7;
+    const END_STREAM: u8 = 1;
+    const END_HEADERS: u8 = 4;
+    const CANCEL: u32 = 8;
+
+    let mut headers = Vec::new();
+    for (name, value) in [
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":path", "/grpc.health.v1.Health/Check"),
+        (":authority", "localhost"),
+        ("content-type", "application/grpc"),
+        ("te", "trailers"),
+    ] {
+        // A literal that isn't indexed (RFC 7541, 6.2.2), whose lengths fit in 7 bits
+        headers.push(0);
+        for text in [name, value] {
+            headers.push(u8::try_from(text.len()).unwrap());
+            headers.extend(text.as_bytes());
+        }
+    }
+    let frame = |kind: u8, flags: u8, stream: u32, payload: &[u8]| {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        [&length[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+    };
+    let mut frames = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    frames.extend(frame(SETTINGS, 0, 0, &[]));
+    for call in 0..calls {
+        let stream = 2 * call + 1;
+        frames.extend(frame(HEADERS, END_HEADERS, stream, &headers));
+        frames.extend(frame(RST_STREAM, 0, stream, &CANCEL.to_be_bytes()));
+    }
+    let next = 2 * calls + 1;
+    frames.extend(frame(HEADERS, END_HEADERS, next, &headers));
+    // An empty message, after its prefix
+    frames.extend(frame(DATA, END_STREAM, next, &[0; 5]));
+
+    let mut client = TcpStream::connect(address).unwrap();
+    let limit = Some(Duration::from_secs(30));
+    client.set_read_timeout(limit).unwrap();
+    client.write_all(&frames).unwrap();
+    loop {
+        let mut head = [0; 9];
+        client.read_exact(&mut head).unwrap();
+        let [_, high, low, kind, _, stream @ ..] = head;
+        let mut payload = vec![0; u16::from_be_bytes([high, low]).into()];
+        client.read_exact(&mut payload).unwrap();
+        match kind {
+            // The reason comes after the last stream and the code of the error
+            GOAWAY => return Some(payload[8..].escape_ascii().to_string()),
+            HEADERS if u32::from_be_bytes(stream) == next => return None,
+            _ => {}
+        }
     }
 }
