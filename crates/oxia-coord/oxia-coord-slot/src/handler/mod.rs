@@ -13,8 +13,11 @@
 // limitations under the License.
 
 //! What the coordinator serves on its ports: the admin API on the public one, from `management_server.go`,
-//! and the health on both.
+//! and the [health](HealthService) on both.
 
 mod data_servers;
 mod error;
+mod health;
 mod namespaces;
+
+pub(crate) use self::health::HealthService;

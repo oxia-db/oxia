@@ -12,7 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of the coordinator share.
+//! The slots of coordinators that the tests run whole, on ports of 127.0.0.1, and what the tests of the
+//! coordinator share with them.
+
+#![allow(
+    clippy::await_holding_lock,
+    reason = "each test runs alone on its thread, which may wait for the others with ports"
+)]
 
 pub mod fixtures;
 #[cfg(test)]
