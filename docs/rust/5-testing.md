@@ -308,7 +308,7 @@ the real compio. It appears in no test of theirs.
   `OXIA_SIM_LOG=1`, the replay writes the logs of the servers, with the virtual time.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
   per test, and `just sim-archive` builds them once into an archive that nextest runs in
-  shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on
+  shards (`--archive-file .. --partition slice:k/n`). `just sim-check` runs clippy on
   the simulated build.
 - **Seed tiers.** The seeds grow with the distance from a change: a pull request runs a
   few per scenario (the first checked to replay), a push to main more, and the nightly
