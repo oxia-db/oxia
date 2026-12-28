@@ -4,7 +4,8 @@ metadata:
   providerName: "configmap"
   kubernetes:
     namespace: "oxia-ns"
-    configMapName: oxia-status
+    statusName: oxia-status
+    configName: oxia-coordinator
 controller:
   tls:
     certFile: /etc/oxia/tls/tls.crt
@@ -18,7 +19,7 @@ observability:
     bindAddress: 0.0.0.0:8081
     enabled: true
 server:
-  admin:
-    bindAddress: 0.0.0.0:6651
   internal:
     bindAddress: 0.0.0.0:6650
+  public:
+    bindAddress: 0.0.0.0:6651

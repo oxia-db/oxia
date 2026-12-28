@@ -140,9 +140,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> Lifecycle for Coordinator<P, 
     /// If the slot of a coordinator that has started ends before anyone closes it: it never does by itself,
     /// so it panicked, or a port broke, such as one that can accept no more.
     ///
-    /// It is a bug. Nothing is closed in order, and another coordinator leads once the leadership expires. A
-    /// binary should end on it, wherever it comes, as `oxia-rs` does with `oxia_panic::exit_on_panic`. The
-    /// panic of a task that isn't the slot's own goes unnoticed without such a hook, and the slot goes on.
+    /// It is a bug. The slot gives up the leadership if it still can, in 5 s at most, or else another coordinator
+    /// leads once it expires. A binary should end on it, wherever it comes, as `oxia-rs` does with
+    /// `oxia_panic::exit_on_panic`. The panic of a task that isn't the slot's own goes unnoticed without such a
+    /// hook, and the slot goes on.
     async fn bootstrap(&mut self) -> Result<(), CoordinatorError> {
         let ctx = &self.ctx;
         if let Some(slot) = &mut self.slot {

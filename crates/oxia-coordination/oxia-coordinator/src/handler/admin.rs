@@ -33,6 +33,10 @@ use super::{data_servers, namespaces, shards};
 use crate::leadership::Leadership;
 use crate::rpc::CoordinationProvider;
 
+#[cfg(test)]
+#[path = "../test/handler/admin.rs"]
+mod tests;
+
 /// The admin service of the coordinator. While the coordinator doesn't lead, it sends each call to the one
 /// that does, if that one is known.
 pub(crate) struct AdminService<P: MetadataProvider, C: CoordinationProvider>(Rc<Leadership<P, C>>);

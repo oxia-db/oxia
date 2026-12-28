@@ -70,6 +70,13 @@ impl<F: Fs> DocumentFile<F> {
         let (content, version) = self.read(D::KIND).await?;
         let document = match version {
             Version::Missing => D::default(),
+            Version::Stored(_) if D::KIND == DocumentKind::Status && is_former_status(&content) => {
+                return Err(MetadataError::DocumentInvalid {
+                    kind: D::KIND,
+                    reason: "it is of Oxia 0.16 or before, which wrote the status under the key clusterStatus"
+                        .to_owned(),
+                });
+            }
             Version::Stored(_) => parse(&content)?,
         };
         Ok(Versioned { document, version })
@@ -155,6 +162,13 @@ impl<F: Fs> DocumentFile<F> {
     fn failed(&self, error: &roble::Error) -> MetadataError {
         MetadataError::ProviderFailed(format!("{}: {error}", self.path.display()))
     }
+}
+
+/// Whether `content` is what the file of the status held until Oxia 0.16: a JSON object that has the status, and
+/// its version beside it. Neither key is of the status, so it would be read as that of a new cluster.
+fn is_former_status(content: &[u8]) -> bool {
+    let fields = serde_json::from_slice::<serde_json::Map<_, _>>(content);
+    fields.is_ok_and(|fields| fields.contains_key("clusterStatus"))
 }
 
 /// The document that `content` is.

@@ -1,11 +1,13 @@
-# The coordinator.yaml of the ConfigMap that helm renders from charts/oxia-cluster of oxia-db/helm-charts, at
-# 5d88115b0ee23d4ff779592d0c137feb00195e59, with the default values:
-#   helm template oxia charts/oxia-cluster --namespace oxia-ns -s templates/daemon-configmap.yaml
+# The coordinator.yaml that a Helm chart for this coordinator makes: that of charts/oxia-cluster of
+# oxia-db/helm-charts, at 5d88115b0ee23d4ff779592d0c137feb00195e59 and with the default values, but for its former
+# keys, server.admin and metadata.kubernetes.configMapName, and for its flag --cconfig, whose place
+# metadata.kubernetes.configName takes. Go's coordinator takes these keys too, since Oxia 0.17.
 metadata:
   providerName: "configmap"
   kubernetes:
     namespace: "oxia-ns"
-    configMapName: oxia-status
+    statusName: oxia-status
+    configName: oxia-coordinator
 observability:
   log:
     level: info
@@ -13,7 +15,7 @@ observability:
     bindAddress: 0.0.0.0:8081
     enabled: true
 server:
-  admin:
-    bindAddress: 0.0.0.0:6651
   internal:
     bindAddress: 0.0.0.0:6650
+  public:
+    bindAddress: 0.0.0.0:6651

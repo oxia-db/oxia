@@ -37,22 +37,14 @@ pub enum CoordinatorError {
     /// The configuration file can't be read, or isn't the YAML of a configuration.
     #[error(transparent)]
     FileInvalid(#[from] CodecError),
-    /// A key and the deprecated one that it replaces are both set, and differ.
-    #[error("{key} and deprecated {deprecated} are both set with different values")]
-    KeyConflict {
+    /// The file has a key of the configuration before Oxia 0.17, which Go still takes.
+    #[error("the key {key} was removed from the configuration: set {replacement} instead")]
+    KeyRemoved {
         /// The key.
         key: &'static str,
-        /// The deprecated one.
-        deprecated: &'static str,
+        /// What to set instead.
+        replacement: &'static str,
     },
-    /// The deprecated `cluster.configPath` names a `ConfigMap`, but not its namespace and its name.
-    #[error("invalid cluster.configPath {0:?}, expected configmap:<namespace>/<name>")]
-    ConfigPathInvalid(String),
-    /// The deprecated `cluster.configPath` names a `ConfigMap`, and the provider keeps files.
-    #[error(
-        "the deprecated cluster.configPath must be the path of a file with the provider \"file\", not {0:?}"
-    )]
-    ConfigPathNotFile(String),
     /// The coordinator has no name to lead under: its configuration gives a blank one.
     #[error("metadata.name must be set")]
     NameMissing,

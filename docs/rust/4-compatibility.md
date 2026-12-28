@@ -604,6 +604,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   twice, reads the first document only, a null as the default, YAML 1.1's booleans
   (`yes`, `off`) and merge keys. Unlike Go, which reads a null first document as no
   options, it skips the null documents before the first one with options.
+  The coordinator takes the keys since Oxia 0.17 only, and refuses the former ones, which
+  Go still takes, rather than ignore them ([the coordinator and the
+  rest](6-coordinator.md) §3.3).
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them
@@ -655,9 +658,9 @@ What the ported tests define (D5). The parts that no file or message shows:
     server checks the token before it reads the message.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
-  are logged at start, as `oxia version` gives them today. `server` and `standalone`
-  print Go's banner to stdout before they start, byte for byte, and none with JSON
-  logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
+  are logged at start, as `oxia version` gives them today. `server`, `coordinator` and
+  `standalone` print Go's banner to stdout before they start, byte for byte, and none
+  with JSON logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
   Tests that start a server in a container wait for a line of the log today. The Rust
   server is ready when `oxia-readiness` serves, which is what they are to wait for
   instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).

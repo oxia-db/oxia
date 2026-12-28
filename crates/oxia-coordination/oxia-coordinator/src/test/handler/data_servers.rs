@@ -17,7 +17,11 @@ use std::slice;
 use oxia_proto::replication::Feature;
 
 use super::*;
-use crate::tests::fixtures::{Fixture, data_server, data_servers, namespace};
+use crate::CancellationToken;
+use crate::cluster::ClusterPeriods;
+use crate::rpc::tests::FakeDataServers;
+use crate::tests::fixtures::{Fixture, data_server, data_servers, eventually, namespace};
+use crate::tests::gated_provider::{GatedProvider, lead, lead_without_status};
 
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
 const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
@@ -344,6 +348,74 @@ async fn test_management_server_drained_data_server() {
     let refused = confirm("drained").await.unwrap_err();
     assert_eq!(refused.code(), Code::NotFound);
     coordinator.close().await.unwrap();
+}
+
+/// A data server that the cluster drains can't be created again, also before its controller stores that it
+/// does.
+#[compio::test]
+async fn test_management_server_create_data_server_rejects_draining_data_server() {
+    let (metadata, gate) = lead(&data_servers(2)).await;
+    let cluster = cluster(&metadata);
+    let state = || {
+        let statuses = cluster.data_server_statuses();
+        let status = statuses.get("server-1");
+        status.and_then(|status| status.state.as_known())
+    };
+    eventually(|| state() == Some(RUNNING)).await;
+    gate.is_held.set(true);
+    metadata.delete_data_server("server-1").await.unwrap();
+    eventually(|| state() == Some(DRAINING)).await;
+
+    let request = CreateDataServerRequest {
+        data_server: DataServer {
+            identity: data_server(Some("server-1"), 1).into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let refused = create(&metadata, &cluster, request).await.unwrap_err();
+    assert_eq!(refused.code(), Code::AlreadyExists);
+    let expected = "data server \"server-1\" is DATA_SERVER_STATE_DRAINING";
+    assert_eq!(refused.message(), expected);
+    gate.release();
+    cluster.close().await;
+}
+
+/// Go's `TestManagementServerGetDataServerStatusLoadError` too.
+#[compio::test]
+async fn test_management_server_list_data_servers_status_load_error() {
+    let metadata = lead_without_status(&data_servers(1)).await;
+    let cluster = cluster(&metadata);
+    let request = GetDataServerRequest {
+        data_server: "server-1".to_owned(),
+        ..Default::default()
+    };
+    for (failed, action) in [
+        (
+            list(&metadata, &cluster).await.map(drop),
+            "list data servers",
+        ),
+        (
+            get(&metadata, &cluster, &request).await.map(drop),
+            "get data server \"server-1\"",
+        ),
+    ] {
+        let failed = failed.unwrap_err();
+        assert_eq!(failed.code(), Code::Internal);
+        let expected = format!("failed to {action}: the Status isn't valid: a broken edit");
+        assert_eq!(failed.message(), expected);
+    }
+    cluster.close().await;
+}
+
+fn cluster(metadata: &Rc<Metadata<GatedProvider>>) -> Rc<Cluster<GatedProvider, FakeDataServers>> {
+    Cluster::new(
+        CancellationToken::new(),
+        ClusterPeriods::default(),
+        Rc::clone(metadata),
+        Rc::default(),
+    )
 }
 
 fn labels(rack: &str) -> DataServerMetadata {

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::super::tests::read;
-use super::*;
 use crate::config::Config;
+use crate::error::CoordinatorError;
 
 #[test]
 fn test_public_server_options_bind_address() {
@@ -32,33 +32,12 @@ metadata:
     assert_eq!(config.server.public.bind_address, expected);
 }
 
-#[test]
-fn test_server_options_unmarshal_yaml_accepts_deprecated_admin() {
-    let yaml = "
-server:
-  admin:
-    bindAddress: 127.0.0.1:7000
-    tls:
-      certFile: /certs/admin.pem
-  internal:
-    bindAddress: 127.0.0.1:7001
-metadata:
-  providerName: memory
-";
-
-    let config = read(yaml, Config::default()).unwrap();
-
-    assert_eq!(config.server.public.bind_address, "127.0.0.1:7000");
-    assert_eq!(config.server.public.tls.cert_file, "/certs/admin.pem");
-    assert_eq!(config.server.internal.bind_address, "127.0.0.1:7001");
-}
-
 /// Go's `TestServerOptionsUnmarshalYAMLKeepsUnsetFields`: the flags keep what the file doesn't set.
 #[test]
 fn test_server_options_unmarshal_yaml_keeps_unset_fields() {
     let yaml = "
 server:
-  admin:
+  public:
     bindAddress: 127.0.0.1:7000
 metadata:
   providerName: memory
@@ -71,22 +50,6 @@ metadata:
 
     assert_eq!(config.server.public.bind_address, "127.0.0.1:7000");
     assert_eq!(config.server.internal.bind_address, "127.0.0.1:7001");
-}
-
-#[test]
-fn test_server_options_unmarshal_yaml_rejects_public_and_admin() {
-    let yaml = "
-server:
-  public:
-    bindAddress: 127.0.0.1:7000
-  admin:
-    bindAddress: 127.0.0.1:7002
-";
-
-    let error = read(yaml, Config::default()).unwrap_err();
-
-    let expected = "server.public and deprecated server.admin are both set";
-    assert!(error.to_string().contains(expected), "{error}");
 }
 
 /// Go's `TestServerOptionsUnmarshalYAMLRejectsInvalidNode` and

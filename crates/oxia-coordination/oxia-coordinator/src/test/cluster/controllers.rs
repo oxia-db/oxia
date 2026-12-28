@@ -231,3 +231,22 @@ async fn test_a_deleted_shard_loses_its_controller() {
     drop(controller);
     leader.close().await;
 }
+
+/// The shards hear of the features of a data server: they compare them with those of their term, which their
+/// leader tells.
+#[compio::test]
+async fn test_the_shards_hear_of_the_features_of_a_data_server() {
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&["s1"])).await;
+    fixture
+        .wait_for(|status| status.namespaces["ns"].shards[&0].ensemble_caught_up)
+        .await;
+    settle().await;
+    let asked = &fixture.server("s1").get_status;
+    asked.take_requests();
+    leader.features_discovered("s1");
+    assert_eq!(asked.request().await.shard, 0);
+    leader.close().await;
+}

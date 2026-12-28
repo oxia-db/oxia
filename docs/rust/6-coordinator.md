@@ -152,8 +152,11 @@ A fourth, in memory, is for tests and Maelstrom.
   are active during an upgrade.
 - **Raft.** This is the hard one, and §4 is about it.
 
-A coordinator that loses its Lease or its raft leadership exits, so that it can't act
-on stale state. The Rust one does the same.
+A Go coordinator that loses its Lease or its raft leadership exits, so that it can't act
+on stale state, and so does one that can't read a document. The Rust one goes on as a
+standby: it ends the elections and the calls of what it managed, then waits for the
+leadership again, and a document that can't be read is tried again until someone repairs
+it. Its ports, its health and its metrics serve meanwhile.
 
 ### 3.3 The wire
 
@@ -161,11 +164,16 @@ on stale state. The Rust one does the same.
   header on every call, and gRPC health with its watch.
 - **To admins**: `OxiaAdmin`, with the redirect of a standby: `ABORTED`,
   `NODE_IS_NOT_LEADER`, and the leader's address under `coordinator-leader`.
-- **The configuration of the process**: the same YAML keys and flags, including the
-  deprecated ones that still work (`--conf`, `--cconfig`, `--admin-addr`,
-  `server.admin`, `cluster.configPath`, `kubernetes.configMapName`). They are in use:
-  the Helm chart starts the coordinator with `--cconfig=configmap:…` and sets
-  `configMapName`, and the Rust client's own tests start one with `--conf`.
+- **The configuration of the process**: the same YAML keys and flags, those since Oxia
+  0.17 only. The coordinator refuses to start on a key from before: `server.admin`,
+  `cluster.configPath`, `metadata.kubernetes.configMapName` and `metadata.file.path`, with
+  an error that names those that replace it. Nor does it have the flags `--conf`,
+  `--cconfig` and `--admin-addr`. They are in use: the Helm chart starts the coordinator
+  with `--cconfig=configmap:…`, and sets `server.admin` and `configMapName`, and the Rust
+  client's own tests start one with `--conf`. All have to change first, which they can
+  under a Go coordinator, since 0.17.
+- **The status file of Oxia 0.16 or before** is refused too, where Go reads it as that of
+  a new cluster. Its `ConfigMap` is read, by both.
 - **Metrics**: the same names, `oxia_coordinator_is_leader` among them.
 
 ### 3.4 Behaviour
