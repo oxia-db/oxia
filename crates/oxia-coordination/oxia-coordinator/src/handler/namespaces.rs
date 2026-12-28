@@ -28,6 +28,10 @@ use oxia_proto::replication::KeySortingType;
 
 use super::error::{complain, not_found};
 
+#[cfg(test)]
+#[path = "../test/handler/namespaces.rs"]
+mod tests;
+
 pub(super) async fn create<P: MetadataProvider>(
     metadata: &Rc<Metadata<P>>,
     request: CreateNamespaceRequest,

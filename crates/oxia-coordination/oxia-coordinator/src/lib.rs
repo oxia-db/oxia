@@ -50,3 +50,7 @@ pub use self::coordinator::Coordinator;
 pub use oxia_async::CancellationToken;
 /// How a coordinator starts and closes.
 pub use oxia_lifecycle::Lifecycle;
+
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+mod tests;

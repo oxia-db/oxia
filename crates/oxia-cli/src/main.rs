@@ -22,6 +22,7 @@
 
 mod common;
 mod completion;
+mod coordinator;
 mod health;
 mod server;
 mod standalone;
@@ -82,6 +83,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Version(version::Cmd),
+    Coordinator(Box<coordinator::Cmd>),
     Server(Box<server::Cmd>),
     Standalone(standalone::Cmd),
     Completion(completion::Cmd),
@@ -111,6 +113,9 @@ async fn main() -> ExitCode {
 /// would break their parsing.
 async fn run(cli: Cli, out: &mut impl Write) -> io::Result<()> {
     match cli.command {
+        Some(Command::Coordinator(cmd)) => {
+            return cmd.exec((!cli.log_json).then_some(out)).await;
+        }
         Some(Command::Server(cmd)) => return cmd.exec((!cli.log_json).then_some(out)).await,
         Some(Command::Standalone(cmd)) => return cmd.exec((!cli.log_json).then_some(out)).await,
         Some(Command::Health(cmd)) => return cmd.exec().await,
