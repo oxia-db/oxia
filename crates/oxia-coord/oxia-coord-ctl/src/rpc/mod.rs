@@ -167,3 +167,15 @@ pub trait HealthWatch {
     /// Why the stream ended.
     async fn next_status(&self) -> Result<ServingStatus, CtlError>;
 }
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::new_without_default
+)]
+#[path = "../test/rpc/mod.rs"]
+pub mod tests;
