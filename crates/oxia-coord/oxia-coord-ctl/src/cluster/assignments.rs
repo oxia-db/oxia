@@ -15,17 +15,54 @@
 //! The assignments: which data server leads each shard.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
+use oxia_backoff::backoff::new_back_off;
+use oxia_coord_metadata::MetadataProvider;
+use oxia_coord_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, Int32HashRange, Namespace,
     NamespaceShardsAssignment, NamespaceStatus, ShardAssignment, ShardAssignments, ShardKeyRouter,
     ShardStatus,
 };
 use oxia_proto::replication::KeySortingType;
+use tracing::warn;
+
+use super::Cluster;
+use crate::rpc::CoordinationProvider;
 
 #[cfg(test)]
 #[path = "../test/cluster/assignments.rs"]
 mod tests;
+
+impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
+    /// Gives the data servers the assignments each time that they may have changed, once for all the
+    /// elections that end together.
+    pub(super) async fn publish_assignments(self: Rc<Self>) {
+        loop {
+            self.assignments_changed.notified().await;
+            for wait in new_back_off() {
+                match self.compute_assignments().await {
+                    Ok(assignments) => {
+                        self.assignments.publish(Rc::new(assignments));
+                        break;
+                    }
+                    Err(error) => {
+                        warn!(%error, retry_after = ?wait, "Failed to compute the shard assignments, retrying later");
+                    }
+                }
+                oxia_rt::sleep(wait).await;
+            }
+        }
+    }
+
+    async fn compute_assignments(&self) -> Result<ShardAssignments, MetadataError> {
+        // The clients need their leaders, whatever the configuration
+        let config = self.metadata.config().await?;
+        let status = self.metadata.status().await?;
+        Ok(assignments_of(&config, &status))
+    }
+}
 
 /// The assignments of a cluster with this configuration and this status, as Go's `computeNewAssignments`: a
 /// shard without a leader is there with an empty one.

@@ -17,7 +17,10 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::*;
-use crate::cluster::tests::fixtures::{config, namespace, server, shard, status};
+use crate::cluster::tests::fixtures::{
+    Fixture, config, namespace, next, server, settle, shard, status,
+};
+use crate::shard::ShardOwner;
 
 fn authorities(assignments: &ShardAssignments) -> Vec<&str> {
     let authorities = assignments.allowed_authorities.iter();
@@ -142,4 +145,74 @@ fn test_the_assignments_have_the_shards_that_the_clients_use() {
     let assignments = assignments_of(&config(&["s1"], &[]), &status(&[("ns", &shards)]));
     let expected = [(1, String::new()), (3, "s1:9091".to_owned())];
     assert_eq!(leaders(&assignments, "ns"), expected);
+}
+
+/// The data servers get their first assignments once they are computed, and not empty ones: a data server that
+/// got those would refuse the clients, as no authority is allowed.
+#[compio::test]
+async fn test_runtime_subscribe_shard_assignments_waits_for_first_computation() {
+    let names = ["s1", "s2", "s3"];
+    let fixture = Fixture::serving(
+        &names,
+        config(&names, &[namespace("default", 1, 3)]),
+        status(&[("default", &[(0, shard(&names))])]),
+    )
+    .await;
+    let leader = fixture.lead().await;
+    for name in names {
+        let first = fixture.server(name).assignments.update().await;
+        assert!(authorities(&first).contains(&"s1:9091"));
+        assert_eq!(leaders(&first, "default").len(), 1);
+    }
+    leader.close().await;
+}
+
+/// Go's TestRuntimeComputeNewAssignmentsRetriesConfigLoadErrors too: a configuration that can't be read leaves
+/// the last one, and the clients still get their leaders.
+#[compio::test]
+async fn test_runtime_compute_new_assignments_retries_status_load_error() {
+    let status = status(&[("ns", &[(0, shard(&["s1"])), (1, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    let mut published = leader.assignments.watch();
+    next(&mut published).await;
+    settle().await;
+    let mut published = leader.assignments.watch();
+    assert_eq!(leaders(&*next(&mut published).await, "ns").len(), 2);
+
+    // A store that fails leaves no snapshot of the status, and the next loads fail
+    fixture.faults.status_loads.set(2);
+    fixture.faults.status_stores.set(1);
+    let stored = leader.metadata.allocate_shard_ids(1).await;
+    stored.unwrap_err();
+    leader.assignments_changed.notify_one();
+    // Those of the passes that fail may come first
+    while fixture.faults.status_loads.get() > 0 {
+        assert_eq!(leaders(&*next(&mut published).await, "ns").len(), 2);
+    }
+    leader.close().await;
+}
+
+/// One version for all the leaders that are elected together.
+#[compio::test]
+async fn test_the_assignments_are_computed_once_for_the_changes_of_a_turn() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let leader = fixture.lead().await;
+    // As the reconciler does once it has applied the configuration
+    leader.assignments_changed();
+    next(&mut leader.assignments.watch()).await;
+    settle().await;
+    let mut published = leader.assignments.watch();
+    next(&mut published).await;
+
+    for shard in 0..100 {
+        leader.leader_elected(shard);
+    }
+    next(&mut published).await;
+    tokio::select! {
+        biased;
+        _ = published.next() => panic!("they are computed more than once"),
+        () = settle() => {}
+    }
+    leader.close().await;
 }
