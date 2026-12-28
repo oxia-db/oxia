@@ -16,4 +16,4 @@
 
 mod fixtures;
 
-pub(crate) use self::fixtures::read;
+pub(crate) use self::fixtures::{CapturedLogs, read};
