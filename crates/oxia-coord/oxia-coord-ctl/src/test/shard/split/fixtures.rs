@@ -19,7 +19,7 @@ use oxia_coord_metadata::Outcome;
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, ShardMetadata, ShardStatus, SplitMetadata, SplitPhase,
 };
-use oxia_proto::replication::FreezeShardResponse;
+use oxia_proto::replication::{FreezeShardResponse, ServingStatus};
 
 use crate::rpc::tests::new_term_response;
 use crate::shard::split::step::{Split, split_of};
@@ -96,6 +96,12 @@ pub(crate) fn hash_range(min: u32, max: u32) -> HashRange {
         max,
         ..Default::default()
     }
+}
+
+/// The cluster whose status has `split`.
+pub(crate) async fn cluster_of(split: &Split) -> Cluster {
+    let parent = (SHARD, split.parent.clone());
+    Cluster::with_shards(split.children.iter().cloned().chain([parent])).await
 }
 
 /// As [`idle_with_round`], with a round that no test waits for.
@@ -186,5 +192,70 @@ impl Cluster {
             .into_iter()
             .filter_map(|call| Some(call.strip_prefix(method)?.trim().to_owned()))
             .collect()
+    }
+}
+
+impl Cluster {
+    /// The members of the parent serve it as it is stored, for a controller that starts.
+    pub(crate) fn serves_parent(&self) {
+        self.answers_status("s1", TERM, ServingStatus::LEADER, 105);
+        self.apply(&["s2", "s3"], 105);
+    }
+
+    /// The data servers answer all that the split asks for from `phase` on, whichever member leads the parent.
+    pub(crate) fn serves_split_from(&self, phase: SplitPhase) {
+        if phase == SplitPhase::Bootstrap {
+            self.empties(&CHILDREN);
+            for name in PARENT {
+                self.takes_observers(name, 6);
+            }
+        }
+        if matches!(phase, SplitPhase::Bootstrap | SplitPhase::CatchUp) {
+            self.apply(&PARENT, 105);
+            self.apply(&CHILDREN, 105);
+        }
+        if phase != SplitPhase::Finalize {
+            for name in PARENT {
+                self.freezes(name, 107);
+            }
+            self.apply(&CHILDREN, 107);
+        }
+        for name in PARENT {
+            self.fences(name, TERM, 107);
+            self.get(name).delete_shard.answer(Ok(Default::default()));
+        }
+    }
+
+    /// Any member of the parent can be elected, once.
+    pub(crate) fn elects_parent(&self) {
+        for name in PARENT {
+            self.fences(name, TERM, 105);
+            self.leads(name);
+        }
+    }
+
+    /// Waits until the split has ended, with the children in the place of the parent, which is deleted.
+    pub(crate) async fn wait_for_completion(&self) {
+        eventually(|| *self.owner.deleted.borrow() == [SHARD]).await;
+        assert_eq!(self.find(SHARD).await, None);
+        let ended = self.owner.ended.borrow();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].shards[&SHARD].status, ShardStatus::Deleting);
+        for id in [LEFT, RIGHT] {
+            let child = &ended[0].shards[&id];
+            assert_eq!(child.status, ShardStatus::Election);
+            assert!(!child.split.is_set());
+        }
+    }
+
+    /// Waits until the split was given up, and returns the parent, which goes on.
+    pub(crate) async fn wait_for_abort(&self) -> ShardMetadata {
+        eventually(|| !self.owner.ended.borrow().is_empty()).await;
+        let ended = self.owner.ended.borrow();
+        for (id, shard) in &ended[0].shards {
+            assert!(!shard.split.is_set());
+            assert_eq!(*id != SHARD, shard.status == ShardStatus::Deleting, "{id}");
+        }
+        ended[0].shards[&SHARD].clone()
     }
 }

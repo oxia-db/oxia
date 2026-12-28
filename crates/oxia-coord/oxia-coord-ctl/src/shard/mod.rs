@@ -20,21 +20,24 @@
 //! came, and each looks at the status as it is by then. The shards don't wait for each other:
 //!
 //! ```text
-//! the owner: a data server failed,                                      deletion of
-//!   or has another address                                              the namespace
-//!              |                                                            |
-//!              v                                                            v
+//! the owner: a data server failed,   rebalancing:           a split    deletion of
+//! or has another address             a member, the leader              the namespace
+//!              |                              |                |            |
+//!              v                              v                v            v
 //!            the turn, one change of the shard at a time (`shard_controller`)
-//!              |                                                            |
-//!              v                                                            v
-//!            the election (`election`)                                  `deletion`, of its copies,
-//!              |                                                        then of its status
-//!              v
-//!            the workers of the term: they add the late members, and wait until the members have caught up
+//!              |                              |                |            |
+//!              +--------------+---------------+                |            |
+//!                             v                                v            v
+//!                   the election (`election`)              `split`     `deletion`, of its copies,
+//!                             |                                |       then of its status
+//!                             v                                v
+//!            the workers of the term: they add the    the worker of the split: it takes its
+//!            late members, and wait until the         steps, each a change of the shard too
+//!            members have caught up
 //! ```
 //!
 //! What waits longer than its change is a worker, which the controller tracks: those of a term end with the
-//! next one.
+//! next one, and that of a split once the split has ended.
 
 mod deletion;
 mod election;
@@ -42,13 +45,14 @@ mod ensemble;
 mod features;
 mod metrics;
 mod shard_controller;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod split;
 
 pub use self::shard_controller::{ShardController, ShardPeriods};
+pub use self::split::SplitChildren;
+
+use std::rc::Rc;
+
+use oxia_proto::io::oxia::proto::v1::NamespaceStatus;
 
 use crate::feature::Features;
 
@@ -68,6 +72,12 @@ pub trait ShardOwner {
     /// `shard` is deleted, and its status too, with the children of its split, if any: the assignments change,
     /// and its controller has nothing left to do.
     fn shard_deleted(&self, shard: i64);
+
+    /// The split of a shard of `namespace`, whose status is `status`, has ended: the assignments change, and
+    /// the shards that it made need controllers of their own. They either take the place of the shard, which its
+    /// own controller deletes, or are to be deleted, as the split was given up. It can come again after another
+    /// coordinator took over.
+    fn split_ended(self: Rc<Self>, namespace: &str, status: &NamespaceStatus);
 }
 
 #[cfg(test)]
