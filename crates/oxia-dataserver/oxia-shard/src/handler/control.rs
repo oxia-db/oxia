@@ -94,10 +94,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             if caller.is_cancelled() {
                 return Err(ShardError::Cancelled);
             }
-            let state = shard.state(None).await?;
-            // A later term ends the election, and not what else its caller does
+            // A later term ends the election, and not what else its caller does. Before the files open, as any
+            // term can end it then: the shard shows none yet
             let ctx = caller.child_token();
             shard.inner.election.replace(ctx.clone());
+            let state = shard.state(None).await?;
             // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
             // of a stack without optimizations
             let led = Box::pin(state.become_leader(&ctx, leadership)).await;

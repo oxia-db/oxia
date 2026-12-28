@@ -196,7 +196,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Ends the election that runs, if `term`, whose call comes, is later than the one that the shard shows, which is
-    /// that of the election. Without a number, it is the next one. The shard is then fenced in its own term, with
+    /// that of the election. Without a number, it is the next one. While the election opens the files, the shard shows
+    /// none, and any call ends it. The shard is then fenced in its own term, with
     /// all that it has. The election waits for no other server any more, but goes on with what it does on its own
     /// disk, as to apply the committed entries.
     pub(crate) fn end_election(&self, term: Option<i64>) {

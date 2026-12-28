@@ -121,6 +121,30 @@ async fn a_later_term_ends_an_election() {
     assert!(logs.lines("BecomeLeader failed").is_empty());
 }
 
+/// So does one that comes while the election still opens the files, as after a start of the server.
+#[compio::test]
+async fn a_later_term_ends_an_election_that_opens_the_files() {
+    simulate(async |env| {
+        uncommitted(&env).await.close().await;
+        env.replication_provider.manual_acks.set(true);
+        let lc = env.shard();
+        let electing = spawn({
+            let lc = lc.clone();
+            let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+            async move { become_leader_with(&lc, &leadership).await }
+        });
+        for _ in 0..3 {
+            yield_now().await;
+        }
+        assert!(lc.inner.state.borrow().is_none(), "the files are open");
+
+        assert_eq!(at_once(new_term(&lc, 3)).await.unwrap().term, 3);
+        assert_ended(electing).await;
+        lc.close().await;
+    })
+    .await;
+}
+
 /// So does the deletion of a later term.
 #[compio::test]
 async fn a_deletion_of_a_later_term_ends_an_election() {
