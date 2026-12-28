@@ -29,6 +29,21 @@ fn test_shard_metadata_get_status_or_default() {
     assert_eq!(status(99), ShardStatus::ShardStatusUnknown);
 }
 
+#[test]
+fn test_shard_metadata_is_split_child() {
+    let shard = |children: &[i64]| ShardMetadata {
+        split: SplitMetadata {
+            child_shard_ids: children.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    assert!(shard(&[]).is_split_child());
+    assert!(!shard(&[1, 2]).is_split_child());
+    assert!(!ShardMetadata::default().is_split_child());
+}
+
 /// Go's TestSplitMetadataGetPhaseOrDefaultNil, and a phase that this version doesn't know.
 #[test]
 fn test_split_metadata_get_phase_or_default() {

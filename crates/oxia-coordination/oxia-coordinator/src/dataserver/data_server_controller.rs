@@ -140,6 +140,12 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
         });
     }
 
+    /// The name and the addresses of the data server, which don't change.
+    #[must_use]
+    pub fn identity(&self) -> &DataServerIdentity {
+        &self.identity
+    }
+
     /// Whether the data server is running, draining or drained.
     #[must_use]
     pub fn state(&self) -> DataServerState {
