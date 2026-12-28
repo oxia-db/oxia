@@ -17,6 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use oxia_async::CancellationToken;
 use oxia_error::Status;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 
@@ -33,16 +34,24 @@ pub struct FakeHealth {
     /// What the next checks fail with, and how many of them.
     failing_checks: RefCell<Option<(Status, usize)>>,
     checks: Cell<usize>,
+    /// Cancelled while the checks are let through.
+    checks_released: RefCell<CancellationToken>,
+    /// What the opening of a watch fails with.
+    watch_failure: RefCell<Option<Status>>,
     /// What each watch that was opened hasn't said yet.
     watches: RefCell<Vec<Statuses>>,
 }
 
 impl FakeHealth {
     pub(super) fn new() -> Self {
+        let released = CancellationToken::new();
+        released.cancel();
         FakeHealth {
             status: RefCell::new(Ok(ServingStatus::SERVING)),
             failing_checks: RefCell::default(),
             checks: Cell::default(),
+            checks_released: RefCell::new(released),
+            watch_failure: RefCell::default(),
             watches: RefCell::default(),
         }
     }
@@ -83,6 +92,22 @@ impl FakeHealth {
         self.checks.get()
     }
 
+    /// Holds the checks that come next, with their answers, until they are
+    /// [released](Self::release_checks).
+    pub fn block_checks(&self) {
+        *self.checks_released.borrow_mut() = CancellationToken::new();
+    }
+
+    /// Lets the checks go on.
+    pub fn release_checks(&self) {
+        self.checks_released.borrow().cancel();
+    }
+
+    /// Fails the opening of the watches that come next with `failure`, if any.
+    pub fn refuse_watches(&self, failure: Option<Status>) {
+        *self.watch_failure.borrow_mut() = failure;
+    }
+
     /// How many watches were opened.
     pub fn watches(&self) -> usize {
         self.watches.borrow().len()
@@ -92,7 +117,15 @@ impl FakeHealth {
         self.checks.set(self.checks.get() + 1);
     }
 
-    pub(super) fn check(&self) -> Result<ServingStatus, Status> {
+    /// Answers a check, as the health was as it came.
+    pub(super) async fn take_check(&self) -> Result<ServingStatus, Status> {
+        let answer = self.next_answer();
+        let released = self.checks_released.borrow().clone();
+        released.cancelled().await;
+        answer
+    }
+
+    fn next_answer(&self) -> Result<ServingStatus, Status> {
         if let Some((status, count)) = &mut *self.failing_checks.borrow_mut()
             && *count > 0
         {
@@ -102,11 +135,14 @@ impl FakeHealth {
         self.status.borrow().clone()
     }
 
-    pub(super) fn watch(&self) -> FakeHealthWatch {
+    pub(super) fn watch(&self) -> Result<FakeHealthWatch, Status> {
+        if let Some(failure) = &*self.watch_failure.borrow() {
+            return Err(failure.clone());
+        }
         let statuses = Rc::new(Queue::new());
         statuses.push(self.status.borrow().clone());
         self.watches.borrow_mut().push(Rc::clone(&statuses));
-        FakeHealthWatch { statuses }
+        Ok(FakeHealthWatch { statuses })
     }
 }
 

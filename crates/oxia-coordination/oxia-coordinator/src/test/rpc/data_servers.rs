@@ -119,9 +119,9 @@ impl CoordinationProvider for FakeDataServers {
     async fn handshake(
         &self,
         server: &DataServerIdentity,
-        _request: &HandshakeRequest,
+        request: &HandshakeRequest,
     ) -> Result<HandshakeResponse, CoordinatorError> {
-        Ok(self.get(server).take_handshake().await?)
+        Ok(self.get(server).take_handshake(request).await?)
     }
 
     async fn remove_observer(
@@ -153,7 +153,7 @@ impl CoordinationProvider for FakeDataServers {
         let server = self.get(server);
         server.health.note_check();
         server.hang_if_told().await;
-        Ok(server.health.check()?)
+        Ok(server.health.take_check().await?)
     }
 
     async fn watch_health(
@@ -162,7 +162,7 @@ impl CoordinationProvider for FakeDataServers {
     ) -> Result<FakeHealthWatch, CoordinatorError> {
         let server = self.get(server);
         server.hang_if_told().await;
-        Ok(server.health.watch())
+        Ok(server.health.watch()?)
     }
 
     fn close(&self) {}

@@ -15,6 +15,7 @@
 //! The Oxia coordinator, as `oxiad/coordinator` is in Go.
 
 pub mod config;
+pub mod dataserver;
 pub mod error;
 pub mod feature;
 pub mod rpc;
