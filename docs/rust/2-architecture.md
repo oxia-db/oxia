@@ -569,20 +569,26 @@ The election counts on that: a member that answered with less could have the coo
 without an entry that is committed ([compatibility](4-compatibility.md) §2.3).
 
 **A snapshot can be late.** Its leader may have given up on it, and sent another since, or entries, which the
-member acknowledged: the leader counts on those, though the term is still the same. So the shard checks it
-once it has the `control`, and refuses it if
+member acknowledged: the leader counts on those, though the term is still the same. So the shard looks at it again
+once it has the `control`.
+
+It refuses the snapshot if
 
 - it isn't of the term of the shard;
 - a stream of the leader is open;
 - it leads the term itself;
-- the member applied more than the snapshot holds;
-- its log goes past the snapshot, and the leader counts on that: the last entry is of the term, or the member
-  follows, or the shard has changed since the snapshot came. The leader sends the entries of earlier terms too, so
-  their term doesn't tell. Other entries were there before the term, and may go. One gap is left: a snapshot
-  whose call comes only after the coordinator has given the member the same term again finds it fenced, and can
-  drop entries of an earlier term that it acknowledged in this one;
+- the member applied more than the snapshot holds, or its log goes past the snapshot and has changed hands since the
+  snapshot came;
 - the member got the range of a split child since, and the snapshot has all of the parent;
 - its files are gone, as the shard opened again since, which removes every snapshot that it finds.
+
+**A member that has more than the snapshot from this very leader keeps it.** That is so if its last entry is of the
+term, or if it has followed the leader of the term, also if the coordinator has fenced it again in that term since:
+the leader sends the entries of earlier terms too, so their term doesn't tell. It answers the offset of the snapshot,
+as if it had installed it. The leader may have lost its acks: it sends the entries after the snapshot again, and gets
+the acks for them, which a majority can need. Refused, it would send one snapshot after another until it has applied
+more. A member of a split child does refuse it, as the install records its range. Entries past the snapshot that the
+leader doesn't count on were there before the term, and go.
 
 A split counts on it too. The members of its children
 start from snapshots of the parent, and the split goes on without the parent once they say

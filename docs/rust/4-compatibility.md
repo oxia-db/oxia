@@ -34,7 +34,7 @@ There is no reflection service.
 | Keep-alive | Pings accepted no more often than every 5 s, and without an open stream. The clients ping every 10 s, with a timeout of 3 s. |
 | Size of a response | `Read` and `List`: up to 2 MiB each. `RangeScan`: 1,000 records or 2 MiB. |
 | Writes in flight on a `WriteStream` | 1,024. |
-| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). A Rust member wants the `term` of a replication stream, which the leaders send since v0.9.0: one before that can't lead it. |
+| Request headers | `shard-id`, `namespace`, `term`, `instance-id`, and the four split headers (`split-hash-range-min`, `-max`, `split-parent-hash-range-min`, `-max`). A Rust member wants the `term` of a replication stream, which the leaders send since v0.9.0: one before that can't lead it. They have the same term in each `Append` and each `SnapshotChunk`, where the parent of a split has its own. |
 | TLS | TLS 1.2 at least; the key pair is read again at each handshake; client certificates optional, verified when given a CA, or required. |
 | Authentication | A bearer token in `authorization`, verified against the OIDC issuers configured. Any failure is `UNAUTHENTICATED`. |
 | Instance id, internal port | Every call but `Handshake`, and `Check` and `Watch` of the health service, carries `instance-id`, compared with the `MANIFEST` (§2). |
@@ -401,6 +401,12 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   a process that dies in between comes back with the commit offset of the snapshot, and
   the records of the other child too. The split, which waits for that offset, can then
   complete before the parent has sent its snapshot again, and the child keeps them.
+- **Refused** by a leader, if the snapshot is of its own term. So a shard splits onto a Rust
+  server only under a coordinator of v0.18.0 or later: those of v0.17.0 and v0.17.1 elect
+  a leader of the empty child first, then send that leader the snapshot of the parent in
+  the same term.
+- **Not installed** by a member that has all of it from this leader already, which lost its
+  acks. It answers the offset of the snapshot, and the leader sends the entries after it again.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
