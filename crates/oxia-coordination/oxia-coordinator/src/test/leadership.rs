@@ -46,6 +46,28 @@ async fn test_lead_waits_until_the_status_can_be_read() {
     lead.await.unwrap();
 }
 
+/// A coordinator that never had a configuration that can be read leaves the leadership to the others, which may
+/// have the last good one, and leads once someone repairs it.
+#[compio::test]
+async fn test_lead_waits_for_a_configuration_without_the_leadership() {
+    let coordinator = Fixture::new().await;
+    coordinator.documents.is_config_invalid.set(true);
+    let lead = coordinator.lead();
+    // It tries more than once meanwhile
+    oxia_rt::sleep(Duration::from_millis(300)).await;
+    assert_eq!(coordinator.leadership.metadata.leader(), None);
+    let other = MemoryProvider::new(&coordinator.shared.store, OTHER);
+    other.become_leader().await.unwrap();
+    other.close().await;
+
+    coordinator.documents.is_config_invalid.set(false);
+    let repaired: ClusterConfiguration = coordinator.shared.stored().await;
+    coordinator.shared.put(&repaired).await;
+    eventually(|| coordinator.leads()).await;
+    coordinator.ctx.cancel();
+    lead.await.unwrap();
+}
+
 /// A leadership that is lost while the documents are loaded starts nothing, and the next one does.
 #[compio::test]
 async fn test_leadership_lost_while_the_documents_are_loaded() {
