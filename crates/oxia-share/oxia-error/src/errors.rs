@@ -136,6 +136,7 @@ impl ProtocolError {
     /// The error that `status` is, as Go's `FromGrpcError` reads it: the reason
     /// of the first `ErrorInfo` of Oxia's in its details. None if it has none,
     /// or if that one's reason is none of these errors', as `UNKNOWN` is.
+    #[must_use]
     pub fn from_status(status: &Status) -> Option<ProtocolError> {
         let info = read_error_info(status)?;
         ProtocolError::ALL
