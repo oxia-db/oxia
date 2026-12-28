@@ -22,6 +22,21 @@
     )
 )]
 mod checks;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the coordinators that reach their documents so come in the next patches"
+    )
+)]
+mod documents;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the coordinators whose steps are recorded come in the next patches"
+    )
+)]
 mod record;
 
-pub use self::record::{Call, Method};
+pub use self::record::{Call, Hold, Method, Step};
