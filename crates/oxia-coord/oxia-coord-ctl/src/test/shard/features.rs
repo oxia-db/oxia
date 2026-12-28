@@ -119,3 +119,28 @@ async fn test_new_controller_pins_features_of_handshake_during_fencing() {
     cluster.wait_for_leader("s1", 3).await;
     controller.close().await;
 }
+
+/// A member that missed the fence joins later: the leader gets the features that it supports.
+#[compio::test]
+async fn test_new_controller_reports_features_of_rejoining_follower() {
+    let cluster = Cluster::new(new_shard(&ENSEMBLE)).await;
+    for name in ENSEMBLE {
+        cluster.owner.supports(name, &CHECKSUM);
+    }
+    cluster.fences("s1", 1, 0);
+    cluster.fences("s2", 1, -1);
+    cluster.misses_fence("s3");
+    cluster.fences("s3", 1, -1);
+    cluster.leads("s1");
+    cluster
+        .get("s1")
+        .add_follower
+        .answer(Ok(Default::default()));
+    let controller = cluster.controller();
+    cluster
+        .expect_fence_with(&["s1", "s2", "s3", "s3"], 2, &CHECKSUM)
+        .await;
+    let request = cluster.get("s1").add_follower.expect(SHARD, 2).await;
+    assert_eq!(request.follower_features.supported, features(&CHECKSUM));
+    controller.close().await;
+}

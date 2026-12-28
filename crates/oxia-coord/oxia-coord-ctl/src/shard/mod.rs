@@ -28,7 +28,13 @@
 //!              |
 //!              v
 //!            the election (`election`)
+//!              |
+//!              v
+//!            the workers of the term: they add the late members, and wait until the members have caught up
 //! ```
+//!
+//! What waits longer than its change is a worker, which the controller tracks: those of a term end with the
+//! next one.
 
 mod election;
 mod ensemble;

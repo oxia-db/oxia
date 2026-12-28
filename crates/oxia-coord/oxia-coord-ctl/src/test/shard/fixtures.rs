@@ -114,6 +114,7 @@ impl Cluster {
             periods: ShardPeriods {
                 retry: Duration::from_millis(5),
                 status_timeout: Duration::from_secs(3),
+                catch_up: Duration::from_millis(1),
                 fence_grace: Duration::from_millis(20),
             },
             _logs: tracing::subscriber::set_default(logs),

@@ -27,7 +27,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use tracing::{info, warn};
 
 use super::ShardOwner;
-use super::election::registered;
+use super::election::{ElectedTerm, registered};
 use super::ensemble::is_same;
 use super::metrics::ShardMetrics;
 use crate::error::CtlError;
@@ -41,11 +41,14 @@ mod tests;
 /// How long a [`ShardController`] waits.
 #[derive(Clone, Copy, Debug)]
 pub struct ShardPeriods {
-    /// Before it tries again what failed: an election, or a read of the status.
+    /// Before it tries again what failed: an election, a read or a change of the status. A member that missed
+    /// an election is tried again after it at first, then less and less often.
     pub retry: Duration,
     /// For the status of a member. The pod of a data server that is gone neither refuses nor answers the
     /// connection, and a coordinator that takes over asks every shard for it before it elects.
     pub status_timeout: Duration,
+    /// Between the first two looks at how far a follower has caught up, then longer and longer.
+    pub catch_up: Duration,
     /// For the members that haven't answered yet once an election has fenced a quorum.
     pub fence_grace: Duration,
 }
@@ -55,6 +58,7 @@ impl Default for ShardPeriods {
         ShardPeriods {
             retry: Duration::from_secs(1),
             status_timeout: Duration::from_secs(3),
+            catch_up: Duration::from_millis(100),
             fence_grace: Duration::from_millis(100),
         }
     }
@@ -72,7 +76,7 @@ pub struct ShardController<P: MetadataProvider, C> {
     pub(super) provider: Rc<C>,
     pub(super) owner: Rc<dyn ShardOwner>,
     pub(super) metrics: ShardMetrics,
-    /// The changes, and the worker that tries a failed election again.
+    /// The changes, and the workers that aren't those of a term.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
 }
@@ -80,6 +84,8 @@ pub struct ShardController<P: MetadataProvider, C> {
 /// What the changes of a shard leave for the next ones, beside what is stored. One at a time has it.
 #[derive(Debug, Default)]
 pub(super) struct Turn {
+    /// The term of the last leader that this controller elected, unless an election has failed since.
+    pub(super) term: Option<ElectedTerm>,
     /// Whether an election failed, which a worker tries again.
     pub(super) is_election_due: bool,
     /// The features that the elections that failed found enabled on the shard, which the next one pins.
@@ -128,6 +134,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// starts from what is stored.
     pub async fn close(&self) {
         self.tasks.close().await;
+        // Their contexts have ended with that of the tasks. No change comes after this one
+        let mut turn = self.turn.lock().await;
+        if let Some(term) = turn.term.take() {
+            term.close().await;
+        }
     }
 
     /// `data_server` became unavailable: another leader is elected if it leads the shard, as Go's
@@ -197,11 +208,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             && shard.status_or_default() == ShardStatus::SteadyState
             && !shard.ensemble_change.is_set()
             && shard.ensemble_caught_up;
-        if is_settled && self.verify_ensemble(&shard).await {
-            // The addresses may have changed while no coordinator led
-            self.refresh();
-        } else {
-            let _ = self.elect(&mut turn, None, None).await;
+        // A notice of the owner may have had its turn first, and elected a leader
+        if turn.term.is_none() {
+            if is_settled && self.verify_ensemble(&shard).await {
+                // The addresses may have changed while no coordinator led
+                self.refresh();
+            } else {
+                let _ = self.elect(&mut turn, None, None).await;
+            }
         }
     }
 
