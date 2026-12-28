@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use oxia_async::{Promise, Resolver, promise};
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use tracing::error;
+use tracing::warn;
 
 use super::Metadata;
 use crate::error::MetadataError;
@@ -221,7 +221,7 @@ impl<P: MetadataProvider> Metadata<P> {
             if matches!(result, Err(MetadataError::VersionOutdated(_)))
                 && self.check_leadership().is_ok()
             {
-                error!("Another coordinator stored the status while this one leads");
+                warn!("Another coordinator stored the status since this one loaded it");
             }
             if let Ok(stored) = &result {
                 version = stored.clone();
