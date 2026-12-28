@@ -137,17 +137,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     /// server, and no change of the metadata. The provider of the calls and the metadata stay open, for the
     /// caller to close.
     pub async fn close(&self) {
-        // The contexts of the controllers are children of this one: they all end at once
-        self.tasks.ctx().cancel();
-        let shards = self.shards.take();
+        // The workers first, which may start a controller until they have ended. The contexts of the controllers are
+        // children of this one, so that all end at once
+        self.tasks.close().await;
+        let (shards, data_servers) = (self.shards.take(), self.data_servers.take());
         for controller in shards.values() {
             controller.close().await;
         }
-        let data_servers = self.data_servers.take();
         for controller in data_servers.values() {
             controller.close().await;
         }
-        self.tasks.close().await;
         info!("Closed the cluster");
     }
 }
