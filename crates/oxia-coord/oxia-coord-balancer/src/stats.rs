@@ -159,8 +159,8 @@ impl ClusterStats {
         }
     }
 
-    /// The data servers of the configuration: only these get a replica, as what a removed one gets would
-    /// have to move again.
+    /// The data servers of the configuration: only these get a replica or a leader, as what a removed
+    /// one gets would have to move again.
     pub(crate) fn configured(&self) -> impl Iterator<Item = usize> {
         (0..self.data_servers.len()).filter(|&index| !self.data_servers[index].is_removed)
     }

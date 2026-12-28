@@ -106,6 +106,13 @@ pub(crate) fn apply(stats: &mut ClusterStats, of: &Move) {
                 shard.leader = Some(to);
             }
         }
+        Change::TransferLeader { from, to } => {
+            let (from, to) = (index(stats, &from.internal), index(stats, &to.internal));
+            let shard = shard_mut(stats, of.shard);
+            assert_eq!(shard.leader, Some(from));
+            assert!(shard.ensemble.contains(&to));
+            shard.leader = Some(to);
+        }
     }
 }
 
@@ -115,6 +122,7 @@ pub(crate) fn describe(moves: &[Move]) -> Vec<String> {
         Change::ReplaceReplica { from, to } => {
             format!("replace {} {} {}", of.shard, from.internal, to.internal)
         }
+        Change::TransferLeader { to, .. } => format!("transfer {} {}", of.shard, to.internal),
     };
     moves.iter().map(describe).collect()
 }

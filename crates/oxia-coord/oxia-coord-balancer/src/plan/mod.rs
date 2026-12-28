@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The plan of a round: the moves of the replicas, and those that can't leave their removed data server.
+//! The plan of a round: a phase for each kind of move, and the replicas that can't leave their removed
+//! data server.
 
 mod blocked;
+mod leader_path;
+mod leaders;
 mod load;
 mod plan;
 mod replicas;
