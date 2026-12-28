@@ -11,10 +11,37 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
-//! The Oxia coordinator, as `oxiad/coordinator` is in Go: its start, its close and where it keeps its
-//! metadata.
+//! The Oxia coordinator, as `oxiad/coordinator` is in Go.
+//!
+//! A [`Coordinator`] is made in a context, from its [configuration](oxia_coord_config), and starts once it is
+//! told to. Its bootstrap lasts until its context is cancelled, and whoever runs it closes it then:
+//!
+//! ```no_run
+//! # use oxia_coord_config::Config;
+//! # use oxia_coord_server::error::ServerError;
+//! # use oxia_coord_server::{CancellationToken, Coordinator, Lifecycle};
+//! # async fn run(config: Config, ctx: CancellationToken) -> Result<(), ServerError> {
+//! let mut coordinator = Coordinator::new(ctx, config);
+//! coordinator.bootstrap().await?;
+//! coordinator.close().await
+//! # }
+//! ```
+//!
+//! The whole of it runs on one slot (`oxia-coord-slot`), a thread of grpc-compio's, with its two ports. Its
+//! worker `lead` waits for the leadership, and the cluster of `oxia-coord-ctl` exists only while the coordinator
+//! leads.
 
 mod configured_provider;
+mod coordinator;
+pub mod error;
 
 pub use self::configured_provider::ConfiguredProvider;
+pub use self::coordinator::Coordinator;
+/// The context of a coordinator, as Go's `context.Context`.
+pub use oxia_async::CancellationToken;
+/// How a coordinator starts and closes.
+pub use oxia_lifecycle::Lifecycle;
+
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+mod tests;

@@ -16,8 +16,7 @@ use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, ClusterStatus};
 use oxia_tls::tests::TempDir;
 
 use super::*;
-
-const NAME: &str = "coordinator-0";
+use crate::tests::fixtures::NAME;
 
 /// The configuration refuses such a name before anyone asks for its provider, but in a build for the
 /// simulation, which has no Kubernetes.
