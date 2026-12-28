@@ -19,7 +19,7 @@ use std::ops::Bound;
 use oxia_crc::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
-use roble::{Fs, IndexedBatch};
+use roble::{Fs, GetBuf, IndexedBatch};
 
 use super::iterators::KeyIter;
 use super::kv::{IteratorConfig, Kv, bound};
@@ -40,6 +40,8 @@ pub(crate) struct WriteBatch<'a, F: Fs> {
     pub(super) end: Vec<u8>,
     /// The internal key prefix, encoded.
     pub(super) prefix: Vec<u8>,
+    /// Where a read before a write finds its value: one for all the reads of the batch.
+    pub(super) found: GetBuf,
 }
 
 impl<F: Fs> WriteBatch<'_, F> {
@@ -85,8 +87,12 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// it has none.
     pub(crate) async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        match self.batch.get(key, Comparison::Equal).await {
-            Ok(found) => Ok(found.map(|found| found.value)),
+        match self
+            .batch
+            .get_into(key, Comparison::Equal, &mut self.found)
+            .await
+        {
+            Ok(found) => Ok(found.then(|| self.found.value().to_vec())),
             Err(error) => {
                 self.kv.read_errors.inc();
                 Err(error.into())

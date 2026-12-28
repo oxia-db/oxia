@@ -121,6 +121,7 @@ impl<F: Fs> Kv<F> {
             key: Vec::new(),
             end: Vec::new(),
             prefix: Vec::new(),
+            found: roble::GetBuf::new(),
         }
     }
 
