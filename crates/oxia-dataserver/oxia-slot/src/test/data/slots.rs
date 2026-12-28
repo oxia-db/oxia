@@ -15,16 +15,16 @@
 //! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
 //! and of the logger, on a bare server.
 
-use std::net::Ipv4Addr;
-use std::sync::Mutex;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service, SlotHandle};
 use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
-use oxia_auth::PROVIDER_OIDC;
-use oxia_config::Config;
+use oxia_auth::{AuthOptions, PROVIDER_OIDC};
+use oxia_config::{Config, GrpcPortConfig};
 use oxia_logging::configure_logger;
 use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;

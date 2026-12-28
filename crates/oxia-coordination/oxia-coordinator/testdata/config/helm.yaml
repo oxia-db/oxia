@@ -1,0 +1,19 @@
+# The coordinator.yaml of the ConfigMap that helm renders from charts/oxia-cluster of oxia-db/helm-charts, at
+# 5d88115b0ee23d4ff779592d0c137feb00195e59, with the default values:
+#   helm template oxia charts/oxia-cluster --namespace oxia-ns -s templates/daemon-configmap.yaml
+metadata:
+  providerName: "configmap"
+  kubernetes:
+    namespace: "oxia-ns"
+    configMapName: oxia-status
+observability:
+  log:
+    level: info
+  metric:
+    bindAddress: 0.0.0.0:8081
+    enabled: true
+server:
+  admin:
+    bindAddress: 0.0.0.0:6651
+  internal:
+    bindAddress: 0.0.0.0:6650

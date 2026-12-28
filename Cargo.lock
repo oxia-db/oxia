@@ -2614,6 +2614,7 @@ dependencies = [
  "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
+ "oxia-rpc",
  "oxia-tls",
  "oxia-yaml",
  "serde",
@@ -2626,14 +2627,30 @@ dependencies = [
 name = "oxia-coordinator"
 version = "0.0.0-dev"
 dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "grpc-compio",
+ "http",
  "oxia-async",
+ "oxia-auth",
+ "oxia-error",
  "oxia-lifecycle",
+ "oxia-logging",
  "oxia-metadata",
+ "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-scheduler",
+ "oxia-tls",
+ "oxia-yaml",
+ "rustix",
+ "serde",
  "thiserror",
+ "tokio",
  "tracing",
 ]
 
@@ -2888,11 +2905,15 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-auth",
  "oxia-error",
  "oxia-metrics",
+ "oxia-net",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
+ "oxia-yaml",
+ "serde",
  "thiserror",
  "tokio",
 ]
@@ -2915,6 +2936,8 @@ name = "oxia-scheduler"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-proto",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -3014,8 +3037,6 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
- "compio-dst-tls",
- "compio-tls",
  "fanwal",
  "futures-core",
  "futures-util",
@@ -3030,7 +3051,6 @@ dependencies = [
  "oxia-key",
  "oxia-logging",
  "oxia-metrics",
- "oxia-net",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
