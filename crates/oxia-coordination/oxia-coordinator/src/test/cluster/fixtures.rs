@@ -47,7 +47,7 @@ const PERIODS: ClusterPeriods = ClusterPeriods {
     shard: ShardPeriods {
         periodic_tasks: Duration::from_secs(60),
         retry: Duration::from_millis(5),
-        status_timeout: Duration::from_secs(3),
+        status_timeout: Duration::from_millis(100),
         fence_grace: Duration::from_millis(20),
     },
     health_check: HealthCheckPolicy {

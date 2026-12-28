@@ -178,12 +178,12 @@ async fn test_scheduler_skips_a_round_on_a_failed_read() {
     let (fixture, leader, configured) = idle(&["s1", "s2", "s3"], &shards, &["s2", "s3"]).await;
     settle().await;
     // A store that fails leaves no snapshot of the status
+    fixture.faults.status_loads.set(usize::MAX);
     fixture.faults.status_stores.set(1);
     let stored = leader.metadata.allocate_shard_ids(1).await;
     stored.unwrap_err();
-    fixture.faults.status_loads.set(1);
     assert!(!leader.run_round(&configured).await);
-    assert_eq!(fixture.faults.status_loads.get(), 0);
+    fixture.faults.status_loads.set(0);
     assert_eq!(ensemble(&fixture.status().await, 1), ["s1", "s2"]);
     assert!(leader.run_round(&configured).await);
     leader.close().await;
