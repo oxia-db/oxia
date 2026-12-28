@@ -15,12 +15,12 @@
 //! The rounds that even out the shards over the data servers, as `oxiad/coordinator/scheduler` in Go.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use oxia_metadata::MetadataProvider;
 use oxia_proto::io::oxia::proto::v1::{ClusterConfiguration, LoadBalancer};
-use oxia_scheduler::{Change, ClusterStats, Move, plan};
+use oxia_scheduler::{Change, ClusterStats, Move};
 use tracing::{info, warn};
 
 use super::Cluster;
@@ -32,9 +32,9 @@ use crate::rpc::CoordinationProvider;
 mod tests;
 
 impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
-    /// Runs a round as the cluster starts, on each change of the configuration, and at each interval of it. A
-    /// round that moved something, without a failure, is followed by the next one at once: a failure waits, or
-    /// it would be tried again in a busy loop.
+    /// Runs a round as the cluster starts, on each change of the configuration, and at each interval of it: the
+    /// shorter one, with that of the automatic splits. A round that moved something, without a failure, is
+    /// followed by the next one at once: a failure waits, or it would be tried again in a busy loop.
     pub(super) async fn rebalance(self: Rc<Self>) {
         let mut changes = self.metadata.watch_config();
         let mut wait = Duration::ZERO;
@@ -47,7 +47,15 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             // An older one would drain a data server that was added since
             wait = match self.metadata.current_config().await {
                 Ok(config) if self.run_round(&config).await => Duration::ZERO,
-                Ok(config) => config.load_balancer.schedule_interval_or_default(),
+                Ok(config) => {
+                    let interval = config.load_balancer.schedule_interval_or_default();
+                    let auto_split = &config.auto_split;
+                    if auto_split.enabled {
+                        interval.min(auto_split.collection_interval_or_default())
+                    } else {
+                        interval
+                    }
+                }
                 Err(error) => {
                     warn!(%error, "Failed to read the configuration, nothing is moved until the next round");
                     LoadBalancer::default().schedule_interval_or_default()
@@ -72,7 +80,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             let controller = data_servers.get(&data_server.name);
             data_server.is_down = !controller.is_some_and(|controller| controller.is_available());
         }
-        let plan = plan(&stats);
+        let mut plan = oxia_scheduler::plan(&stats);
+        if !config.auto_split.enabled {
+            self.overshoots.borrow_mut().clear();
+        } else if plan.moves.is_empty() {
+            // The splits come last: the leaders are only asked for their stats once nothing else moves
+            self.set_overshoots(&mut stats, &config.auto_split).await;
+            plan = oxia_scheduler::plan(&stats);
+        }
         for blocked in &plan.blocked {
             warn!(
                 shard = blocked.shard,
@@ -108,8 +123,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
                 info!(shard, from, to, ?tier, "Moving the leader of the shard");
                 controller.transfer_leader(to).await
             }
-            // coverage-ignore: no shard has an overshoot
-            Change::Split => Err(CoordinatorError::ShardNotReady("it can't be split yet")),
+            Change::Split => {
+                info!(shard, ?tier, "Splitting the shard");
+                self.split_shard(&planned.namespace, shard, None).await?;
+                let mut overshoots = self.overshoots.borrow_mut();
+                overshoots.split_started(Instant::now());
+                Ok(())
+            }
         }
     }
 }

@@ -28,6 +28,7 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
+use super::overshoot::Overshoots;
 use crate::dataserver::{DataServerController, HealthCheckPolicy};
 use crate::rpc::CoordinationProvider;
 use crate::shard::{ShardController, ShardPeriods};
@@ -75,6 +76,8 @@ pub struct Cluster<P: MetadataProvider, C: CoordinationProvider> {
     pub(super) assignments: Publisher<Rc<ShardAssignments>>,
     /// Wakes `publish_assignments`, once for all the changes that come before it runs.
     pub(super) assignments_changed: Notify,
+    /// By which `rebalance` splits the shards.
+    pub(super) overshoots: RefCell<Overshoots>,
 }
 
 impl<P: MetadataProvider, C: CoordinationProvider> fmt::Debug for Cluster<P, C> {
@@ -106,6 +109,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             shards: RefCell::default(),
             assignments: watch().0,
             assignments_changed: Notify::new(),
+            overshoots: RefCell::new(Overshoots::new()),
         });
         cluster.run(Rc::clone(&cluster).start());
         cluster

@@ -1,0 +1,82 @@
+namespaces:
+    default:
+        replicationFactor: 3
+        shards:
+            5:
+                status: 2
+                term: 6
+                ensemble:
+                    - name: s1
+                      public: s1:9091
+                      internal: s1:8191
+                    - name: s2
+                      public: s2:9091
+                      internal: s2:8191
+                    - name: s3
+                      public: s3:9091
+                      internal: s3:8191
+                int32HashRange:
+                    min: 0
+                    max: 1000
+                split:
+                    phase: 3
+                    parentShardId: 0
+                    childShardIds:
+                        - 6
+                        - 7
+                    splitPoint: 500
+                    parentTermAtBootstrap: 5
+                    childLeadersAtBootstrap:
+                        6: l1:8191
+                        7: r1:8191
+                ensembleCaughtUp: true
+            6:
+                status: 1
+                term: 5
+                leader:
+                    name: l1
+                    public: l1:9091
+                    internal: l1:8191
+                ensemble:
+                    - name: l1
+                      public: l1:9091
+                      internal: l1:8191
+                    - name: l2
+                      public: l2:9091
+                      internal: l2:8191
+                    - name: l3
+                      public: l3:9091
+                      internal: l3:8191
+                int32HashRange:
+                    min: 0
+                    max: 500
+                split:
+                    phase: 3
+                    parentShardId: 5
+                    splitPoint: 500
+            7:
+                status: 1
+                term: 5
+                leader:
+                    name: r1
+                    public: r1:9091
+                    internal: r1:8191
+                ensemble:
+                    - name: r1
+                      public: r1:9091
+                      internal: r1:8191
+                    - name: r2
+                      public: r2:9091
+                      internal: r2:8191
+                    - name: r3
+                      public: r3:9091
+                      internal: r3:8191
+                int32HashRange:
+                    min: 501
+                    max: 1000
+                split:
+                    phase: 3
+                    parentShardId: 5
+                    splitPoint: 500
+shardIdGenerator: 8
+instanceId: instance
