@@ -22,9 +22,9 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::traits::ShardLifecycle;
 use crate::{
-    FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardStatus,
+    FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
+    ShardStatus,
 };
 
 /// Each that changes the shard has a task of its own, which goes on to its end also if the caller goes away. It

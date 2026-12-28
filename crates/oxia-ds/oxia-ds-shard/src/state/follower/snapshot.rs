@@ -28,8 +28,7 @@ use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
 use crate::state::storage::Storage;
 use crate::state::{ShardState, now_millis};
-use crate::traits::ShardLifecycle;
-use crate::{Role, Shard, ShardControl, SplitRange};
+use crate::{Role, Shard, ShardControl, ShardLifecycle, SplitRange};
 
 /// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
 /// doesn't say it, as long as the shard is open. The shard then follows the leader, which gets

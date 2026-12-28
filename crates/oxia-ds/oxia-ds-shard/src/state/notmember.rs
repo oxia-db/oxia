@@ -25,9 +25,9 @@ use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::fence;
 use crate::state::storage::Storage;
-use crate::traits::ShardLifecycle;
 use crate::{
-    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardReplication, ShardStatus, SplitRange,
+    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReplication,
+    ShardStatus, SplitRange,
 };
 
 /// A shard that has no term yet: a leader called this member before the coordinator did, or the member lost

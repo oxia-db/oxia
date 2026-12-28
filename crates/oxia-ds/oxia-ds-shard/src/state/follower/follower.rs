@@ -30,10 +30,9 @@ use crate::state::apply_committed::{ApplyWorker, Applying};
 use crate::state::fenced::{fence, truncate};
 use crate::state::leader::become_leader;
 use crate::state::storage::Storage;
-use crate::traits::ShardLifecycle;
 use crate::{
-    FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardReplication,
-    ShardStatus, SplitRange,
+    FencedHead, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
+    ShardReplication, ShardStatus, SplitRange,
 };
 
 /// A shard that takes the entries of the leader of its term, and applies those that the

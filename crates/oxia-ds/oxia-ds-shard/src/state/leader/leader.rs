@@ -34,10 +34,9 @@ use crate::state::apply_committed::ApplyWorker;
 use crate::state::fenced::{fence, truncate};
 use crate::state::follower::follow;
 use crate::state::storage::Storage;
-use crate::traits::ShardLifecycle;
 use crate::{
-    FencedHead, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardReplication,
-    ShardStatus, SplitRange,
+    FencedHead, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
+    ShardReplication, ShardStatus, SplitRange,
 };
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their

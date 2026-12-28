@@ -38,8 +38,7 @@ use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
-use crate::traits::ShardLifecycle;
-use crate::{DirectorConfig, LogConfig, Shard};
+use crate::{DirectorConfig, LogConfig, Shard, ShardLifecycle};
 
 /// The log, the database and what is committed, which a test takes apart.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);

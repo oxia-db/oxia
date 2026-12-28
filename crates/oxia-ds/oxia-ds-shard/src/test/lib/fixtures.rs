@@ -33,8 +33,7 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::role_counts::RoleCounts;
-use crate::traits::ShardLifecycle;
-use crate::{DirectorConfig, LeaderCount, Leadership, Shard};
+use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
     Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter, SplitRange,
 };

@@ -38,9 +38,9 @@ use crate::state::follower::{Follower, follow};
 use crate::state::leader::become_leader;
 use crate::state::storage::Storage;
 use crate::state::{CommitOffset, now_millis};
-use crate::traits::ShardLifecycle;
 use crate::{
-    Leadership, NewTermConfig, Role, Shard, ShardControl, ShardReplication, ShardStatus, SplitRange,
+    Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReplication,
+    ShardStatus, SplitRange,
 };
 
 /// Where the log of a shard ends once it is fenced in a new term, which the

@@ -40,8 +40,7 @@ use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::state::{ShardState, Storage};
-use crate::traits::ShardLifecycle;
-use crate::{DirectorConfig, Role, ShardControl};
+use crate::{DirectorConfig, Role, ShardControl, ShardLifecycle};
 
 /// A shard of a [`Director`](crate::Director), on this server, beside its other members on theirs. It
 /// has the traits of all of its callers. The clients take what it shows, and the other calls
