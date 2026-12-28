@@ -31,8 +31,8 @@ use crate::rpc::CoordinationProvider;
 mod tests;
 
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
-    /// `data_server` answers again, as Go's `MaybeRestarted`: a leader is elected if it is the one that is
-    /// stored, and doesn't lead the shard any more. Nothing else would find out, as it answers its health checks.
+    /// `data_server` answers again: a leader is elected if it is the one that is stored, and doesn't lead the shard
+    /// any more. Nothing else would find out, as it answers its health checks.
     pub fn data_server_maybe_restarted(self: &Rc<Self>, data_server: &str) {
         let (controller, data_server) = (Rc::clone(self), data_server.to_owned());
         self.tasks
