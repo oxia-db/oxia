@@ -75,8 +75,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
     /// one goes on as a standby, and tries again.
     pub(crate) async fn lead(self: Rc<Self>, ctx: CancellationToken) {
         let mut back_off = new_back_off();
+        let mut configs = self.metadata.watch_config();
         while !ctx.is_cancelled() {
-            let mut leading = pin!(self.metadata.become_leader());
+            let mut leading = pin!(async {
+                // One without a configuration can't lead. It would keep the leadership from the standbys, which may
+                // have the last good one, for as long as nobody repairs it
+                self.metadata.config().await?;
+                self.metadata.become_leader().await
+            });
             let Some(leads) = ctx.run_until_cancelled(leading.as_mut()).await else {
                 // The close ends the wait. A leadership that came all the same is given up with it
                 let _ = tokio::join!(leading, self.metadata.close());
@@ -94,7 +100,15 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
                 Err(error) => {
                     let wait = back_off.next().unwrap_or_default();
                     warn!(%error, retry_after = ?wait, "Failed to lead the cluster");
-                    ctx.run_until_cancelled(oxia_rt::sleep(wait)).await;
+                    let pause = async {
+                        tokio::select! {
+                            biased;
+                            // Such as the one that repairs it
+                            _ = configs.next() => {}
+                            () = oxia_rt::sleep(wait) => {}
+                        }
+                    };
+                    ctx.run_until_cancelled(pause).await;
                 }
             }
         }

@@ -14,7 +14,8 @@
 
 use super::super::tests::read;
 use super::*;
-use crate::config::{Config, MetadataConfig, PROVIDER_FILE};
+use crate::config::Config;
+use crate::error::CoordinatorError;
 
 #[test]
 fn test_metadata_options_new_file_dir_defaults_names() {
@@ -29,25 +30,6 @@ fn test_metadata_options_file_defaults_status_path_without_dir() {
         let file = read_file(unset).unwrap();
         assert_eq!(file, of("", "cluster-status.json", "cluster.yaml"));
     }
-}
-
-#[test]
-fn test_metadata_options_legacy_file_fields() {
-    let yaml = "
-cluster:
-  configPath: configs/cluster.yaml
-metadata:
-  providerName: file
-  file:
-    path: data/cluster-status.json
-";
-
-    let config = read(yaml, Config::default()).unwrap();
-
-    let expected = of("", "data/cluster-status.json", "configs/cluster.yaml");
-    assert_eq!(config.metadata.file, expected);
-    // A complete configuration stays as it is
-    assert_eq!(config.clone().complete().unwrap(), config);
 }
 
 /// As in Go, the section of the file replaces that of the flags: the default of the flag of the status is a
@@ -70,8 +52,8 @@ fn test_file_replaces_the_flags() {
 /// Go's `TestFileMetadataUnmarshalJSON`, in YAML, which JSON is.
 #[test]
 fn test_file_metadata_unmarshal_yaml() {
-    let file = read_file(r#"{"path":"data/status.json","configName":"config.yaml"}"#).unwrap();
-    assert_eq!(file, of("", "data/status.json", "config.yaml"));
+    let file = read_file(r#"{"statusName":"data/status.json","configName":"config.yaml"}"#);
+    assert_eq!(file.unwrap(), of("", "data/status.json", "config.yaml"));
 
     for invalid in [r#"{"dir":[1]}"#, "[a, b]"] {
         let error = read_file(invalid).unwrap_err();
@@ -80,81 +62,6 @@ fn test_file_metadata_unmarshal_yaml() {
             "{error:?}"
         );
     }
-}
-
-#[test]
-fn test_file_metadata_apply_compat_path() {
-    for (keys, expected) in [
-        ("{ dir: data, path: data/status.json }", Ok(())),
-        // Another spelling of the same path
-        ("{ dir: data/, path: ./data//status.json }", Ok(())),
-        (
-            "{ dir: data, path: data/status.json, statusName: status.json }",
-            Ok(()),
-        ),
-        (
-            "{ dir: other, path: data/status.json }",
-            Err("metadata.file.dir"),
-        ),
-        (
-            "{ dir: data, path: data/status.json, statusName: other.json }",
-            Err("metadata.file.statusName"),
-        ),
-        (
-            "{ path: data/status.json, statusName: other.json }",
-            Err("metadata.file.statusName"),
-        ),
-    ] {
-        match (read_file(keys), expected) {
-            (Ok(file), Ok(())) => {
-                assert_eq!(file, of("data", "status.json", "cluster.yaml"), "{keys}");
-            }
-            (Err(error), Err(key)) => {
-                let expected = format!("{key} and deprecated metadata.file.path are both set");
-                assert!(error.to_string().contains(&expected), "{keys}: {error}");
-            }
-            (file, expected) => panic!("{keys}: {file:?}, not {expected:?}"),
-        }
-    }
-}
-
-/// Go's `TestMetadataOptionsRejectLegacyClusterConfigConflict` too.
-#[test]
-fn test_file_metadata_apply_legacy_config_path() {
-    let path = "configs/cluster.yaml";
-    for (dir, config_name, expected) in [
-        ("configs", "", Ok("cluster.yaml")),
-        ("configs", "cluster.yaml", Ok("cluster.yaml")),
-        ("", "configs/cluster.yaml", Ok(path)),
-        ("", "", Ok(path)),
-        ("configs", "other.yaml", Err("metadata.file.configName")),
-        ("other", "", Err("metadata.file.dir")),
-        ("", "other.yaml", Err("metadata.file.configName")),
-    ] {
-        let mut config = MetadataConfig {
-            provider_name: PROVIDER_FILE.to_owned(),
-            file: of(dir, "", config_name),
-            ..MetadataConfig::default()
-        };
-        match (config.set_config_path(path), expected) {
-            (Ok(()), Ok(expected)) => assert_eq!(config.file, of(dir, "", expected)),
-            (Err(CoordinatorError::KeyConflict { key, deprecated }), Err(expected)) => {
-                assert_eq!((key, deprecated), (expected, "cluster.configPath"));
-            }
-            (set, expected) => panic!("{dir} {config_name}: {set:?}, not {expected:?}"),
-        }
-    }
-}
-
-#[test]
-fn test_metadata_options_apply_legacy_cluster_config_path_file_rejects_config_map() {
-    let mut config = MetadataConfig {
-        provider_name: PROVIDER_FILE.to_owned(),
-        ..MetadataConfig::default()
-    };
-    let error = config.set_config_path("configmap:oxia/oxia-config");
-    let error = error.unwrap_err().to_string();
-    assert!(error.contains("must be the path of a file"), "{error}");
 }
 
 /// The section `file` of the configuration, with the `keys`.

@@ -17,7 +17,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Watch};
 use oxia_metadata::error::MetadataError;
 use oxia_metadata::{
     Document, DocumentKind, MemoryProvider, MemoryStore, Metadata, MetadataProvider, Version,
@@ -25,8 +25,8 @@ use oxia_metadata::{
 };
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, DataServerMetadata, DataServerState,
-    DataServerStatus, HashRange, LoadBalancer, Namespace, NamespaceStatus, ShardMetadata,
-    ShardStatus,
+    DataServerStatus, HashRange, LoadBalancer, Namespace, NamespaceStatus, ShardAssignments,
+    ShardMetadata, ShardStatus,
 };
 use oxia_proto::replication::ServingStatus;
 use tracing::Level;
@@ -65,6 +65,8 @@ pub(crate) struct Fixture {
     pub(crate) store: MemoryStore,
     pub(crate) faults: Rc<Faults>,
     pub(crate) servers: Rc<FakeDataServers>,
+    /// Those of the next cluster that starts.
+    pub(crate) periods: ClusterPeriods,
     /// The output of a test that fails has the logs.
     _logs: DefaultGuard,
 }
@@ -81,6 +83,7 @@ impl Fixture {
             store: MemoryStore::new(),
             faults: Rc::default(),
             servers: Rc::default(),
+            periods: PERIODS,
             _logs: tracing::subscriber::set_default(logs),
         };
         let operator = MemoryProvider::new(&fixture.store, "operator");
@@ -164,7 +167,7 @@ impl Fixture {
     pub(crate) fn start(&self, metadata: Rc<Metadata<FaultyProvider>>) -> Leader {
         let cluster = Cluster::new(
             CancellationToken::new(),
-            PERIODS,
+            self.periods,
             Rc::clone(&metadata),
             Rc::clone(&self.servers),
         );
@@ -339,6 +342,12 @@ pub(crate) async fn eventually(condition: impl Fn() -> bool) {
         assert!(start.elapsed() < TIMEOUT, "it never comes");
         oxia_rt::sleep(Duration::from_millis(1)).await;
     }
+}
+
+/// The next assignments that `published` hears of.
+pub(crate) async fn next(published: &mut Watch<Rc<ShardAssignments>>) -> Rc<ShardAssignments> {
+    let next = oxia_rt::timeout(TIMEOUT, published.next()).await;
+    next.expect("no assignments are published")
 }
 
 /// Lets the workers do what they can meanwhile.

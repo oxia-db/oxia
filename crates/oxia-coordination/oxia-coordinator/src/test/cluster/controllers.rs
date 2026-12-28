@@ -96,9 +96,11 @@ async fn test_runtime_new_keeps_addresses_and_metadata_of_draining_data_server_a
         config.servers[0].internal = "new:8191".to_owned();
         config.server_metadata.insert("s1".to_owned(), zone("new"));
         let fixture = Fixture::new(config, status).await;
+        let metadata = fixture.standby("coordinator-0").await;
+        metadata.become_leader().await.unwrap();
         // Without a shard, its drain ends once it can be stored
         fixture.faults.status_stores.set(usize::MAX);
-        let leader = fixture.lead().await;
+        let leader = fixture.start(metadata);
         eventually(|| !leader.states().is_empty()).await;
         assert_eq!(address(&leader, "s1"), expected);
         fixture.faults.status_stores.set(0);
@@ -195,9 +197,12 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
 async fn test_runtime_became_drained_closes_draining_node() {
     let status = with_data_servers(status(&[]), &[("s1", DRAINING)]);
     let fixture = Fixture::new(config(&["s2"], &[]), status).await;
+    let metadata = fixture.standby("coordinator-0").await;
+    fixture.faults.is_config_broken.set(true);
+    metadata.become_leader().await.unwrap();
     // The drain waits until it can be stored
     fixture.faults.status_stores.set(usize::MAX);
-    let leader = fixture.lead_without_config().await;
+    let leader = fixture.start(metadata);
     eventually(|| !leader.states().is_empty()).await;
     let controller = Rc::clone(&leader.data_servers.borrow()["s1"]);
     fixture.faults.status_stores.set(0);
@@ -229,5 +234,66 @@ async fn test_a_deleted_shard_loses_its_controller() {
         .await;
     eventually(|| leader.shard_ids() == [1] && Rc::strong_count(&controller) == 1).await;
     drop(controller);
+    leader.close().await;
+}
+
+/// The shards hear of the features of a data server: they compare them with those of their term, which their
+/// leader tells.
+#[compio::test]
+async fn test_the_shards_hear_of_the_features_of_a_data_server() {
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&["s1"])).await;
+    fixture
+        .wait_for(|status| status.namespaces["ns"].shards[&0].ensemble_caught_up)
+        .await;
+    settle().await;
+    let asked = &fixture.server("s1").get_status;
+    asked.take_requests();
+    leader.features_discovered("s1");
+    assert_eq!(asked.request().await.shard, 0);
+    leader.close().await;
+}
+
+/// Go's TestRuntimeShardDeletedIgnoredAfterClose: the close ends the controllers itself, whatever they tell the
+/// cluster meanwhile.
+#[compio::test]
+async fn test_runtime_shard_deleted_ignored_after_close() {
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::new(config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| !leader.states().is_empty()).await;
+    leader.cluster.close().await;
+    leader.shard_deleted(0);
+    leader.became_drained("s1");
+    leader.close().await;
+}
+
+/// The namespace of a split that hasn't ended is deleted whole: the controller of the parent deletes the
+/// children too.
+#[compio::test]
+async fn test_a_namespace_is_deleted_in_the_middle_of_a_split() {
+    let part_of_split = |children: &[i64]| ShardMetadata {
+        split: SplitMetadata {
+            parent_shard_id: 1,
+            child_shard_ids: children.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..shard(&["s1"])
+    };
+    let shards = [
+        (1, part_of_split(&[2, 3])),
+        (2, part_of_split(&[])),
+        (3, part_of_split(&[])),
+    ];
+    let status = status(&[("ns", &shards)]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead().await;
+    fixture
+        .wait_for(|status| status.namespaces.is_empty())
+        .await;
+    eventually(|| leader.shard_ids().is_empty()).await;
     leader.close().await;
 }

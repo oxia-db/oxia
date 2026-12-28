@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The documents in memory, whose status a test keeps from being read or stored.
+//! The documents in memory, which a test keeps from being read or stored.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,6 +35,8 @@ pub(crate) struct Gate {
     pub(crate) loads: Cell<usize>,
     /// Whether the loads fail, as on a document that isn't one.
     pub(crate) is_invalid: Cell<bool>,
+    /// Whether the loads of the configuration fail the same way.
+    pub(crate) is_config_invalid: Cell<bool>,
     /// Whether the stores fail.
     pub(crate) is_read_only: Cell<bool>,
     /// Whether the loads and the stores wait, until they are [released](Self::release).
@@ -71,6 +73,12 @@ impl MetadataProvider for GatedProvider {
                     reason: "a broken edit".to_owned(),
                 });
             }
+        }
+        if D::KIND == DocumentKind::Configuration && self.gate.is_config_invalid.get() {
+            return Err(MetadataError::DocumentInvalid {
+                kind: D::KIND,
+                reason: "a broken edit".to_owned(),
+            });
         }
         self.provider.load().await
     }

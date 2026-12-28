@@ -16,13 +16,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::Parser;
-use oxia_coordinator::config::{FileConfig, KubernetesConfig, PROVIDER_CONFIGMAP};
+use clap::error::ErrorKind;
+use oxia_coordinator::config::{KubernetesConfig, PROVIDER_CONFIGMAP};
 
 use super::*;
 
 /// Every key that a flag has, with values that aren't the defaults.
 const CONFIG: &str = r#"
-cluster: { configPath: "clusters/config.yaml" }
 server:
   public: { bindAddress: "127.0.0.1:1" }
   internal:
@@ -42,7 +42,6 @@ observability:
 
 /// The flags of [`CONFIG`].
 const FLAGS: &[&str] = &[
-    "--cconfig=clusters/config.yaml",
     "--public-addr=127.0.0.1:1",
     "--internal-addr=127.0.0.1:2",
     "--metrics-addr=127.0.0.1:3",
@@ -128,37 +127,24 @@ fn test_coordinator_command_line_flags() {
     assert_eq!(Config::read(&written.0, flags).unwrap(), expected);
 }
 
-/// The former names of the flags are taken as the new ones.
+/// The flags that Go deprecates aren't there.
 #[test]
-fn test_coordinator_deprecated_flags() {
-    for flag in ["-a", "--admin-addr", "-p", "--public-addr"] {
-        let config = parse(&[flag, "127.0.0.1:7000"]).flags();
-        assert_eq!(config.server.public.bind_address, "127.0.0.1:7000");
-    }
-    for flag in ["-f", "--conf", "--cconfig"] {
-        let config = parse(&[flag, "clusters/config.yaml"]).flags();
-        let file = config.complete().unwrap().metadata.file;
-        let expected = FileConfig {
-            dir: PathBuf::new(),
-            status_name: "data/cluster-status.json".into(),
-            config_name: "clusters/config.yaml".into(),
-        };
-        assert_eq!(file, expected, "{flag}");
+fn test_coordinator_refuses_deprecated_flags() {
+    for flag in ["-a", "--admin-addr", "-f", "--conf", "--cconfig"] {
+        let args = ["oxia-rs", "coordinator", flag, "value"];
+        let error = Root::try_parse_from(args).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{flag}");
     }
 }
 
-/// The command line of the Helm chart, with the file that it makes, and the flags of the profiler.
+/// The command line of a Helm chart for this coordinator, with the file that it makes.
 #[test]
 fn test_coordinator_of_the_helm_chart() {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../oxia-coordination/oxia-coordinator/testdata/config/helm.yaml"
     );
-    let cmd = parse(&[
-        "--sconfig",
-        file,
-        "--cconfig=configmap:oxia-ns/oxia-coordinator",
-    ]);
+    let cmd = parse(&["--sconfig", file]);
 
     let config = Config::read(cmd.sconfig.as_ref().unwrap(), cmd.flags()).unwrap();
 

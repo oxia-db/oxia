@@ -35,9 +35,6 @@ pub const PROVIDER_CONFIGMAP: &str = "configmap";
 /// The provider that keeps the metadata in memory, for the tests: they end with the coordinator.
 pub const PROVIDER_MEMORY: &str = "memory";
 
-/// What the deprecated `cluster.configPath` starts with if it names a `ConfigMap`.
-const CONFIGMAP_PREFIX: &str = "configmap:";
-
 /// Where a coordinator keeps the cluster configuration and the cluster status, and its name, as Go's
 /// `MetadataOptions`. The coordinators that keep them in the same place elect one of them, which alone
 /// manages the cluster.
@@ -61,61 +58,17 @@ pub struct MetadataConfig {
 
 /// The `ConfigMap`s of the metadata, as Go's `K8sMetadata`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "KubernetesKeys")]
+#[serde(default, rename_all = "camelCase")]
 pub struct KubernetesConfig {
     /// Their namespace, which has no default.
+    #[serde(deserialize_with = "null_as_default")]
     pub namespace: String,
-    /// The name of the one of the cluster status, whose deprecated key is `configMapName`.
+    /// The name of the one of the cluster status.
+    #[serde(deserialize_with = "null_as_default")]
     pub status_name: String,
     /// The name of the one of the cluster configuration.
+    #[serde(deserialize_with = "null_as_default")]
     pub config_name: String,
-}
-
-/// The keys of a [`KubernetesConfig`].
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct KubernetesKeys {
-    #[serde(deserialize_with = "null_as_default")]
-    namespace: String,
-    #[serde(deserialize_with = "null_as_default")]
-    status_name: String,
-    #[serde(deserialize_with = "null_as_default")]
-    config_name: String,
-    #[serde(deserialize_with = "null_as_default")]
-    config_map_name: String,
-}
-
-impl TryFrom<KubernetesKeys> for KubernetesConfig {
-    type Error = CoordinatorError;
-
-    fn try_from(keys: KubernetesKeys) -> Result<Self, CoordinatorError> {
-        let mut status_name = keys.status_name;
-        fill_from_deprecated(
-            &mut status_name,
-            &keys.config_map_name,
-            "metadata.kubernetes.statusName",
-            "metadata.kubernetes.configMapName",
-        )?;
-        Ok(KubernetesConfig {
-            namespace: keys.namespace,
-            status_name,
-            config_name: keys.config_name,
-        })
-    }
-}
-
-/// Gives the `value` of `key` that of the key that it replaces, `deprecated`, unless it is set.
-fn fill_from_deprecated(
-    value: &mut String,
-    other: &str,
-    key: &'static str,
-    deprecated: &'static str,
-) -> Result<(), CoordinatorError> {
-    if !value.is_empty() && !other.is_empty() && value != other {
-        return Err(CoordinatorError::KeyConflict { key, deprecated });
-    }
-    fill_unset(value, other.to_owned());
-    Ok(())
 }
 
 impl MetadataConfig {
@@ -139,36 +92,6 @@ impl MetadataConfig {
         fill_unset(&mut self.kubernetes.namespace, namespace);
         fill_unset(&mut self.kubernetes.status_name, status_name);
         fill_unset(&mut self.kubernetes.config_name, config_name);
-    }
-
-    /// Takes where the cluster configuration is from the deprecated `cluster.configPath`, as Go's
-    /// `ApplyLegacyClusterConfigPath`: a file, or `configmap:<namespace>/<name>`.
-    pub(super) fn set_config_path(&mut self, config_path: &str) -> Result<(), CoordinatorError> {
-        let config_map = config_path.strip_prefix(CONFIGMAP_PREFIX);
-        let config_map = match (self.provider_name.as_str(), config_map) {
-            (PROVIDER_CONFIGMAP, Some(config_map)) => config_map,
-            (PROVIDER_FILE, None) => return self.file.set_config_path(config_path.as_ref()),
-            (PROVIDER_FILE, Some(_)) => {
-                return Err(CoordinatorError::ConfigPathNotFile(config_path.to_owned()));
-            }
-            _ => return Ok(()),
-        };
-        let (namespace, name) = config_map
-            .split_once('/')
-            .filter(|(namespace, name)| !namespace.is_empty() && !name.is_empty())
-            .ok_or_else(|| CoordinatorError::ConfigPathInvalid(config_path.to_owned()))?;
-        fill_from_deprecated(
-            &mut self.kubernetes.namespace,
-            namespace,
-            "metadata.kubernetes.namespace",
-            "cluster.configPath",
-        )?;
-        fill_from_deprecated(
-            &mut self.kubernetes.config_name,
-            name,
-            "metadata.kubernetes.configName",
-            "cluster.configPath",
-        )
     }
 
     pub(super) fn fill_defaults(&mut self) {

@@ -45,115 +45,6 @@ fn test_metadata_options_validate_rejects_empty_name() {
     assert!(matches!(error, CoordinatorError::NameMissing), "{error:?}");
 }
 
-#[test]
-fn test_metadata_options_legacy_config_map_fields() {
-    let yaml = "
-cluster:
-  configPath: configmap:oxia/oxia-config
-metadata:
-  providerName: configmap
-  kubernetes:
-    namespace: oxia
-    configMapName: oxia-status
-";
-
-    let config = read(yaml, Config::default()).unwrap();
-
-    let expected = kubernetes("oxia", "oxia-status", "oxia-config");
-    assert_eq!(config.metadata.kubernetes, expected);
-}
-
-/// The path of a file isn't where the provider `configmap` looks.
-#[test]
-fn test_metadata_options_config_map_status_with_legacy_file_cluster_config() {
-    let yaml = "
-cluster:
-  configPath: configs/cluster.yaml
-metadata:
-  providerName: configmap
-  kubernetes:
-    namespace: oxia
-    configMapName: oxia-status
-";
-
-    let config = read(yaml, Config::default()).unwrap();
-
-    let expected = kubernetes("oxia", "oxia-status", "oxia-cluster-config");
-    assert_eq!(config.metadata.kubernetes, expected);
-}
-
-#[test]
-fn test_metadata_options_apply_legacy_cluster_config_path_config_map() {
-    let path = "configmap:oxia/oxia-config";
-    let taken = kubernetes("oxia", "", "oxia-config");
-    let conflict = |key| format!("{key} and deprecated cluster.configPath are both set");
-    let invalid = "invalid cluster.configPath".to_owned();
-    for (name, kubernetes, config_path, expected) in [
-        (
-            "fills namespace and config name",
-            KubernetesConfig::default(),
-            path,
-            Ok(taken.clone()),
-        ),
-        ("keeps matching values", taken.clone(), path, Ok(taken)),
-        (
-            "missing name",
-            KubernetesConfig::default(),
-            "configmap:oxia",
-            Err(invalid.clone()),
-        ),
-        (
-            "empty namespace",
-            KubernetesConfig::default(),
-            "configmap:/oxia-config",
-            Err(invalid.clone()),
-        ),
-        (
-            "empty name",
-            KubernetesConfig::default(),
-            "configmap:oxia/",
-            Err(invalid),
-        ),
-        (
-            "namespace conflict",
-            kubernetes("other", "", ""),
-            path,
-            Err(conflict("metadata.kubernetes.namespace")),
-        ),
-        (
-            "config name conflict",
-            kubernetes("", "", "other"),
-            path,
-            Err(conflict("metadata.kubernetes.configName")),
-        ),
-    ] {
-        let mut config = MetadataConfig {
-            provider_name: PROVIDER_CONFIGMAP.to_owned(),
-            kubernetes,
-            ..MetadataConfig::default()
-        };
-        match (config.set_config_path(config_path), expected) {
-            (Ok(()), Ok(expected)) => assert_eq!(config.kubernetes, expected, "{name}"),
-            (Err(error), Err(expected)) => {
-                assert!(error.to_string().contains(&expected), "{name}: {error}");
-            }
-            (set, expected) => panic!("{name}: {set:?}, not {expected:?}"),
-        }
-    }
-}
-
-#[test]
-fn test_metadata_options_apply_legacy_cluster_config_path_other_providers() {
-    let mut config = MetadataConfig {
-        provider_name: PROVIDER_MEMORY.to_owned(),
-        ..MetadataConfig::default()
-    };
-    for path in ["configmap:oxia/oxia-config", "configs/cluster.yaml", ""] {
-        config.set_config_path(path).unwrap();
-        assert_eq!(config.kubernetes, KubernetesConfig::default(), "{path}");
-    }
-}
-
 /// Go's `TestCoordinator_MultipleMetadataProviders`, in `cmd/coordinator`, too. The error of a provider
 /// that isn't there says which are, and that `raft` isn't yet.
 #[test]
@@ -197,15 +88,8 @@ fn test_k8s_metadata_unmarshal_yaml() {
         let yaml = format!("metadata: {{ providerName: configmap, kubernetes: {kubernetes} }}");
         read(&yaml, Config::default()).map(|config| config.metadata.kubernetes)
     };
-    let keys = r#"{"namespace":"oxia","configMapName":"status","configName":"config"}"#;
+    let keys = r#"{"namespace":"oxia","statusName":"status","configName":"config"}"#;
     assert_eq!(of(keys).unwrap(), kubernetes("oxia", "status", "config"));
-    let same = r#"{"namespace":"oxia","configMapName":"status","statusName":"status"}"#;
-    assert_eq!(of(same).unwrap().status_name, "status");
-
-    let error = of(r#"{"statusName":"a","configMapName":"b"}"#).unwrap_err();
-    let expected =
-        "metadata.kubernetes.statusName and deprecated metadata.kubernetes.configMapName";
-    assert!(error.to_string().contains(expected), "{error}");
     of("[a, b]").unwrap_err();
 }
 

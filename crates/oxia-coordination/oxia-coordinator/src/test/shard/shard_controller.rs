@@ -105,7 +105,9 @@ async fn test_new_controller_retries_shard_status_load_error() {
 /// left to do.
 #[compio::test]
 async fn test_new_controller_keeps_the_leader_of_a_notice() {
-    let cluster = Cluster::new(steady_shard(1, &ENSEMBLE)).await;
+    let mut cluster = Cluster::new(steady_shard(1, &ENSEMBLE)).await;
+    // Long enough for the notice to come before the start tries again, on a busy machine too
+    cluster.periods.retry = Duration::from_millis(200);
     cluster.fail_loads(1).await;
     let controller = cluster.controller();
     // The start waits, and the notice comes

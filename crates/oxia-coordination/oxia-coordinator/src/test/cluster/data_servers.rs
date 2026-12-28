@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardMetadata};
+use oxia_proto::io::oxia::proto::v1::{ClusterStatus, DataServerIdentity, ShardMetadata};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
-    Fixture, Leader, config, eventually, namespace, server, settle, shard, status, stored_states,
-    with_data_servers, zone,
+    Fixture, Leader, config, eventually, namespace, next, server, settle, shard, status,
+    stored_states, with_data_servers, zone,
 };
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
@@ -78,7 +78,7 @@ async fn test_data_server_reconciler_reconcile_stores_the_metadata_of_data_serve
     let leader = fixture.lead().await;
     let labels = |name: &'static str| {
         move |status: &_| {
-            let status: &oxia_proto::io::oxia::proto::v1::ClusterStatus = status;
+            let status: &ClusterStatus = status;
             *status.data_servers["s1"].metadata == zone(name)
         }
     };
@@ -141,15 +141,25 @@ async fn test_data_server_reconciler_reconcile_rejects_removed_data_servers() {
     ];
     wait_for_states(&leader, &expected).await;
     fixture
-        .edit(|config| config.servers.push(server("leaving")))
+        .edit(|config| {
+            config.servers.push(server("leaving"));
+            let metadata = &mut config.server_metadata;
+            metadata.insert("leaving".to_owned(), zone("new"));
+        })
         .await;
     settle().await;
     wait_for_states(&leader, &expected).await;
     fixture.faults.status_stores.set(0);
+    // Before its controller stores that it drains
+    let configured = leader.metadata.config().await.unwrap();
+    assert!(leader.reconcile_data_servers(&configured).await.unwrap());
     let status = fixture
         .wait_for(|status| status.data_servers["leaving"].state == DRAINING)
         .await;
     assert_eq!(status.data_servers["drained"].state, DRAINED);
+    settle().await;
+    let stored = &fixture.status().await.data_servers["leaving"];
+    assert!(stored.metadata.labels.is_empty());
     leader.close().await;
 }
 
@@ -242,13 +252,20 @@ async fn test_data_server_reconciler_reconcile_returns_status_errors() {
 /// a data server that leaves keeps its controller until its last shard has left.
 #[compio::test]
 async fn test_a_data_server_that_leaves_drains() {
-    let fixture = Fixture::new(
+    let fixture = Fixture::serving(
+        &["s1", "s2"],
         config(&["s1", "s2"], &[namespace("ns", 1, 1)]),
         status(&[("ns", &[(0, shard(&["s1"]))])]),
     )
     .await;
     let leader = fixture.lead().await;
     eventually(|| leader.are_available(&["s1", "s2"])).await;
+    // The drain waits for the last election too
+    let is_settled = |status: &ClusterStatus| {
+        let shard = &status.namespaces["ns"].shards[&0];
+        shard.term > 1 && shard.ensemble_caught_up
+    };
+    fixture.wait_for(is_settled).await;
     let controller = Rc::clone(&leader.data_servers.borrow()["s1"]);
     fixture.edit(|config| drop(config.servers.remove(0))).await;
     fixture
@@ -264,7 +281,7 @@ async fn test_a_data_server_that_leaves_drains() {
     assert!(fixture.server("s1").assignments.opened() > 0);
 
     let mut moved = shard(&["s2"]);
-    moved.term = 2;
+    moved.term = 10;
     let changed = leader.metadata.patch_shard_status("ns", 0, |shard| {
         *shard = moved;
         Outcome::Changed(())
@@ -360,29 +377,78 @@ async fn test_runtime_drained_data_server_returns_metadata_errors() {
 async fn test_data_server_reconciler_reconcile_forgets_confirmed_drained_data_servers() {
     let status = with_data_servers(
         status(&[("ns", &[(0, shard(&["draining"]))])]),
-        &[("s1", RUNNING), ("gone", DRAINED), ("draining", DRAINING)],
+        &[
+            ("s1", RUNNING),
+            ("gone", DRAINED),
+            ("draining", DRAINING),
+            ("back", DRAINED),
+        ],
     );
-    let fixture = Fixture::new(config(&["s1"], &[namespace("ns", 1, 1)]), status).await;
+    let fixture = Fixture::new(config(&["s1", "back"], &[namespace("ns", 1, 1)]), status).await;
     let leader = fixture.lead().await;
-    leader.assignments.watch().next().await;
+    next(&mut leader.assignments.watch()).await;
     settle().await;
 
     fixture.faults.status_stores.set(2);
     fixture
         .edit(|config| {
-            let names = "gone, draining, s1, unknown".to_owned();
+            let names = "gone, draining, s1, back, unknown".to_owned();
             let key = "confirmed-drained-data-servers".to_owned();
             config.annotations.insert(key, names);
         })
         .await;
-    let status = fixture
+    fixture
         .wait_for(|status| !status.data_servers.contains_key("gone"))
         .await;
     assert_eq!(fixture.faults.status_stores.get(), 0);
     settle().await;
     assert_eq!(
-        stored_states(&status),
-        [("draining", DRAINING), ("s1", RUNNING)]
+        stored_states(&fixture.status().await),
+        [("back", DRAINED), ("draining", DRAINING), ("s1", RUNNING)]
     );
+    leader.close().await;
+}
+
+/// The shards of a data server that moves are elected again, so that their members and the clients get its new
+/// address.
+#[compio::test]
+async fn test_the_shards_of_a_data_server_that_moves_get_its_address() {
+    let configuration = config(&["s1"], &[namespace("ns", 1, 1)]);
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::serving(&["s1", "new"], configuration, status).await;
+    let leader = fixture.lead().await;
+    fixture
+        .wait_for(|status| {
+            let is_stored = status.data_servers.contains_key("s1");
+            is_stored && status.namespaces["ns"].shards[&0].ensemble_caught_up
+        })
+        .await;
+    fixture
+        .edit(|config| config.servers[0].internal = "new:8191".to_owned())
+        .await;
+    fixture
+        .wait_for(|status| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.ensemble[0].internal == "new:8191" && shard.leader.internal == "new:8191"
+        })
+        .await;
+    leader.close().await;
+}
+
+/// One that is stored since the status was read isn't stored again.
+#[compio::test]
+async fn test_data_server_reconciler_reconcile_keeps_running_stored_since_read() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let leader = fixture.lead_without_config().await;
+    let data_server = DataServer {
+        identity: server("s1").into(),
+        ..Default::default()
+    };
+    assert!(leader.store_data_server(&data_server).await);
+    let stores = fixture.faults.stores.get();
+    assert!(leader.store_data_server(&data_server).await);
+    assert_eq!(fixture.faults.stores.get(), stores);
+    let status = fixture.status().await;
+    assert_eq!(stored_states(&status), [("s1", RUNNING)]);
     leader.close().await;
 }

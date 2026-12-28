@@ -40,14 +40,7 @@ pub(crate) struct Cmd {
     #[arg(short = 'i', long, default_value = "0.0.0.0:6649")]
     internal_addr: String,
     /// Public service bind address
-    // `--admin-addr` and `-a`, its former names, are taken too, and not shown, as in Go
-    #[arg(
-        short = 'p',
-        long,
-        short_alias = 'a',
-        alias = "admin-addr",
-        default_value = "0.0.0.0:6651"
-    )]
+    #[arg(short = 'p', long, default_value = "0.0.0.0:6651")]
     public_addr: String,
     /// Metrics service bind address
     #[arg(short = 'm', long, default_value = "0.0.0.0:8080")]
@@ -65,10 +58,6 @@ pub(crate) struct Cmd {
     /// metadata file directory is configured
     #[arg(long, default_value = "data/cluster-status.json")]
     file_clusters_status_path: PathBuf,
-    /// Deprecated cluster config file path; configure cluster config through metadata.file.configName or
-    /// metadata.kubernetes.configName
-    #[arg(short = 'f', long, alias = "conf", hide = true, default_value = "")]
-    cconfig: String,
     /// Tls certificate file
     #[arg(long, default_value = "")]
     tls_cert_file: String,
@@ -149,7 +138,6 @@ impl Cmd {
     /// The configuration of the flags, which a file goes over.
     fn flags(&self) -> Config {
         let mut config = Config::default();
-        config.cluster.config_path.clone_from(&self.cconfig);
         let server = &mut config.server;
         server.public.bind_address.clone_from(&self.public_addr);
         server.internal.bind_address.clone_from(&self.internal_addr);

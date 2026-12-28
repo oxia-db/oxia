@@ -323,3 +323,31 @@ async fn test_provider_load_fails_on_undecodable_document() {
         "{error}"
     );
 }
+
+/// A cluster of Oxia 0.16 isn't taken for a new one, whose status would be stored over it: neither after a
+/// store that was cut.
+#[compio::test]
+async fn test_status_of_oxia_0_16_is_refused() {
+    let former = br#"{"clusterStatus":{"namespaces":{"default":{"replicationFactor":1,"shards":{"0":{"status":1,"term":3,"leader":{"public":"s1:6648","internal":"s1:6649"},"ensemble":[{"public":"s1:6648","internal":"s1:6649"}],"removedNodes":[],"pendingDeleteShardNodes":[],"int32HashRange":{"min":0,"max":4294967295}}}}},"shardIdGenerator":1,"serverIdx":0},"version":"2"}"#;
+    let fs = SimFs::new();
+    let file = file(&fs);
+    file.overwrite(former.to_vec()).await.unwrap();
+    replace_file(&fs, &file.copy_path, b"instanceId: a\n".to_vec())
+        .await
+        .unwrap();
+    file.recover::<ClusterStatus>().await.unwrap();
+
+    let error = file.load::<ClusterStatus>().await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the Status isn't valid: it is of Oxia 0.16 or before, which wrote the status under the key clusterStatus"
+    );
+    assert_eq!(read_file(&fs, &file.path).await.unwrap().unwrap(), former);
+
+    // What is under the key is a status of today
+    let mut fields: serde_json::Map<_, _> = serde_json::from_slice(former).unwrap();
+    let status = fields.remove("clusterStatus").unwrap().to_string();
+    file.overwrite(status.into_bytes()).await.unwrap();
+    let status = file.load::<ClusterStatus>().await.unwrap().document;
+    assert_eq!(status.namespaces["default"].shards[&0].term, 3);
+}
