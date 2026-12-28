@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
-use oxia_integration::{Cluster, Coordinators, Workload, is_steady, namespace, scenario};
+use oxia_integration::{
+    Cluster, Coordinators, Method, Step, Workload, is_steady, namespace, scenario,
+};
 use oxia_proto::DEFAULT_NAMESPACE;
 
 /// How long each thing that a scenario waits for may take: a data server that is back is tried again after a minute at
@@ -143,6 +145,55 @@ fn test_data_server_is_cut_off() {
                     })?;
                 }
                 net::heal(cluster.machine(leader), others);
+            }
+            Ok::<_, String>(())
+        };
+        let mut failures = Vec::new();
+        failures.extend(workload.during(cuts).await.err());
+        failures.extend(coordinators.verify(&workload, LIMIT).await);
+        failures
+    });
+}
+
+/// The leader of a shard dies, and the data server that is elected is cut off before it hears that it leads: from the
+/// coordinator, which elects again, or from one of its followers, without which it leads.
+#[test]
+fn test_next_leader_is_cut_off() {
+    scenario("test_next_leader_is_cut_off", || async move {
+        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        let coordinators = start(&cluster).await;
+        let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
+        let cuts = async {
+            for cut_off in [CutOff::Coordinator, CutOff::DataServer] {
+                let leader = leader_of_a_shard(&coordinators, &workload).await?;
+                let is_elected = |step: Step<'_>| matches!(step, Step::Call(call) if call.method == Method::BecomeLeader);
+                let hold = coordinators.hold(0, is_elected);
+                cluster.kill(leader);
+                hold.reached(LIMIT).await?;
+                let calls = coordinators.calls();
+                let mut elections = calls.iter().rev();
+                let election = elections.find(|call| call.method == Method::BecomeLeader);
+                let name = &election.expect("it is held at one").data_server;
+                let elected = (0..cluster.len()).find(|i| cluster.machine(*i).name() == *name);
+                let elected = elected.expect("a data server of the cluster");
+                // The one that is down makes no quorum with it
+                let other = cluster.len() - leader - elected;
+                let others: Group = match cut_off {
+                    CutOff::Coordinator => coordinators.machine(0).into(),
+                    _ => cluster.machine(other).into(),
+                };
+                net::partition(cluster.machine(elected), others.clone());
+                drop(hold);
+                sleep_up_to(Duration::from_secs(10)).await;
+                cluster
+                    .start(leader)
+                    .await
+                    .expect("the server starts again");
+                let puts = workload.wait_for_puts(LIMIT).await;
+                puts.map_err(|failure| {
+                    format!("server-{elected} is elected, cut off from {cut_off:?}: {failure}")
+                })?;
+                net::heal(cluster.machine(elected), others);
             }
             Ok::<_, String>(())
         };

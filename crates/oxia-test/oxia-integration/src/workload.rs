@@ -71,11 +71,16 @@ struct Key {
 }
 
 impl<'c> Workload<'c> {
-    /// Clients of `namespace`, one for each of its `keys` keys, which don't write yet.
+    /// Clients of `namespace`, one for each of its `keys` keys, which don't write yet. The keys are spread evenly
+    /// over the hashes: each of as many shards, or of half as many, has one.
     #[must_use]
     pub fn new(cluster: &'c Cluster, namespace: &str, keys: usize) -> Self {
+        let part_of = |name: &str| u64::from(xxh332(name.as_bytes())) * keys as u64 >> 32;
         let keys = (0..keys).map(|n| Key {
-            name: format!("key-{n}"),
+            name: (0..)
+                .map(|i| format!("key-{n}-{i}"))
+                .find(|name| part_of(name) == n as u64)
+                .expect("some name has its hash there"),
             puts: Cell::default(),
             acked: Cell::default(),
         });
