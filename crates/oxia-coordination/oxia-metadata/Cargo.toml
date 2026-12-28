@@ -52,6 +52,7 @@ compio = { workspace = true, features = ["io", "macros", "net"] }
 compio-tls.workspace = true
 oxia-signal.workspace = true
 oxia-tls = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
