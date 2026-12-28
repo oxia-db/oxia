@@ -14,8 +14,11 @@
 
 //! The error of the coordinator.
 
+use grpc_compio::transport;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_metadata::error::MetadataError;
+use oxia_rpc::error::GrpcServerError;
+use oxia_tls::TlsError;
 use oxia_yaml::CodecError;
 
 use crate::feature::Features;
@@ -24,8 +27,8 @@ use crate::feature::Features;
 #[path = "test/error.rs"]
 mod tests;
 
-/// Why the configuration of a coordinator is refused, why a call to a data server fails, and why a shard
-/// can't change.
+/// Why the configuration of a coordinator is refused, why the coordinator doesn't start, or fails once it does,
+/// why a call to a data server fails, and why a shard can't change.
 ///
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
@@ -44,18 +47,37 @@ pub enum CoordinatorError {
     /// The deprecated `cluster.configPath` names a `ConfigMap`, but not its namespace and its name.
     #[error("invalid cluster.configPath {0:?}, expected configmap:<namespace>/<name>")]
     ConfigPathInvalid(String),
+    /// The deprecated `cluster.configPath` names a `ConfigMap`, and the provider keeps files.
+    #[error(
+        "the deprecated cluster.configPath must be the path of a file with the provider \"file\", not {0:?}"
+    )]
+    ConfigPathNotFile(String),
     /// The coordinator has no name to lead under: its configuration gives a blank one.
     #[error("metadata.name must be set")]
     NameMissing,
     /// The provider of the metadata isn't one that this coordinator has, or isn't set.
     #[error(
-        "metadata.providerName must be one of \"configmap\", or \"memory\" for the tests, not {0:?}: the \
-         Rust coordinator doesn't have \"file\" and \"raft\" yet"
+        "metadata.providerName must be one of \"file\", \"configmap\" or \"memory\", not {0:?}: the Rust \
+         coordinator doesn't have \"raft\" yet"
     )]
     ProviderInvalid(String),
     /// The namespace of the `ConfigMap`s isn't set.
     #[error("metadata.kubernetes.namespace must be set with the provider \"configmap\"")]
     NamespaceMissing,
+
+    /// The TLS of a port, of the metrics, or of the connections to the data servers can't be configured.
+    #[error(transparent)]
+    TlsInvalid(#[from] TlsError),
+    /// A port can't be bound, or its TLS can't be configured.
+    #[error(transparent)]
+    PortFailed(#[from] GrpcServerError),
+    /// The metrics can't be served.
+    #[error(transparent)]
+    MetricsFailed(#[from] oxia_metrics::StartError),
+    /// The slot of the coordinator failed: it panicked, or it can't start, such as without the place of the
+    /// metadata, or with an authentication that can't be configured.
+    #[error(transparent)]
+    SlotFailed(#[from] transport::Error),
 
     /// The data server didn't answer a call in time: it may only be slow.
     #[error("the data server didn't answer in time")]
