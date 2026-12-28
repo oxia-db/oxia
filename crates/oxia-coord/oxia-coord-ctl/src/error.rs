@@ -16,11 +16,13 @@
 
 use oxia_error::{Code, ProtocolError, Status};
 
+use crate::feature::Features;
+
 #[cfg(test)]
 #[path = "test/error.rs"]
 mod tests;
 
-/// Why a call to a data server fails.
+/// Why a call to a data server fails, and why a shard, a namespace or a data server can't change.
 ///
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +47,92 @@ pub enum CtlError {
     /// The call failed with any other status, such as that of a method that the data server doesn't have.
     #[error("{0}")]
     CallFailed(Status),
+
+    /// The controller of the shard closes.
+    #[error("the controller of the shard is closed")]
+    ShardClosed,
+    /// No election of the shard is allowed, as Go's `ErrShardNotElectable`.
+    #[error("the shard can't be elected: {0}")]
+    ShardNotElectable(&'static str),
+    /// The status is in a later term than that of the election: another coordinator has elected since.
+    #[error("the shard is in the term {stored} by now, and not in the term {term} of the election")]
+    TermOutdated {
+        /// The term of the election.
+        term: i64,
+        /// The one that is stored.
+        stored: i64,
+    },
+    /// A member doesn't support these features, which may be enabled on the shard.
+    #[error("a data server doesn't support the features {0:?}, which the shard may have enabled")]
+    FeaturesUnsupported(Features),
+    /// These features are enabled on the shard, and its new term doesn't pin all of them, as Go's
+    /// `EnabledError`: the next one has to.
+    #[error("the new term doesn't pin all the features {0:?}, which the shard has enabled")]
+    FeaturesUnpinned(Features),
+    /// The members support these features since the election has started.
+    #[error("the members support the features {0:?} by now, which the new term doesn't pin")]
+    FeaturesAdded(Features),
+    /// The ensemble of the shard can't change now.
+    #[error("the ensemble of the shard can't change yet: {0}")]
+    ShardNotReady(&'static str),
+    /// The shard can't be split now.
+    #[error("shard {shard} {reason}")]
+    ShardNotSplittable {
+        /// The shard.
+        shard: i64,
+        /// Why, as Go's `validateSplitParent` says it.
+        reason: &'static str,
+    },
+    /// The shard can't be split after this hash: one of its halves would be empty.
+    #[error("split point {point} is outside shard's hash range [{min}, {max}]")]
+    SplitPointInvalid {
+        /// The hash.
+        point: u32,
+        /// The first hash of the shard.
+        min: u32,
+        /// The last one.
+        max: u32,
+    },
+    /// The split of the shard can't take its next step now.
+    #[error("the split of the shard can't go on yet: {0}")]
+    SplitNotReady(&'static str),
+    /// The shard has changed since a step of its split looked at it: the next one goes by what it is now.
+    #[error("the shard has changed since the split looked at it")]
+    SplitOutdated,
+    /// The last change of the ensemble isn't finished.
+    #[error("the change of the ensemble from {from:?} to {to:?} is still pending")]
+    ChangePending {
+        /// The member that leaves.
+        from: String,
+        /// The one that takes its place.
+        to: String,
+    },
+    /// The change of the ensemble was undone: the member that it removes has entries that the others lack.
+    #[error("the data server {0:?} is ahead of the new ensemble, the change is undone")]
+    ChangeUndone(String),
+    /// The data server isn't a member of the ensemble, or is one more than once.
+    #[error("the data server {0:?} isn't a member of the ensemble")]
+    MemberMissing(String),
+    /// The data server is a member of the ensemble already.
+    #[error("the data server {0:?} is a member of the ensemble already")]
+    MemberExists(String),
+    /// The data server was removed from the cluster: it takes no shard.
+    #[error("the data server {0:?} was removed from the cluster")]
+    DataServerLeft(String),
+    /// The shards of a namespace are still being deleted: it can be created again once they are gone.
+    #[error("namespace {0:?} is being deleted")]
+    NamespaceDeleting(String),
+    /// The configuration has the data server: its drain can't be confirmed.
+    #[error("data server {0:?} is in the configuration")]
+    DataServerConfigured(String),
+    /// The election chose another leader than the one that was asked for.
+    #[error("the election chose {leader:?} over {preferred:?}, which lacks entries")]
+    LeaderNotPreferred {
+        /// The leader.
+        leader: String,
+        /// The one that was asked for.
+        preferred: String,
+    },
 }
 
 /// The error of a call that ended with a status, as Go's `FromGrpcError` finds the errors of the

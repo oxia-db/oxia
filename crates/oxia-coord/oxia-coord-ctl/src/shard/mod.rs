@@ -14,3 +14,18 @@
 
 //! The controller of a shard, as `oxiad/coordinator/controller/shard` is in Go: it elects the leader of the
 //! shard, changes the members of its ensemble, splits it, and deletes it.
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod election;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod ensemble;
+
+#[cfg(test)]
+#[path = "../test/shard/mod.rs"]
+mod tests;
