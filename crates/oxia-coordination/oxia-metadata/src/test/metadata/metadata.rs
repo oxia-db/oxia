@@ -148,6 +148,13 @@ async fn test_metadata_become_leader_with_an_invalid_configuration() {
         .replace(Some((DocumentKind::Configuration, invalid.clone())));
     metadata.become_leader().await.unwrap();
     assert_eq!(*metadata.config().await.unwrap(), config());
+    // It may lack what was added since, for which it says that it isn't the stored one
+    assert!(!metadata.is_config_current());
+    let error = metadata.current_config().await.unwrap_err();
+    assert!(
+        matches!(error, MetadataError::DocumentInvalid { .. }),
+        "{error}"
+    );
     metadata.close().await;
 
     let (metadata, faults) = standby(&store);
