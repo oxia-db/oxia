@@ -24,7 +24,6 @@
 
 use std::fmt;
 use std::rc::Rc;
-use std::time::Duration;
 
 use grpc_compio::BoxError;
 use grpc_compio::server::{
@@ -42,8 +41,9 @@ use oxia_proto::services::replication::oxia_log_replication_server::{
 };
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::{
-    MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
-    TCP_KEEPALIVE_RETRIES,
+    HANDSHAKE_TIMEOUT, KEEP_ALIVE_MIN_TIME, KEEP_ALIVE_PERMIT_WITHOUT_STREAM, MAX_GRPC_FRAME_SIZE,
+    MAX_HEADER_LIST_SIZE, SHUTDOWN_GRACE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
+    TCP_KEEPALIVE_RETRIES, WINDOW_SIZE,
 };
 use oxia_rpc::server::GrpcServer;
 use oxia_shard::Director;
@@ -60,28 +60,6 @@ use crate::route::{ShardPlacement, find_internal_route, find_route};
 #[cfg(test)]
 #[path = "../test/data/slots.rs"]
 mod tests;
-
-/// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
-const WINDOW_SIZE: u32 = 65_535;
-
-/// How long a client has to start HTTP/2 on a new connection, before the
-/// server closes it: grpc-go's `connectionTimeout`.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The most often that a client may ping the server: Go's
-/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
-/// client that pings more often is sent GOAWAY `too_many_pings`.
-const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
-
-/// Whether a client may ping with no call open: Go's
-/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
-const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
-
-/// How long the calls that are left on a port that stops may take to end. Every shard is closed by
-/// then, and has ended its calls: what still runs only waits for its client, who may never take
-/// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
-/// that is only slow has the time to take what was sent to it, with the status of its call.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// The data slots of a server, before they start.
 pub struct DataSlots<'a, F, R>
