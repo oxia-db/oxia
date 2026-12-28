@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -310,6 +310,27 @@ async fn test_start_fails_on_a_shared_port() {
     let error = start(address, None).await.unwrap_err();
 
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
+}
+
+/// The wildcard address takes IPv4's clients, whatever the system's default,
+/// and the connections have the keep-alive of Go's.
+#[test]
+fn test_listen_has_the_options_of_go() {
+    let socket = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+
+    let connection = Socket::from(socket.accept().unwrap().0);
+
+    assert!(connection.keepalive().unwrap());
+    let socket = Socket::from(socket);
+    assert!(!socket.only_v6().unwrap());
+    // The connections take these on Linux, and have the system's on macOS
+    let time = socket.tcp_keepalive_time().unwrap();
+    let interval = socket.tcp_keepalive_interval().unwrap();
+    assert_eq!((time, interval), (TCP_KEEPALIVE_TIME, TCP_KEEPALIVE_TIME));
+    let retries = socket.tcp_keepalive_retries().unwrap();
+    assert_eq!(retries, TCP_KEEPALIVE_RETRIES);
 }
 
 /// Any method is answered as `GET` is, `HEAD` without the body, and the query
