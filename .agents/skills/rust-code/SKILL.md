@@ -144,7 +144,8 @@ Each file stays small enough to read whole, and the tests stay apart from the co
 
 - **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
   license header and docs included. A test file is a file under `src/test/`, or a Cargo integration test under
-  `crates/<crate>/tests/`.
+  `crates/<crate>/tests/`. The `src/lib.rs` of a crate has no limit: it holds declarations only, which
+  `just rust-module-files` checks, so its length is the docs of the API. A `mod.rs` has the limit of a code file.
 - **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
   `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
   module, and the tests keep their Go names.
