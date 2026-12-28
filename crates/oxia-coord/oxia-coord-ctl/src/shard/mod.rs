@@ -35,6 +35,11 @@ mod ensemble;
 mod features;
 mod metrics;
 mod shard_controller;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod split;
 
 pub use self::shard_controller::{ShardController, ShardPeriods};
 
