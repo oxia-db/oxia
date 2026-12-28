@@ -120,8 +120,7 @@ impl<D: ShardDirector + 'static> ClientService<D> {
             let leader = self.assignments.leader(shard).unwrap_or_default();
             let leader = &String::from_utf8_lossy(&leader);
             let error = ProtocolError::NodeIsNotLeader;
-            let hint = LeaderHint::Shard { shard, leader };
-            return error.status(error.to_string(), Some(hint));
+            return error.status(error.to_string(), Some(LeaderHint { shard, leader }));
         }
         complain(message, error)
     }

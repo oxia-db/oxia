@@ -172,7 +172,7 @@ fn test_status_with_leader_hint() {
         (1, "leader:6648", GO_LEADER_HINT),
         (-7, "l", GO_LEADER_HINT_OF_A_NEGATIVE_SHARD),
     ] {
-        let hint = LeaderHint::Shard { shard, leader };
+        let hint = LeaderHint { shard, leader };
         let status = ProtocolError::NodeIsNotLeader
             .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
         assert_eq!(
@@ -188,16 +188,27 @@ fn test_status_with_leader_hint() {
 }
 
 #[test]
-fn test_status_with_coordinator_leader_hint() {
-    let hint = LeaderHint::Coordinator {
-        leader: "coordinator:6651",
+fn test_status_with_an_empty_leader_hint() {
+    let hint = LeaderHint {
+        shard: 1,
+        leader: "",
     };
     let status = ProtocolError::NodeIsNotLeader
         .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
     assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::NodeIsNotLeader)
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
     );
+}
+
+#[test]
+fn test_status_with_coordinator_leader_hint() {
+    let hint = CoordinatorLeaderHint {
+        leader: "coordinator:6651",
+    };
+    let error = ProtocolError::NodeIsNotLeader;
+    let status = hint.status(error, error.to_string());
+    assert_eq!(ProtocolError::from_status(&status), Some(error));
     assert_eq!(
         coordinator_leader(&status).as_deref(),
         Some("coordinator:6651")
@@ -207,33 +218,21 @@ fn test_status_with_coordinator_leader_hint() {
         Some(GO_COORDINATOR_LEADER_HINT)
     );
     // The leader of a shard isn't the one of the coordinators
-    let hint = LeaderHint::Shard {
+    let hint = LeaderHint {
         shard: 1,
         leader: "leader:6648",
     };
-    let status = ProtocolError::NodeIsNotLeader.status("", Some(hint));
-    assert_eq!(coordinator_leader(&status), None);
+    assert_eq!(coordinator_leader(&error.status("", Some(hint))), None);
     assert_eq!(coordinator_leader(&Status::new(Code::Unknown, "")), None);
 }
 
-/// A status whose leader isn't known has no hint: that of a shard, or of the coordinators.
+/// A coordinator that doesn't know who leads gives no hint.
 #[test]
-fn test_status_with_an_empty_leader_hint() {
-    for hint in [
-        LeaderHint::Shard {
-            shard: 1,
-            leader: "",
-        },
-        LeaderHint::Coordinator { leader: "" },
-    ] {
-        let status = ProtocolError::NodeIsNotLeader
-            .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
-        assert_eq!(
-            format!("{status:?}"),
-            format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
-        );
-        assert_eq!(coordinator_leader(&status), None);
-    }
+fn test_status_with_an_empty_coordinator_leader_hint() {
+    let error = ProtocolError::NodeIsNotLeader;
+    let status = CoordinatorLeaderHint { leader: "" }.status(error, error.to_string());
+    assert_eq!(format!("{status:?}"), format!("{:?}", Status::from(error)));
+    assert_eq!(coordinator_leader(&status), None);
 }
 
 #[test]

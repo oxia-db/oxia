@@ -192,8 +192,8 @@ pub(crate) fn put_message(batch: &mut WriteBatch<'_, SimFs>, key: &[u8], entry: 
 }
 
 /// The key and the value that `comparison` finds from `key`, as text.
-pub(crate) async fn get<F: Fs>(
-    kv: &Kv<F>,
+pub(crate) async fn get(
+    kv: &Kv<SimFs>,
     key: &[u8],
     comparison: Comparison,
 ) -> Option<(String, String)> {

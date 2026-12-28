@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_error::{LeaderHint, ProtocolError, Status};
+use oxia_error::{CoordinatorLeaderHint, ProtocolError, Status};
 use oxia_metadata::{Metadata, MetadataProvider};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
 use tracing::warn;
@@ -167,9 +167,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
             .coordinator(&leader)
             .ok_or(ProtocolError::NotInitialized)?;
         let error = ProtocolError::NodeIsNotLeader;
-        let hint = LeaderHint::Coordinator {
+        let hint = CoordinatorLeaderHint {
             leader: &leader.public_address,
         };
-        Err(error.status(error.to_string(), Some(hint)))
+        Err(hint.status(error, error.to_string()))
     }
 }

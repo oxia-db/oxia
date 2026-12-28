@@ -207,11 +207,10 @@ where
                 None
             } else {
                 let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
-                let internal = GrpcServer::new("internal gRPC", &config.server.internal).await;
-                Some((manifest, internal.map_err(SlotError::from)?))
+                let internal = GrpcServer::new("internal gRPC", &config.server.internal).await?;
+                Some((manifest, internal))
             };
-            let public = GrpcServer::new("public gRPC", &config.server.public).await;
-            let public = public.map_err(SlotError::from)?;
+            let public = GrpcServer::new("public gRPC", &config.server.public).await?;
             let metrics = &config.observability.metric;
             let metrics = if metrics.is_enabled() {
                 let tls = metrics.tls.try_into_server_tls_conf()?;

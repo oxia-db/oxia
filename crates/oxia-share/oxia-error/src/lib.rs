@@ -17,5 +17,7 @@
 
 mod errors;
 
-pub use self::errors::{LeaderHint, ProtocolError, code_name, coordinator_leader};
+pub use self::errors::{
+    CoordinatorLeaderHint, LeaderHint, ProtocolError, code_name, coordinator_leader,
+};
 pub use grpc_compio::{Code, Status};
