@@ -168,7 +168,7 @@ impl Coordinators<'_> {
                 answer.status == ServingStatus::LEADER
             } else {
                 // It follows from the first entry of the term on
-                [ServingStatus::FOLLOWER, ServingStatus::FENCED].contains(&answer.status)
+                answer.status == ServingStatus::FOLLOWER || answer.status == ServingStatus::FENCED
             };
             if !is_in_role
                 || answer.term != shard.term
