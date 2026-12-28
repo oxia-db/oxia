@@ -206,6 +206,11 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   more. So once it answers again after its health watch broke, or after a probe failed, each
   shard that it leads asks it for its status, and elects if it doesn't lead the term that is
   stored. Go's coordinator doesn't yet: the shard stays without a leader.
+- **A data server that is back can be elected before its next health check**, at most about a
+  minute later, and fail before that. So after each further check that fails, each shard that
+  it leads asks it, and elects if it doesn't answer that it leads. One that is only overloaded
+  answers, and keeps its shards. Go's coordinator doesn't yet: the shard stays without a
+  leader.
 - **A split takes Go's steps**, and either coordinator goes on with what the other one
   stored. The steps and what ends each of them are in the docs of
   `oxia-coord-ctl/src/shard/split`. Some things differ from Go, by design:

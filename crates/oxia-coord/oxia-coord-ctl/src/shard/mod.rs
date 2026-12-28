@@ -67,6 +67,9 @@ pub trait ShardOwner {
     /// if the coordinator has no such data server.
     fn supported_features(&self, data_server: &str) -> Option<Features>;
 
+    /// Whether the data server of this name passes its health checks. One that the coordinator doesn't have doesn't.
+    fn is_available(&self, data_server: &str) -> bool;
+
     /// A leader was elected for `shard`, and is stored: the assignments change.
     fn leader_elected(&self, shard: i64);
 
