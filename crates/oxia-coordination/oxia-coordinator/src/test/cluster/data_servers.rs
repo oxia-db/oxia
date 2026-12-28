@@ -434,3 +434,21 @@ async fn test_the_shards_of_a_data_server_that_moves_get_its_address() {
         .await;
     leader.close().await;
 }
+
+/// One that is stored since the status was read isn't stored again.
+#[compio::test]
+async fn test_data_server_reconciler_reconcile_keeps_running_stored_since_read() {
+    let fixture = Fixture::new(config(&["s1"], &[]), status(&[])).await;
+    let leader = fixture.lead_without_config().await;
+    let data_server = DataServer {
+        identity: server("s1").into(),
+        ..Default::default()
+    };
+    assert!(leader.store_data_server(&data_server).await);
+    let stores = fixture.faults.stores.get();
+    assert!(leader.store_data_server(&data_server).await);
+    assert_eq!(fixture.faults.stores.get(), stores);
+    let status = fixture.status().await;
+    assert_eq!(stored_states(&status), [("s1", RUNNING)]);
+    leader.close().await;
+}

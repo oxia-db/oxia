@@ -250,3 +250,45 @@ async fn test_the_shards_hear_of_the_features_of_a_data_server() {
     assert_eq!(asked.request().await.shard, 0);
     leader.close().await;
 }
+
+/// Go's TestRuntimeShardDeletedIgnoredAfterClose: the close ends the controllers itself, whatever they tell the
+/// cluster meanwhile.
+#[compio::test]
+async fn test_runtime_shard_deleted_ignored_after_close() {
+    let status = status(&[("ns", &[(0, shard(&["s1"]))])]);
+    let fixture = Fixture::new(config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| !leader.states().is_empty()).await;
+    leader.cluster.close().await;
+    leader.shard_deleted(0);
+    leader.became_drained("s1");
+    leader.close().await;
+}
+
+/// The namespace of a split that hasn't ended is deleted whole: the controller of the parent deletes the
+/// children too.
+#[compio::test]
+async fn test_a_namespace_is_deleted_in_the_middle_of_a_split() {
+    let part_of_split = |children: &[i64]| ShardMetadata {
+        split: SplitMetadata {
+            parent_shard_id: 1,
+            child_shard_ids: children.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..shard(&["s1"])
+    };
+    let shards = [
+        (1, part_of_split(&[2, 3])),
+        (2, part_of_split(&[])),
+        (3, part_of_split(&[])),
+    ];
+    let status = status(&[("ns", &shards)]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead().await;
+    fixture
+        .wait_for(|status| status.namespaces.is_empty())
+        .await;
+    eventually(|| leader.shard_ids().is_empty()).await;
+    leader.close().await;
+}
