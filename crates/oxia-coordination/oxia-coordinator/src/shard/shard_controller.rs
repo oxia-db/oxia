@@ -186,8 +186,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 return;
             };
             let metadata = &controller.metadata;
-            // Both were read before this coordinator led
-            if let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
+            // Both were read before this coordinator led. An older configuration has nothing to correct
+            if metadata.is_config_current()
+                && let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
                 && shard.ensemble.iter().any(|member| {
                     let registered = registered(member, &config, &status);
                     registered.public != member.public || registered.internal != member.internal
@@ -224,7 +225,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             self.delete();
             return;
         }
-        if shard.split.is_set() && shard.split.child_shard_ids.is_empty() {
+        if shard.is_split_child() {
             info!(
                 shard = self.shard,
                 parent = shard.split.parent_shard_id,

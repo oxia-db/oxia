@@ -14,8 +14,8 @@
 
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, ClusterStatus, DataServerState, Namespace, NamespaceStatus,
-    SplitMetadata, SplitPhase,
+    ClusterConfiguration, ClusterStatus, DataServerState, EnsembleChangeMetadata, Namespace,
+    NamespaceStatus, SplitMetadata, SplitPhase,
 };
 use oxia_proto::replication::DeleteShardResponse;
 
@@ -137,6 +137,10 @@ async fn test_new_controller_elects_leader_when_ensemble_not_caught_up() {
         ..steady_shard(1, &ENSEMBLE)
     })
     .await;
+    // The members serve the shard as it is stored
+    cluster.answers_status("s1", 1, ServingStatus::LEADER, 0);
+    cluster.follows("s2", 1, 0);
+    cluster.follows("s3", 1, 0);
     elect_s1(&cluster);
     cluster.follows("s2", 2, 0);
     cluster.follows("s3", 2, 0);
@@ -154,6 +158,8 @@ async fn test_controller_run_elects_to_finish_pending_ensemble_change() {
         ..steady_shard(3, &["s1", "s2"])
     })
     .await;
+    cluster.answers_status("s1", 3, ServingStatus::LEADER, 0);
+    cluster.follows("s2", 3, 0);
     let controller = cluster.controller();
     cluster.expect_fence(&ENSEMBLE, 4).await;
     controller.close().await;
@@ -536,4 +542,42 @@ async fn test_controller_close_ends_the_verification() {
     cluster.get("s1").get_status.expect(SHARD, 0).await;
     controller.close().await;
     assert_eq!(cluster.shard().await, steady_shard(1, &ENSEMBLE));
+}
+
+/// A coordinator takes over while the configuration can't be read, with the last one that it has read. A member
+/// has got other addresses since, which the status has: neither an election nor a refresh takes it back to
+/// the old ones, and no data server joins at old ones.
+#[compio::test]
+async fn test_new_controller_keeps_addresses_that_are_newer_than_its_configuration() {
+    let cluster = Cluster::new(ShardMetadata {
+        ensemble_change: EnsembleChangeMetadata {
+            from: moved_shard().ensemble[0].clone().into(),
+            to: server("s2").into(),
+            ..Default::default()
+        }
+        .into(),
+        ..steady_shard(2, &["s2"])
+    })
+    .await;
+    cluster.faults.is_config_invalid.set(true);
+    cluster.store.revoke_leadership();
+    cluster.metadata.leadership_lost().await;
+    cluster.metadata.become_leader().await.unwrap();
+
+    let s1 = cluster.servers.get(&moved_shard().ensemble[0]);
+    s1.new_term
+        .answer(Ok(crate::rpc::tests::new_term_response(2, 5)));
+    s1.become_leader.answer(Ok(Default::default()));
+    cluster.fences("s2", 2, 4);
+    let controller = cluster.controller();
+    let shard = cluster.wait_for_leader("s1", 3).await;
+    assert_eq!(shard.ensemble, moved_shard().ensemble);
+    assert_eq!(*shard.leader, moved_shard().ensemble[0]);
+
+    controller.refresh();
+    settled(&controller).await;
+    let error = controller.change_ensemble("s1", "s3").await.unwrap_err();
+    assert!(error.to_string().contains("load failure"), "{error}");
+    assert_eq!(cluster.shard().await.term, 3);
+    controller.close().await;
 }

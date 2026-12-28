@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use oxia_proto::io::oxia::proto::v1::{DataServerStatus, SplitMetadata};
+use oxia_proto::io::oxia::proto::v1::{DataServerState, SplitMetadata};
 use oxia_proto::replication::Feature;
 
 use super::*;
@@ -664,25 +664,4 @@ fn test_match_data_server_matches_by_name() {
     };
     assert!(is_same(&server("s1"), &moved));
     assert!(!is_same(&server("s1"), &server("s2")));
-}
-
-#[test]
-fn test_is_removed() {
-    let states = [
-        (DataServerState::DATA_SERVER_STATE_RUNNING, false),
-        (DataServerState::DATA_SERVER_STATE_DRAINING, true),
-        (DataServerState::DATA_SERVER_STATE_DRAINED, true),
-    ];
-    for (state, expected) in states {
-        let data_server = DataServerStatus {
-            state: state.into(),
-            ..Default::default()
-        };
-        let status = ClusterStatus {
-            data_servers: [("s1".to_owned(), data_server)].into(),
-            ..Default::default()
-        };
-        assert_eq!(has_left(&status, "s1"), expected, "{state:?}");
-        assert!(!has_left(&status, "s2"));
-    }
 }

@@ -61,7 +61,7 @@ async fn test_controller_delete_retries_status_deletion() {
     wait_for_deletion(&cluster).await;
     assert_eq!(deletions(&cluster, "s1"), [(SHARD, 1), (SHARD, 1)]);
     assert_eq!(cluster.find(SHARD).await, None);
-    settled(&controller).await;
+    oxia_rt::sleep(2 * cluster.periods.retry).await;
     controller.close().await;
     assert_eq!(*cluster.owner.deleted.borrow(), [SHARD]);
 }

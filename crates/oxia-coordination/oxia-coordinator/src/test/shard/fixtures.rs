@@ -367,6 +367,8 @@ pub(crate) struct Faults {
     pub(crate) is_applied: Cell<bool>,
     is_held: Cell<bool>,
     released: Notify,
+    /// Whether the configuration that is stored can't be read any more.
+    pub(crate) is_config_invalid: Cell<bool>,
     /// Whether the coordinator doesn't hear that it lost the leadership, as while it is paused.
     pub(crate) is_deaf: Cell<bool>,
 }
@@ -397,6 +399,12 @@ pub(crate) struct FaultyProvider {
 
 impl MetadataProvider for FaultyProvider {
     async fn load<D: Document>(&self) -> Result<Versioned<D>, MetadataError> {
+        if D::KIND == DocumentKind::Configuration && self.faults.is_config_invalid.get() {
+            return Err(MetadataError::DocumentInvalid {
+                kind: D::KIND,
+                reason: "load failure".to_owned(),
+            });
+        }
         if D::KIND == DocumentKind::Status && Faults::take(&self.faults.loads) {
             return Err(MetadataError::ProviderFailed("load failure".to_owned()));
         }
