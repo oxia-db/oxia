@@ -48,7 +48,8 @@ async fn test_split_controller_parent_fencing_partial_failure() {
 }
 
 /// Nothing changes until a majority of the parent is fenced, and it can be tried again: a leader could still serve
-/// the clients. Go's TestSplitController_FinalizeRetriesAfterFailure and TestSplitControllerRunFinalizeReturnsDetachError.
+/// the clients. Go's TestSplitController_FinalizeRetriesAfterFailure and
+/// TestSplitControllerRunFinalizeReturnsDetachError.
 #[compio::test]
 async fn test_split_controller_finalize_retries_after_failure() {
     let (cluster, controller, split) = idle_in(SplitPhase::Finalize).await;

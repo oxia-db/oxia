@@ -82,8 +82,8 @@ async fn status_of(
     calls.get_status(server, &request).await
 }
 
-/// The calls of a shard, from its first term to its deletion: those that change it are recorded, in their order, and the
-/// other ones aren't.
+/// The calls of a shard, from its first term to its deletion: those that change it are recorded, in their order, and
+/// the other ones aren't.
 #[test]
 fn test_calls_that_change_a_shard_are_recorded() {
     crate::test("test_calls_that_change_a_shard_are_recorded", || async {

@@ -423,8 +423,8 @@ async fn test_split_controller_run_stops_when_split_is_removed() {
 }
 
 /// The status can't be read: the split waits, and isn't taken for one that has ended. Go's
-/// TestSplitController_FinalizeReturnsShardStatusLoadError, TestSplitControllerDriveStateMachineReturnsShardStatusLoadError
-/// and TestSplitController_RetriesFailedStatusWrite.
+/// TestSplitController_FinalizeReturnsShardStatusLoadError,
+/// TestSplitControllerDriveStateMachineReturnsShardStatusLoadError and TestSplitController_RetriesFailedStatusWrite.
 #[compio::test]
 async fn test_split_controller_retries_failed_status_write() {
     let (cluster, controller, _) = idle_in(SplitPhase::Finalize).await;

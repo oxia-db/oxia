@@ -23,8 +23,8 @@ use crate::shard::split::tests::fixtures::*;
 use crate::shard::tests::fixtures::*;
 
 /// The members of the children are emptied, and fenced in the term of the parent, in which its leader streams to
-/// them: Go's TestSplitController_ChildrenFencedAtParentTerm, TestSplitController_BootstrapAddsEveryChildMemberAsObserver
-/// and TestSplitController_ObserversGetParentRange.
+/// them: Go's TestSplitController_ChildrenFencedAtParentTerm,
+/// TestSplitController_BootstrapAddsEveryChildMemberAsObserver and TestSplitController_ObserversGetParentRange.
 #[compio::test]
 async fn test_split_controller_children_fenced_at_parent_term() {
     let (cluster, controller, split) = idle_in(SplitPhase::Bootstrap).await;
@@ -77,7 +77,8 @@ async fn test_split_controller_children_fenced_at_parent_term() {
     controller.close().await;
 }
 
-/// The settings of the namespace reach the children: those of Go's TestSplitController_ChildrenInheritNamespaceTermOptions.
+/// The settings of the namespace reach the children: those of Go's
+/// TestSplitController_ChildrenInheritNamespaceTermOptions.
 #[compio::test]
 async fn test_split_controller_children_inherit_namespace_term_options() {
     let config = ClusterConfiguration {
@@ -139,8 +140,8 @@ async fn test_split_controller_child_ensemble_member_dies_during_bootstrap() {
 }
 
 /// Without a majority of a child, the parent streams to nobody. The term is stored all the same: the namespace
-/// can be deleted then, which the members refuse in an earlier term. Go's TestSplitControllerFenceAndResetChildReturnsErrors
-/// too.
+/// can be deleted then, which the members refuse in an earlier term. Go's
+/// TestSplitControllerFenceAndResetChildReturnsErrors too.
 #[compio::test]
 async fn test_split_controller_run_bootstrap_requires_a_majority_of_each_child() {
     let (cluster, controller, split) = idle_in(SplitPhase::Bootstrap).await;
@@ -341,8 +342,8 @@ async fn test_split_controller_bootstrap_keeps_concurrent_parent_election() {
     controller.close().await;
 }
 
-/// A coordinator that doesn't lead any more makes no call: Go's TestSplitControllerRunBootstrapReturnsBootstrapRecordErrors
-/// for the first store, and for the last one.
+/// A coordinator that doesn't lead any more makes no call: Go's
+/// TestSplitControllerRunBootstrapReturnsBootstrapRecordErrors for the first store, and for the last one.
 #[compio::test]
 async fn test_split_controller_run_bootstrap_returns_bootstrap_record_errors() {
     let (cluster, controller, split) = idle_in(SplitPhase::Bootstrap).await;

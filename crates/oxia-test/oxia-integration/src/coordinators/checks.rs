@@ -124,8 +124,8 @@ pub(super) fn check_statuses(statuses: &[ClusterStatus]) -> Vec<String> {
     failures
 }
 
-/// The data servers that were drained too early. Each shard that had one among its members has to have caught up without
-/// it by then: until it has, that data server may have the only copy of an entry.
+/// The data servers that were drained too early. Each shard that had one among its members has to have caught up
+/// without it by then: until it has, that data server may have the only copy of an entry.
 fn check_drains(statuses: &[ClusterStatus]) -> Vec<String> {
     let mut failures = Vec::new();
     // Each shard, with the data servers that it may need

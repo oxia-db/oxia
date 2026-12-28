@@ -195,8 +195,8 @@ fn test_check_statuses_finds_what_goes_wrong_with_the_cluster() {
     assert!(state.contains("the state of a"), "{state}");
 }
 
-/// A data server is drained once each shard that had it has caught up without it. That the shard elects again since, or is
-/// deleted, changes nothing.
+/// A data server is drained once each shard that had it has caught up without it. That the shard elects again since, or
+/// is deleted, changes nothing.
 #[test]
 fn test_check_statuses_finds_a_data_server_that_is_drained_too_early() {
     let with_state = |shard: ShardMetadata, state: DataServerState| {
