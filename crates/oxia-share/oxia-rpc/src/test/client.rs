@@ -22,12 +22,15 @@ use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use buffa::Message;
+use grpc_compio::client::Grpc;
 use grpc_compio::server::{Call, Service};
 use grpc_compio::service::CallType;
+use http::HeaderValue;
 use oxia_metrics::gather;
-use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::services::find_call_type;
+use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
+use oxia_proto::services::health::health_client::HealthClient;
+use oxia_proto::services::{BytesCodec, find_call_type};
 
 use super::*;
 use crate::tests::TestServer;
@@ -239,6 +242,43 @@ async fn test_client_pool_adds_its_headers() {
     let pool = ClientPool::new(None, Some(malformed));
     let client = pool.connect(&target_of(&server)).unwrap();
     assert_eq!(call(&client, ECHO).await, Err(Code::Internal));
+    server.close().await;
+}
+
+/// A generated client on the client of a pool sends the headers of the pool, and takes responses
+/// as long as Oxia's, not only the 4 MiB that is its own limit.
+#[compio::test]
+async fn test_client_pool_under_a_generated_client() {
+    let fake = Fake::new();
+    let server = start(&fake).await;
+    let headers: HeadersOf = Rc::new(|| vec![("x-test", "of the pool".to_owned())]);
+    let pool = ClientPool::new(None, Some(headers));
+    let client = Grpc::new(pool.connect(&target_of(&server)).unwrap());
+    let large = Bytes::from(vec![1; 5 << 20]);
+    let echoed = client.unary(Request::new(large.clone()), ECHO, BytesCodec);
+    assert!(echoed.await.unwrap().into_inner() == large);
+    assert_eq!(fake.seen.take(), ["of the pool"]);
+    server.close().await;
+}
+
+/// The generated client fails a response that doesn't decode as grpc-go's does.
+#[compio::test]
+async fn test_generated_client_refuses_a_response_that_does_not_decode() {
+    let server = start(&Fake::new()).await;
+    let pool = ClientPool::new(None, None);
+    let client = HealthClient::new(pool.connect(&target_of(&server)).unwrap());
+    // Echoed, it is no response: the first field of that isn't a string
+    let request = HealthCheckRequest {
+        service: "a".to_owned(),
+        ..HealthCheckRequest::default()
+    };
+    let status = client.check(request).await.unwrap_err();
+    assert_eq!(status.code(), Code::Internal);
+    let message = status.message();
+    assert!(
+        message.starts_with("grpc: failed to unmarshal the received message: "),
+        "{message}"
+    );
     server.close().await;
 }
 

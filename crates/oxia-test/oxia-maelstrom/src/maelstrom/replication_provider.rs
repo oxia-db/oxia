@@ -219,9 +219,9 @@ impl<W: io::Write + Send + 'static> ReplicationProvider for CoreReplicationProvi
     async fn truncate(
         &self,
         follower: &str,
-        request: &pb::TruncateRequest,
+        request: pb::TruncateRequest,
     ) -> Result<pb::TruncateResponse, Status> {
-        let request: TruncateRequest = convert(request);
+        let request: TruncateRequest = convert(&request);
         let response = self
             .provider
             .rpc_request(follower, MsgType::TruncateRequest, &request);
