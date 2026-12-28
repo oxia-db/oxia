@@ -16,7 +16,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use compio_sim::machine;
+use compio_sim::machine::{self, Machine};
+use compio_sim::net::{self, Group};
+use compio_sim::rand::below;
+use oxia_async::Tasks;
 use oxia_coord_config::Config;
 use oxia_coord_ctl::rpc::GrpcCoordinationProvider;
 use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
@@ -26,11 +29,12 @@ use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
     Namespace,
 };
+use oxia_server::CancellationToken;
 
 use super::checks::{check_calls, check_statuses, last_terms};
 use super::data_servers::RecordedCalls;
-use super::documents::RemoteDocuments;
-use super::record::Record;
+use super::documents::{LEASE, RemoteDocuments};
+use super::record::{Call, Hold, Link, Record, Step};
 use crate::Cluster;
 use crate::host::Host;
 
@@ -46,8 +50,11 @@ const INTERNAL_PORT: u16 = 6649;
 /// cluster configuration, which a test changes as an operator does ([`configure`](Self::configure)), and the
 /// cluster status, and one of them leads at a time.
 ///
-/// They reach these documents over a network, as with Kubernetes. Each step that changes the cluster is recorded, for the
-/// [`check`](Self::check) of a scenario.
+/// They reach these documents over a network, and the one that leads has a lease, as with Kubernetes: one that
+/// [dies](Self::kill), or is [cut off](Self::cut_off), leads until its lease expires.
+///
+/// Each step that changes the cluster is recorded, for the [`check`](Self::check) of a scenario, and a test can
+/// [hold](Self::hold) a coordinator at one.
 pub struct Coordinators<'c> {
     pub(super) cluster: &'c Cluster,
     hosts: Vec<Host<ServerError>>,
@@ -55,6 +62,8 @@ pub struct Coordinators<'c> {
     /// Changes the documents from the outside, and never leads.
     operator: MemoryProvider,
     record: Arc<Record>,
+    /// The leases that expire.
+    tasks: Tasks,
 }
 
 impl<'c> Coordinators<'c> {
@@ -74,6 +83,7 @@ impl<'c> Coordinators<'c> {
             operator: MemoryProvider::new(&store, "operator"),
             store,
             record: Record::new(count),
+            tasks: Tasks::new(CancellationToken::new()),
         };
         let data_servers = (0..cluster.len()).map(|i| coordinators.data_server(i));
         let hosts = coordinators.hosts.iter();
@@ -89,6 +99,12 @@ impl<'c> Coordinators<'c> {
         };
         coordinators.configure(|stored| *stored = config).await;
         coordinators
+    }
+
+    /// The machine of coordinator `i`.
+    #[must_use]
+    pub fn machine(&self, i: usize) -> Machine {
+        self.hosts[i].machine
     }
 
     /// Data server `i` of the cluster, as the configuration has it.
@@ -171,14 +187,98 @@ impl<'c> Coordinators<'c> {
         }
     }
 
-    /// The coordinator that leads, if one does.
+    /// Kills the process of coordinator `i`, if it runs. If it leads, nobody else does until its lease expires,
+    /// within 15 s, as the seed decides.
+    pub fn kill(&self, i: usize) {
+        self.hosts[i].kill();
+        let left = Duration::from_millis(below(LEASE.as_millis() as u64));
+        self.expire_lease(i, oxia_rt::sleep(left));
+    }
+
+    /// Cuts coordinator `i` off from the documents. If it leads, it finds out after 12 s, and another one can
+    /// lead after 15 s. It still reaches the data servers.
+    pub fn cut_off(&self, i: usize) {
+        self.set_link(i, Link::CutOff);
+        self.expire_lease_of_link(i);
+    }
+
+    /// Pauses coordinator `i`, as a virtual machine that is stopped: nothing that it sends or gets goes through,
+    /// and it doesn't find out. If it leads, another one can lead after 15 s. Once it goes on
+    /// ([`reconnect`](Self::reconnect)), what it sent arrives, and it hears that it doesn't lead.
+    pub fn pause(&self, i: usize) {
+        self.set_link(i, Link::Paused);
+        net::partition(self.machine(i), Group::all());
+        self.expire_lease_of_link(i);
+    }
+
+    /// Takes the leadership away from coordinator `i`, which isn't told: it goes on beside the next one that leads,
+    /// and changes the documents and the data servers as if it still did, until it [hears](Self::reconnect) of it.
+    pub fn mislead(&self, i: usize) {
+        self.set_link(i, Link::Misled);
+        if self.leader() == Some(i) {
+            self.store.revoke_leadership();
+        }
+    }
+
+    /// Ends a [`cut_off`](Self::cut_off), a [`pause`](Self::pause) or a [`mislead`](Self::mislead) of coordinator
+    /// `i`.
+    pub fn reconnect(&self, i: usize) {
+        net::heal(self.machine(i), Group::all());
+        self.set_link(i, Link::Connected);
+    }
+
+    fn set_link(&self, i: usize, link: Link) {
+        self.record.change(|state| state.links[i] = link);
+    }
+
+    /// Ends the lease of coordinator `i`, if it has it, unless it is back in time to renew it.
+    fn expire_lease_of_link(&self, i: usize) {
+        let record = Arc::clone(&self.record);
+        self.expire_lease(i, async move {
+            let back = record.wait(|state| state.links[i] == Link::Connected);
+            if oxia_rt::timeout(LEASE, back).await.is_ok() {
+                std::future::pending::<()>().await;
+            }
+        });
+    }
+
+    /// Ends the lease of coordinator `i`, if it has it, once it `expires`.
+    fn expire_lease(&self, i: usize, expires: impl Future<Output = ()> + 'static) {
+        if self.leader() != Some(i) {
+            return;
+        }
+        let (record, store, lease) = (Arc::clone(&self.record), self.store.clone(), self.leases());
+        self.tasks.spawn(async move {
+            // Another coordinator can have led since, or the same one again
+            tokio::select! {
+                biased;
+                () = record.wait(|state| state.leases != lease) => {}
+                () = expires => store.revoke_leadership(),
+            }
+        });
+    }
+
+    /// Holds coordinator `i` at the first of its steps from here on that is one of `at`, until what this returns
+    /// is dropped: the test can break something at an exact point, or kill the coordinator there.
+    pub fn hold(&self, i: usize, at: impl Fn(Step<'_>) -> bool + Send + 'static) -> Hold {
+        Hold::new(&self.record, i, at)
+    }
+
+    /// The coordinator that leads, if one does. One that died or that is cut off can lead still.
     #[must_use]
     pub fn leader(&self) -> Option<usize> {
         let leader = self.operator.leader()?;
         (0..self.hosts.len()).find(|i| name(*i) == leader)
     }
 
-    /// Waits until a coordinator leads by a later lease than the `last` one, and returns it: the first one after 0.
+    /// How many times a coordinator has got the lease so far: those that led, one after the other.
+    #[must_use]
+    pub fn leases(&self) -> usize {
+        self.record.lock().leases
+    }
+
+    /// Waits until a coordinator leads by a later lease than the `last` one, and returns it: the first one after 0,
+    /// and the one that takes over after the [`leases`](Self::leases) of before.
     ///
     /// # Errors
     ///
@@ -275,6 +375,12 @@ impl<'c> Coordinators<'c> {
         let mut failures = check_calls(&state.calls, &last_terms);
         failures.extend(check_statuses(&state.statuses));
         failures
+    }
+
+    /// Every call that changes a shard, in the order in which the coordinators made them.
+    #[must_use]
+    pub fn calls(&self) -> Vec<Call> {
+        self.record.lock().calls.clone()
     }
 }
 
