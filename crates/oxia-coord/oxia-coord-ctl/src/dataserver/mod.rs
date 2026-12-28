@@ -22,6 +22,11 @@
 mod data_server_controller;
 mod health;
 mod policy;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "what uses it comes in the next patches")
+)]
+mod stored;
 
 pub use self::data_server_controller::DataServerController;
 pub use self::policy::HealthCheckPolicy;
