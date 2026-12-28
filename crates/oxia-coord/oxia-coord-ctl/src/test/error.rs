@@ -52,3 +52,18 @@ fn test_error_display() {
     let error = CtlError::from(ProtocolError::InvalidTerm);
     assert_eq!(error.to_string(), "oxia: invalid term");
 }
+
+/// The election of a shard says why each member wasn't fenced.
+#[test]
+fn test_error_quorum_missing() {
+    let unavailable = CtlError::from(Status::unavailable("connection refused"));
+    let refused = CtlError::from(ProtocolError::NotInitialized);
+    assert!(!unavailable.is_not_initialized());
+    let error = CtlError::QuorumMissing(vec![unavailable, refused]);
+    assert_eq!(
+        error.to_string(),
+        "a quorum of the members wasn't fenced: the data server is unavailable: \
+         connection refused; oxia: server not initialized yet"
+    );
+    assert!(error.is_not_initialized());
+}
