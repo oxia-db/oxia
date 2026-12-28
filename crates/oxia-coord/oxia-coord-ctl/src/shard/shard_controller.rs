@@ -14,6 +14,7 @@
 
 //! The controller: how it starts and ends, the turns of its changes, and the notices of its owner.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,8 +42,11 @@ mod tests;
 /// How long a [`ShardController`] waits.
 #[derive(Clone, Copy, Debug)]
 pub struct ShardPeriods {
-    /// Before it tries again what failed: an election, a read or a change of the status. A member that missed
-    /// an election is tried again after it at first, then less and less often.
+    /// Between two rounds of the periodic tasks, give or take a quarter, so that the shards don't all wake
+    /// up at once.
+    pub periodic_tasks: Duration,
+    /// Before it tries again what failed: an election, a deletion, a read or a change of the status. A
+    /// member that missed an election is tried again after it at first, then less and less often.
     pub retry: Duration,
     /// For the status of a member. The pod of a data server that is gone neither refuses nor answers the
     /// connection, and a coordinator that takes over asks every shard for it before it elects.
@@ -59,6 +63,7 @@ pub struct ShardPeriods {
 impl Default for ShardPeriods {
     fn default() -> Self {
         ShardPeriods {
+            periodic_tasks: Duration::from_secs(60),
             retry: Duration::from_secs(1),
             status_timeout: Duration::from_secs(3),
             catch_up: Duration::from_millis(100),
@@ -71,7 +76,7 @@ impl Default for ShardPeriods {
 /// The controller of one shard, as Go's `shard.Controller`: every change of the shard goes through it.
 ///
 /// It ends by its [`close`](Self::close), and not as its last handle is dropped. The owner closes it once
-/// this coordinator doesn't lead any more.
+/// the shard is deleted, or once this coordinator doesn't lead any more.
 pub struct ShardController<P: MetadataProvider, C> {
     pub(super) namespace: String,
     pub(super) shard: i64,
@@ -83,6 +88,7 @@ pub struct ShardController<P: MetadataProvider, C> {
     /// The changes, and the workers that aren't those of a term.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
+    pub(super) is_deleting: Cell<bool>,
 }
 
 /// What the changes of a shard leave for the next ones, beside what is stored. One at a time has it.
@@ -96,6 +102,15 @@ pub(super) struct Turn {
     pub(super) required_features: Features,
 }
 
+impl Turn {
+    /// Ends the workers of the term, and waits until they have.
+    pub(super) async fn end_workers(&mut self) {
+        if let Some(term) = self.term.take() {
+            term.close().await;
+        }
+    }
+}
+
 impl<P: MetadataProvider, C> fmt::Debug for ShardController<P, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ShardController")
@@ -107,7 +122,7 @@ impl<P: MetadataProvider, C> fmt::Debug for ShardController<P, C> {
 
 impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     /// The controller of `shard`, which `metadata` has in `namespace`. It elects a leader if the shard needs
-    /// one.
+    /// one, and goes on with the deletion of the shard.
     #[must_use]
     pub fn new(
         ctx: CancellationToken,
@@ -128,8 +143,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             metrics: ShardMetrics::new(namespace, shard),
             tasks: Tasks::new(ctx),
             turn: Mutex::default(),
+            is_deleting: Cell::default(),
         });
         controller.tasks.spawn(Rc::clone(&controller).start());
+        let periodic_tasks = Rc::clone(&controller).run_periodic_tasks();
+        controller.tasks.spawn(periodic_tasks);
         controller
     }
 
@@ -140,9 +158,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         self.tasks.close().await;
         // Their contexts have ended with that of the tasks. No change comes after this one
         let mut turn = self.turn.lock().await;
-        if let Some(term) = turn.term.take() {
-            term.close().await;
-        }
+        turn.end_workers().await;
     }
 
     /// `data_server` became unavailable: another leader is elected if it leads the shard, as Go's
@@ -206,6 +222,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             "Started the controller of the shard"
         );
         self.metrics.term.record(shard.term);
+        if shard.status_or_default() == ShardStatus::Deleting {
+            self.delete();
+            return;
+        }
         // Only an election finishes a change of the ensemble, or tells that the members have caught up: what
         // the one of the last coordinator knew of it is lost
         let is_settled = shard.leader.is_set()
@@ -281,6 +301,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             .unwrap_or(Err(CtlError::DeadlineExceeded))
     }
 
+    /// What wakes up now and then, as Go's `handlePeriodicTasks`.
+    async fn run_periodic_tasks(self: Rc<Self>) {
+        // Without a random number, the shards wake up together, no more
+        let random = getrandom::u32().unwrap_or_default();
+        let interval = jitter(self.periods.periodic_tasks, random);
+        while self.pause(interval).await.is_some() {
+            self.delete_removed_copies().await;
+        }
+    }
+
     /// Waits until the changes that came before have ended. The caller then changes the shard, for as long as
     /// it holds what this returns.
     ///
@@ -313,7 +343,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     }
 
     /// The shard `id` of the namespace as it is stored, or `None` if there is none.
-    async fn stored(&self, id: i64) -> Result<Option<ShardMetadata>, MetadataError> {
+    pub(super) async fn stored(&self, id: i64) -> Result<Option<ShardMetadata>, MetadataError> {
         let status = self.metadata.status().await?;
         let namespace = status.namespaces.get(&self.namespace);
         Ok(namespace.and_then(|namespace| namespace.shards.get(&id).cloned()))
@@ -324,4 +354,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let pause = oxia_rt::sleep(duration);
         self.tasks.ctx().run_until_cancelled(pause).await
     }
+}
+
+/// `interval`, give or take a quarter of it, as Go's `Jitter`: `random` picks how much.
+fn jitter(interval: Duration, random: u32) -> Duration {
+    interval * 3 / 4 + (interval / 2).mul_f64(f64::from(random) / f64::from(u32::MAX))
 }

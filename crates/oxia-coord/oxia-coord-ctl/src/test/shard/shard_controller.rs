@@ -17,6 +17,7 @@ use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerState, EnsembleChangeMetadata, Namespace,
     NamespaceStatus,
 };
+use oxia_proto::replication::DeleteShardResponse;
 
 use super::*;
 use crate::shard::tests::fixtures::*;
@@ -169,13 +170,35 @@ async fn test_controller_run_elects_to_finish_pending_ensemble_change() {
 /// A controller that starts once its shard is gone, as after a split that was given up, does nothing.
 #[compio::test]
 async fn test_controller_run_stops_when_split_is_aborted() {
-    let cluster = Cluster::with_shards([]).await;
+    let mut cluster = Cluster::with_shards([]).await;
+    cluster.periods.periodic_tasks = Duration::from_millis(2);
     let controller = cluster.controller();
     controller.data_server_failed("s1");
     controller.refresh();
     settled(&controller).await;
+    oxia_rt::sleep(4 * cluster.periods.periodic_tasks).await;
     controller.close().await;
     assert_eq!(cluster.find(SHARD).await, None);
+    assert!(cluster.owner.deleted.borrow().is_empty());
+}
+
+/// A controller that starts on a shard that is being deleted goes on with its deletion.
+#[compio::test]
+async fn test_new_controller_deletes_shard_being_deleted() {
+    let cluster = Cluster::new(ShardMetadata {
+        status: ShardStatus::Deleting.into(),
+        ..steady_shard(3, &["s1"])
+    })
+    .await;
+    cluster
+        .get("s1")
+        .delete_shard
+        .answer(Ok(DeleteShardResponse::default()));
+    let controller = cluster.controller();
+    cluster.get("s1").delete_shard.expect(SHARD, 3).await;
+    eventually(|| *cluster.owner.deleted.borrow() == [SHARD]).await;
+    assert_eq!(cluster.find(SHARD).await, None);
+    controller.close().await;
 }
 
 /// The data servers refuse the first term, as they wait for their handshake.
@@ -364,6 +387,7 @@ async fn test_controller_notifications_after_close_are_dropped() {
 
     controller.data_server_failed("s1");
     controller.refresh();
+    controller.delete();
     controller.close().await;
     assert_eq!(cluster.shard().await, steady_shard(2, &ENSEMBLE));
     assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
@@ -420,6 +444,15 @@ async fn test_new_controller_reports_term_gauge() {
     controller.close().await;
     drop(controller);
     assert_eq!(term(), None);
+}
+
+/// The interval of the periodic tasks, a quarter less to a quarter more.
+#[test]
+fn test_jitter() {
+    let interval = Duration::from_secs(60);
+    assert_eq!(jitter(interval, 0), Duration::from_secs(45));
+    assert_eq!(jitter(interval, u32::MAX), Duration::from_secs(75));
+    assert_eq!(ShardPeriods::default().periodic_tasks, interval);
 }
 
 #[test]
