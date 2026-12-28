@@ -130,7 +130,10 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     }
 
     /// Closes the shards that are left, as the initial ones of a server
-    /// that failed to start, then waits for the tasks of the slot.
+    /// that failed to start, and waits for those that still close, then
+    /// for the tasks of the slot. grpc-compio cuts it 5 s after a slot has
+    /// failed: a shard that still closes then loses nothing that it
+    /// acknowledged, as its log has that.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
         self.tasks.close().await;

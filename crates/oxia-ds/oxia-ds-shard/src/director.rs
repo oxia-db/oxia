@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_ds_key::validation::validate_namespace;
 use roble::Fs;
 
@@ -36,9 +36,9 @@ use crate::{DirectorConfig, Shard, ShardDirector};
 pub struct Director<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The shards that the slot has, until they are deleted. None for one that no call has made yet.
     shards: RefCell<BTreeMap<i64, Option<Shard<F, R>>>>,
-    /// The context of the shards, which [`close`](ShardDirector::close) cancels. It isn't the server's, as the
-    /// shards close last.
-    ctx: CancellationToken,
+    /// The closes of the shards. The context is the parent of theirs, and no child of the server's, as the shards
+    /// close last.
+    tasks: Tasks,
     config: Rc<DirectorConfig<F, R>>,
 }
 
@@ -62,7 +62,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     pub fn new(config: DirectorConfig<F, R>) -> Self {
         Director {
             shards: RefCell::default(),
-            ctx: CancellationToken::new(),
+            tasks: Tasks::new(CancellationToken::new()),
             config: Rc::new(config),
         }
     }
@@ -73,7 +73,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     /// files and its memory. A state has a handle on its shard, which has the state: neither would ever
     /// go, nor the runtime that their files keep.
     fn drop(&mut self) {
-        self.ctx.cancel();
         for shard in self.shards.get_mut().values().flatten() {
             shard.become_closed();
         }
@@ -86,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     fn get(&self, id: i64) -> Result<Shard<F, R>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned().flatten();
         shard.ok_or_else(|| {
-            if self.ctx.is_cancelled() {
+            if self.tasks.is_closing() {
                 ShardError::Closed
             } else {
                 ShardError::NotMember
@@ -99,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     }
 
     fn get_or_create(&self, id: i64, namespace: &str) -> Result<Shard<F, R>, ShardError> {
-        if self.ctx.is_cancelled() {
+        if self.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
@@ -120,7 +119,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
         // A shard keeps its namespace: one that can't have files would never open them
         validate_namespace(namespace)?;
         let shard = Shard::new(
-            self.ctx.child_token(),
+            self.tasks.ctx().child_token(),
             id,
             namespace,
             Rc::clone(&self.config),
@@ -134,11 +133,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     }
 
     async fn close(&self) {
-        self.ctx.cancel();
-        let shards: Vec<_> = self.shards.borrow().values().flatten().cloned().collect();
-        for shard in shards {
-            shard.close().await;
+        for shard in self.shards.borrow().values().flatten().cloned() {
+            self.tasks.spawn(async move { shard.close().await });
         }
+        // This cancels the context before the first of them runs: every shard refuses its calls by then
+        self.tasks.close().await;
         self.config.replication_provider.close().await;
     }
 }

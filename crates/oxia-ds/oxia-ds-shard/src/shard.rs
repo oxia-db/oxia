@@ -181,9 +181,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// to close is logged, and is closed all the same.
     ///
     /// Closing it again does nothing, but waits for the first close, unless both come at the same time: the second
-    /// can then return before the files are closed. One that is dropped halfway, as the slot drops
-    /// its shutdown once its grace is over, leaves the rest to the next one, or has begun to close the files,
-    /// which goes on to its end.
+    /// can then return before the files are closed. One that is dropped halfway leaves the rest to the next one, or
+    /// has begun to close the files, which goes on to its end.
     pub async fn close(&self) {
         // The change that runs ends, as do the snapshots that load, and the changes that wait hear that the shard
         // is closed. Another close that has come to the files ends too

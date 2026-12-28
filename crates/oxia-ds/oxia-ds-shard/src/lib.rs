@@ -506,7 +506,8 @@ pub trait ShardDirector {
     /// Closes the shards, all together, then the calls to the followers. Every shard refuses its
     /// calls from the start. One that fails to close is logged, and is closed all the same. They
     /// stay here, for the late calls to hear that they are closed, and no other comes. Closing them
-    /// again does nothing.
+    /// again does nothing, but waits for the first close. One that is dropped, as the slot drops its shutdown
+    /// once its grace is over, goes on with the shards.
     async fn close(&self);
 }
 

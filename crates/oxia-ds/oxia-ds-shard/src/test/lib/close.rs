@@ -117,8 +117,7 @@ async fn a_close_goes_on_without_its_caller() {
     .await;
 }
 
-/// A close that is dropped while a change still runs leaves the files to the next one, as the slot closes its
-/// shards again once its shutdown was dropped.
+/// A close that is dropped while a change still runs leaves the files to the next one.
 #[compio::test]
 async fn a_close_after_one_that_was_dropped_behind_a_change_closes_the_files() {
     simulate(async |env| {
@@ -171,13 +170,71 @@ async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
         }
         let shard = Rc::downgrade(&sd.inner);
         drop(sd);
-        let gone = async {
-            while db.upgrade().is_some() || shard.strong_count() > 0 {
-                oxia_rt::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        let gone = oxia_rt::timeout(Duration::from_secs(5), gone).await;
-        gone.expect("neither the files nor the shard stay");
+        wait_until(|| db.upgrade().is_none() && shard.strong_count() == 0).await;
     })
     .await;
+}
+
+/// The director's close goes on with every shard once its caller is gone, as the slot drops its shutdown after a
+/// grace, also with one that waits for a reader. The next close waits for that one.
+#[compio::test]
+async fn a_close_of_the_director_goes_on_without_its_caller() {
+    simulate(async |env| {
+        let (first, second) = (lead(&env, 1, 1, None).await, lead(&env, 2, 1, None).await);
+        let reading = first.db().await.unwrap();
+        let first = reading.downgrade();
+        let second = second.db().await.unwrap().downgrade();
+        assert!(poll_now(pin!(env.director.close())).is_pending());
+        wait_until(|| second.upgrade().is_none()).await;
+        assert!(first.upgrade().is_some());
+
+        let mut again = pin!(env.director.close());
+        let closed = oxia_rt::timeout(Duration::from_millis(50), again.as_mut()).await;
+        closed.expect_err("it doesn't wait for the reader");
+        drop(reading);
+        again.await;
+        assert!(first.upgrade().is_none());
+        assert_eq!(env.director.leaders(), 0);
+    })
+    .await;
+}
+
+/// A director that is dropped while its shards close, wherever they are, takes their state from under them:
+/// they still close their files, and count once.
+#[compio::test]
+async fn a_director_that_is_dropped_as_its_shards_close_leaves_nothing() {
+    for turns in 0..30 {
+        simulate(async |env| {
+            let (sd, other) = (lead(&env, 1, 1, None).await, lead(&env, 2, 1, None).await);
+            sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
+            let leaders = sd.inner.config.leaders.clone();
+            let shards = [&sd, &other].map(|shard| Rc::downgrade(&shard.inner));
+            let reading = sd.db().await.unwrap();
+            let db = reading.downgrade();
+            drop((sd, other));
+            assert!(poll_now(pin!(env.director.close())).is_pending());
+            for _ in 0..turns {
+                oxia_rt::yield_now().await;
+            }
+
+            drop(env);
+            assert_eq!(leaders.get(), 0, "{turns}");
+            drop(reading);
+            wait_until(|| shards.iter().all(|shard| shard.strong_count() == 0)).await;
+            assert!(db.upgrade().is_none(), "{turns}");
+            assert_eq!(leaders.get(), 0, "{turns}");
+        })
+        .await;
+    }
+}
+
+/// Waits until `done`, which the tasks of the shards come to by themselves.
+async fn wait_until(done: impl Fn() -> bool) {
+    let waiting = async {
+        while !done() {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let ended = oxia_rt::timeout(Duration::from_secs(5), waiting).await;
+    ended.expect("something of the shards stays");
 }
