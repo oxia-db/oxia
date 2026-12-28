@@ -30,7 +30,7 @@ use oxia_metrics::{
     new_sync_gauge, new_up_down_counter,
 };
 use roble::Fs;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::Mutex;
 
 use crate::error::ShardError;
 #[cfg(any(test, feature = "test-util"))]
@@ -193,17 +193,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             Ok(()) => tracing::info!(shard = id, "Closed the shard"),
             Err(error) => tracing::error!(shard = id, %error, "Closed the shard with error"),
         }
-    }
-
-    /// The control of the shard, for a change, once those that came before have ended.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`]: the shard closes, or is deleted.
-    pub(crate) async fn control(&self) -> Result<MutexGuard<'_, ()>, ShardError> {
-        let control = self.inner.control.lock();
-        let control = self.inner.tasks.ctx().run_until_cancelled(control).await;
-        control.ok_or(ShardError::Closed)
     }
 
     /// The state, for a change that has the control. The files open first if they aren't open, the database with

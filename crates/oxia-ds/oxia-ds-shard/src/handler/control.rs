@@ -44,7 +44,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     ) -> Result<FencedHead, ShardError> {
         let shard = self.clone();
         let fenced = self.inner.tasks.run(async move {
-            let _control = shard.control().await?;
+            let _control = shard.inner.control.lock().await;
             let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
             let state = shard.state(key_sorting).await?;
             let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
@@ -85,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     ) -> Result<(), ShardError> {
         let (shard, ctx, term) = (self.clone(), ctx.clone(), leadership.term);
         let led = self.inner.tasks.run(async move {
-            let _control = shard.control().await?;
+            let _control = shard.inner.control.lock().await;
             // Its call is gone. A leader that steps down for it would do so for nothing
             if ctx.is_cancelled() {
                 return Err(ShardError::Cancelled);
@@ -163,7 +163,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
         let shard = self.clone();
         let deleted = self.inner.tasks.run(async move {
-            let _control = shard.control().await?;
+            let _control = shard.inner.control.lock().await;
             let state = shard.state(None).await?;
             let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
             if term < current {

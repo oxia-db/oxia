@@ -293,8 +293,8 @@ async fn test_follower_controller_rejects_requests_once_closed() {
     .await;
 }
 
-/// The calls that wait for a change are refused at once as the shard closes, while the change goes
-/// on: here a new term that converts the database waits for whoever uses it. Go's wait for the lock.
+/// The calls that wait for a change, as Go's do for the lock, are refused once it has ended, if the shard
+/// closes meanwhile: here a new term that converts the database waits for whoever uses it.
 #[compio::test]
 async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
     for call in 0..4 {
@@ -324,9 +324,10 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
                 let fc = fc.clone();
                 spawn(async move { fc.close().await })
             };
-            assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
+            oxia_rt::sleep(Duration::from_millis(1)).await;
             drop(using);
             converting.await.unwrap().unwrap();
+            assert!(matches!(result.await.unwrap(), Err(ShardError::Closed)));
             close.await.unwrap();
         })
         .await;

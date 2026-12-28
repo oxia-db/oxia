@@ -30,7 +30,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
         let shard = self.clone();
         let truncated = self.inner.tasks.run(async move {
-            let _control = shard.control().await?;
+            let _control = shard.inner.control.lock().await;
             shard.state(None).await?.truncate(term, head_offset).await
         });
         truncated.await.unwrap_or(Err(ShardError::Closed))
@@ -45,7 +45,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
         let (shard, came) = (self.clone(), self.inner.state.borrow().clone());
         let started = self.inner.tasks.run(async move {
-            let _control = shard.control().await?;
+            let _control = shard.inner.control.lock().await;
             shard.check_same_leader(term, came.as_deref())?;
             shard
                 .state(None)

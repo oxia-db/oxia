@@ -131,7 +131,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let settled = self
             .inner
             .tasks
-            .run(async move { shard.control().await.map(drop) });
+            .run(async move { drop(shard.inner.control.lock().await) });
         let _ = settled.await;
         self.inner.state.borrow().is_some()
     }

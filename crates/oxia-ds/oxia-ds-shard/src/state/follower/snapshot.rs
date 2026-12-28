@@ -65,8 +65,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let came = shard.inner.state.borrow().clone();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
-        let control = ctx.run_until_cancelled(shard.inner.control.lock()).await;
-        let _control = control.ok_or(ShardError::Closed)?;
+        let _control = shard.inner.control.lock().await;
         shard.check_same_leader(term, came.as_deref())?;
         let state = shard.state(None).await?;
         // Before the first chunk, which may never come: the leader of an earlier term may be gone
@@ -93,8 +92,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let installed = async {
         let loaded = load(shard, ctx, &mut loader, split, first, &mut requests).await?;
-        let control = ctx.run_until_cancelled(shard.inner.control.lock()).await;
-        let _control = control.ok_or(ShardError::Closed)?;
+        let _control = shard.inner.control.lock().await;
         let state = shard.state(None).await?;
         shard.check_same_leader(term, Some(&came))?;
         check_leader(&state, term)?;
