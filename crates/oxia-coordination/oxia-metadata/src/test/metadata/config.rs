@@ -71,8 +71,8 @@ async fn test_watch_config_hears_of_every_change() {
     assert_eq!(*metadata.config().await.unwrap(), config_with(&["a", "b"]));
     assert_eq!(*standby.config().await.unwrap(), config_with(&["a", "b"]));
 
-    // It loads its own change again, which is the same one
-    settle().await;
+    // The same one again is no change
+    metadata.become_leader().await.unwrap();
     tokio::select! {
         biased;
         _ = watches[0].next() => panic!("nothing changed"),
