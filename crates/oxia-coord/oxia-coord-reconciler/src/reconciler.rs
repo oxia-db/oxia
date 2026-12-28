@@ -114,8 +114,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
     }
 
     /// Brings the cluster in line with the configuration, as Go's `Reconcile`, and says whether it is. What
-    /// fails for one data server is logged, and doesn't hold up the others. It can be repeated: it only
-    /// changes what isn't as the configuration says.
+    /// fails for one data server or namespace is logged, and doesn't hold up the others. It can be repeated:
+    /// it only changes what isn't as the configuration says.
     ///
     /// # Errors
     ///
@@ -127,6 +127,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
         if !unknown.is_empty() {
             warn!(annotations = ?unknown, "Ignoring the unknown annotations of the configuration");
         }
-        self.reconcile_data_servers(&config).await
+        // First, as the new shards are placed on them
+        let has_data_servers = self.reconcile_data_servers(&config).await?;
+        let has_namespaces = self.reconcile_namespaces(&config).await?;
+        Ok(has_data_servers && has_namespaces)
     }
 }
