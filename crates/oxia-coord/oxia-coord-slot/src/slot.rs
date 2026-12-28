@@ -32,14 +32,16 @@ use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use oxia_metrics::grpc::{GoMetrics, register_metrics};
+use oxia_proto::services::admin::oxia_admin_server::{self, OxiaAdminServer};
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_rpc::grpc::{
-    HANDSHAKE_TIMEOUT, KEEP_ALIVE_MIN_TIME, KEEP_ALIVE_PERMIT_WITHOUT_STREAM, MAX_HEADER_LIST_SIZE,
-    SHUTDOWN_GRACE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES, WINDOW_SIZE,
+    HANDSHAKE_TIMEOUT, KEEP_ALIVE_MIN_TIME, KEEP_ALIVE_PERMIT_WITHOUT_STREAM, MAX_GRPC_FRAME_SIZE,
+    MAX_HEADER_LIST_SIZE, SHUTDOWN_GRACE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
+    TCP_KEEPALIVE_RETRIES, WINDOW_SIZE,
 };
 use oxia_rpc::server::GrpcServer;
 
-use crate::handler::HealthService;
+use crate::handler::{AdminService, HealthService};
 use crate::leadership::Leadership;
 
 #[cfg(test)]
@@ -112,7 +114,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                 )
             })
             .add_server(move |slot_ctx: SlotContext<Self>| async move {
-                // Of the service, at zero before the first call, as Go's
+                // Of the services, at zero before the first call, as Go's
+                register_metrics(oxia_admin_server::SERVICE_NAME);
                 register_metrics(health_server::SERVICE_NAME);
                 let slot = slot_ctx.local();
                 let mut server = Server::builder()
@@ -149,8 +152,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                         .tls_config(ServerTlsConfig::from_rustls(tls))
                         .expect("a rustls configuration of its own is a valid one");
                 }
+                let admin = AdminService::new(Rc::clone(&slot.leadership));
                 let health = HealthService::new(slot.tasks.ctx().clone());
-                Ok::<_, BoxError>(server.add_service(HealthServer::new(health)))
+                Ok::<_, BoxError>(
+                    server
+                        .add_service(
+                            OxiaAdminServer::new(admin)
+                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                        )
+                        .add_service(HealthServer::new(health)),
+                )
             })
             .add_server(move |slot_ctx: SlotContext<Self>| async move {
                 let slot = slot_ctx.local();

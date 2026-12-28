@@ -17,11 +17,16 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use oxia_async::CancellationToken;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{
-    Document, DocumentKind, MemoryProvider, MetadataProvider, Version, Versioned,
+    Document, DocumentKind, MemoryProvider, MemoryStore, Metadata, MetadataProvider, Version,
+    Versioned,
 };
+use oxia_proto::io::oxia::proto::v1::ClusterConfiguration;
 use tokio::sync::Notify;
+
+use super::fixtures::NAME;
 
 /// What the loads and the stores of the status meet.
 #[derive(Default)]
@@ -32,6 +37,8 @@ pub(crate) struct Gate {
     pub(crate) is_invalid: Cell<bool>,
     /// Whether the loads of the configuration fail the same way.
     pub(crate) is_config_invalid: Cell<bool>,
+    /// Whether the stores fail.
+    pub(crate) is_read_only: Cell<bool>,
     /// Whether the loads and the stores wait, until they are [released](Self::release).
     pub(crate) is_held: Cell<bool>,
     released: Notify,
@@ -83,6 +90,9 @@ impl MetadataProvider for GatedProvider {
     ) -> Result<Version, MetadataError> {
         if D::KIND == DocumentKind::Status {
             self.gate.pass().await;
+            if self.gate.is_read_only.get() {
+                return Err(MetadataError::ProviderFailed("read-only".to_owned()));
+            }
         }
         self.provider.store(document, version).await
     }
@@ -106,4 +116,29 @@ impl MetadataProvider for GatedProvider {
     async fn close(&self) {
         self.provider.close().await;
     }
+}
+
+/// The metadata of a coordinator that leads, with the documents `config` and an empty status.
+pub(crate) async fn lead(config: &ClusterConfiguration) -> (Rc<Metadata<GatedProvider>>, Rc<Gate>) {
+    let provider = MemoryProvider::new(&MemoryStore::new(), NAME);
+    provider.store(config, &Version::Missing).await.unwrap();
+    let gate = Rc::new(Gate::default());
+    let provider = GatedProvider {
+        provider,
+        gate: Rc::clone(&gate),
+    };
+    let metadata = Metadata::new(CancellationToken::new(), provider, NAME);
+    metadata.become_leader().await.unwrap();
+    (metadata, gate)
+}
+
+/// The same, once the status can't be read any more, after a store that failed.
+pub(crate) async fn lead_without_status(
+    config: &ClusterConfiguration,
+) -> Rc<Metadata<GatedProvider>> {
+    let (metadata, gate) = lead(config).await;
+    gate.is_invalid.set(true);
+    gate.is_read_only.set(true);
+    metadata.allocate_shard_ids(1).await.unwrap_err();
+    metadata
 }

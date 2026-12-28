@@ -11,25 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 //! The slot of the Oxia coordinator, the only thread that it has, with the gRPC servers of its two ports and
 //! what serves on them: the admin and health services, and the leadership, which makes the
 //! [`Cluster`](oxia_coord_ctl::cluster::Cluster) of `oxia-coord-ctl` while the coordinator leads.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod handler;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod leadership;
-#[expect(
-    dead_code,
-    reason = "the admin service, which reads the leadership, comes in the next patch"
-)]
 mod slot;
 
 pub use self::slot::{CoordinatorSlot, NewMetadataProvider};
