@@ -382,7 +382,7 @@ sim-archive:
 # `seeds` seeds per test, the first `checked` of them twice to check that they
 # replay. The other arguments go to nextest, e.g. a CI shard runs
 # `just sim-nextest 8 1 --archive-file target/sim/sim-tests.tar.zst
-# --workspace-remap . --partition count:1/4`. Needs cargo-nextest.
+# --workspace-remap . --partition slice:1/4`. Needs cargo-nextest.
 sim-nextest seeds="8" checked="1" *args="--workspace --locked":
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
