@@ -27,7 +27,7 @@ use oxia_proto::replication::{
     NewTermOptions, NewTermResponse, ServingStatus,
 };
 
-use super::calls::Calls;
+use super::calls::{Calls, INSTANCE};
 use super::cluster::Cluster;
 
 #[cfg(test)]
@@ -70,13 +70,33 @@ impl<'c> Coordinator<'c> {
     pub(super) fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
         Coordinator {
             cluster,
-            calls: Calls::new(cluster, shard),
+            calls: Calls::new(cluster, shard, INSTANCE),
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
             term_features: RefCell::default(),
             has_notifications: false,
         }
+    }
+
+    /// The coordinator of a shard of the default namespace that the real
+    /// [coordinators](crate::Coordinators) of the cluster `instance` made, whose members are
+    /// every server: it goes on from the `term` and the `leader` that they stored, for a test
+    /// that needs an exact order of calls once they are closed.
+    #[must_use]
+    pub fn taking_over(
+        cluster: &'c Cluster,
+        instance: &str,
+        shard: i64,
+        term: i64,
+        leader: usize,
+    ) -> Self {
+        let coordinator = Coordinator {
+            calls: Calls::new(cluster, shard, instance),
+            ..Coordinator::of_shard(cluster, shard)
+        };
+        coordinator.record(term, Some(leader));
+        coordinator
     }
 
     /// The same, whose terms have notifications.
