@@ -13,7 +13,7 @@
 // limitations under the License.
 //! The slot of the Oxia coordinator, the only thread that it has, with the gRPC servers of its two ports and
 //! what serves on them: the admin and health services, and the leadership, which makes the
-//! [`Cluster`](oxia_coord::cluster::Cluster) of `oxia-coord` while the coordinator leads.
+//! [`Cluster`](oxia_coord_ctl::cluster::Cluster) of `oxia-coord-ctl` while the coordinator leads.
 
 mod handler;
 mod leadership;

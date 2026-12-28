@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use oxia_coord::cluster::tests::fixtures::{
+use oxia_coord_ctl::cluster::tests::fixtures::{
     Fixture, config, eventually, names, namespace, next, server, settle, shard, status,
     with_data_servers, zone,
 };

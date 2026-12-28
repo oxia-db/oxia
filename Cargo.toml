@@ -16,9 +16,9 @@
 [workspace]
 members = [
     "crates/oxia-cli",
-    "crates/oxia-coordinator/oxia-coord",
     "crates/oxia-coordinator/oxia-coord-balancer",
     "crates/oxia-coordinator/oxia-coord-config",
+    "crates/oxia-coordinator/oxia-coord-ctl",
     "crates/oxia-coordinator/oxia-coord-metadata",
     "crates/oxia-coordinator/oxia-coord-reconciler",
     "crates/oxia-coordinator/oxia-coord-server",
@@ -161,9 +161,9 @@ oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-banner = { path = "crates/oxia-share/oxia-banner" }
-oxia-coord = { path = "crates/oxia-coordinator/oxia-coord" }
 oxia-coord-balancer = { path = "crates/oxia-coordinator/oxia-coord-balancer" }
 oxia-coord-config = { path = "crates/oxia-coordinator/oxia-coord-config" }
+oxia-coord-ctl = { path = "crates/oxia-coordinator/oxia-coord-ctl" }
 oxia-coord-metadata = { path = "crates/oxia-coordinator/oxia-coord-metadata" }
 oxia-coord-reconciler = { path = "crates/oxia-coordinator/oxia-coord-reconciler" }
 oxia-coord-server = { path = "crates/oxia-coordinator/oxia-coord-server" }

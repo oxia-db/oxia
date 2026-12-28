@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_coord::cluster::tests::fixtures::{
+use oxia_coord_ctl::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, namespace, next, server, settle, shard, status,
     stored_states, with_configured_data_servers, with_data_servers, zone,
 };

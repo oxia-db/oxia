@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use grpc_compio::server::SlotHandle;
 use oxia_async::CancellationToken;
-use oxia_coord::rpc::{CoordinationProvider, GrpcCoordinationProvider};
 use oxia_coord_config::{CoordinatorConfig, MetadataConfig};
+use oxia_coord_ctl::rpc::{CoordinationProvider, GrpcCoordinationProvider};
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_slot::{CoordinatorSlot, NewMetadataProvider};

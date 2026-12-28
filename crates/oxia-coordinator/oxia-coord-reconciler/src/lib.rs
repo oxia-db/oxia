@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! The reconciler of the Oxia coordinator, as `oxiad/coordinator/reconciler` is in Go, beside its runtime: it
-//! brings the [`Cluster`](oxia_coord::cluster::Cluster) in line with the configuration, as the coordinator starts
+//! brings the [`Cluster`](oxia_coord_ctl::cluster::Cluster) in line with the configuration, as the coordinator starts
 //! to lead, then on each change of the configuration.
 //!
 //! ```text

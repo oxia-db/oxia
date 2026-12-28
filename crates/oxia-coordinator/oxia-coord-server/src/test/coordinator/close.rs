@@ -19,7 +19,7 @@ use oxia_coord_metadata::{Document, MemoryProvider, MetadataProvider, Version, V
 
 use crate::tests::fixtures::{Fixture, boot, eventually, is_free, new_coordinator};
 use crate::{CancellationToken, Coordinator, Lifecycle};
-use oxia_coord::rpc::tests::FakeDataServers;
+use oxia_coord_ctl::rpc::tests::FakeDataServers;
 
 /// It frees its ports, and gives up its leadership, without waiting for the next leader to find out.
 #[compio::test]

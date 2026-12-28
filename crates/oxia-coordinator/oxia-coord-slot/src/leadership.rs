@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_coord::cluster::{Cluster, ClusterPeriods};
-use oxia_coord::rpc::CoordinationProvider;
+use oxia_coord_ctl::cluster::{Cluster, ClusterPeriods};
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_coord_metadata::{Metadata, MetadataProvider};
 use oxia_coord_reconciler::Reconciler;

@@ -26,8 +26,8 @@ publish.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 oxia-async.workspace = true
 oxia-backoff.workspace = true
-oxia-coord.workspace = true
 oxia-coord-balancer.workspace = true
+oxia-coord-ctl.workspace = true
 oxia-coord-metadata.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
@@ -36,7 +36,7 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-oxia-coord = { workspace = true, features = ["test-util"] }
+oxia-coord-ctl = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with

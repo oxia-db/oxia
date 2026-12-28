@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_coord::rpc::tests::{FakeDataServers, get_status_response};
+use oxia_coord_ctl::rpc::tests::{FakeDataServers, get_status_response};
 use oxia_coord_metadata::MemoryProvider;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, HashRange, NamespaceStatus, ShardMetadata, ShardStatus,

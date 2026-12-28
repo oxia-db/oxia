@@ -14,9 +14,9 @@
 //! A whole coordinator over the fixtures of its slot.
 
 use oxia_async::CancellationToken;
-use oxia_coord::rpc::CoordinationProvider;
-use oxia_coord::rpc::tests::FakeDataServers;
 use oxia_coord_config::Config;
+use oxia_coord_ctl::rpc::CoordinationProvider;
+use oxia_coord_ctl::rpc::tests::FakeDataServers;
 use oxia_coord_metadata::{MemoryProvider, MetadataProvider};
 pub(crate) use oxia_coord_slot::tests::fixtures::{
     Fixture, NAME, Running, check_health, connect, eventually, is_free, namespace, serving_status,

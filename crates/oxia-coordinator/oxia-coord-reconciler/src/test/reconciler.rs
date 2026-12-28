@@ -14,11 +14,11 @@
 
 use std::time::Duration;
 
-use oxia_coord::cluster::tests::fixtures::{
+use oxia_coord_ctl::cluster::tests::fixtures::{
     Faults, Fixture, config, eventually, load_balancer, names as names_of, namespace, next, server,
     servers, settle, shard, status, with_data_servers,
 };
-use oxia_coord::rpc::tests::get_status_response;
+use oxia_coord_ctl::rpc::tests::get_status_response;
 use oxia_proto::io::oxia::proto::v1::{
     ClusterStatus, DataServerState, ShardAssignments, ShardMetadata, ShardStatus, SplitMetadata,
 };

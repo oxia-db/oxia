@@ -208,7 +208,7 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   stored. Go's coordinator doesn't yet: the shard stays without a leader.
 - **A split takes Go's steps**, and either coordinator goes on with what the other one
   stored. The steps and what ends each of them are in the docs of
-  `oxia-coord/src/shard/split`. Some things differ from Go, by design:
+  `oxia-coord-ctl/src/shard/split`. Some things differ from Go, by design:
   - The controller of the parent drives it, and there is no split controller. The
     children get controllers of their own once the split has ended, so none has to wait
     for that.
@@ -341,12 +341,12 @@ In `crates/oxia-coordinator/`:
 | `oxia-coord-metadata` | The two documents, their encoding (§3.1), `Metadata`, which reads and changes them, and the providers that keep them, behind the trait `MetadataProvider`: files, Kubernetes and memory. |
 | `oxia-coord-balancer` | Where a new shard goes, and which moves even the shards out. It is pure: it reads a snapshot of the cluster, and says what to do. |
 | `oxia-coord-config` | The configuration of a coordinator: the keys of its file, their defaults and their checks, and how a coordinator follows its file. |
-| `oxia-coord` | The core: the cluster that the coordinator manages while it leads, with a controller for each shard, its elections and splits, and for each data server, the rounds that even the shards out, and the calls to the data servers. |
+| `oxia-coord-ctl` | The core: the cluster that the coordinator manages while it leads, with a controller for each shard, its elections and splits, and for each data server, the rounds that even the shards out, and the calls to the data servers. |
 | `oxia-coord-reconciler` | The reconciler, as Go's `reconciler` beside its runtime: it applies the configuration to the cluster as the coordinator starts to lead, then on each change, through the public methods of `Cluster`. |
 | `oxia-coord-slot` | The slot of the coordinator (§5.2), its two ports and what serves on them: the admin and health services, and the leadership, which makes the cluster and its reconciler while the coordinator leads, and closes the reconciler first. |
 | `oxia-coord-server` | `Coordinator`, from its configuration to the close of its slot, with the provider of the metadata that its configuration names. |
 
-The dependencies go one way: `oxia-coord-config`, `oxia-coord-metadata` and `oxia-coord-balancer` at the bottom, `oxia-coord` on them, `oxia-coord-reconciler` on `oxia-coord`, `oxia-coord-slot` on both, and `oxia-coord-server` on all, as `oxia-slot` and `oxia-server` are for the data server.
+The dependencies go one way: `oxia-coord-config`, `oxia-coord-metadata` and `oxia-coord-balancer` at the bottom, `oxia-coord-ctl` on them, `oxia-coord-reconciler` on `oxia-coord-ctl`, `oxia-coord-slot` on both, and `oxia-coord-server` on all, as `oxia-slot` and `oxia-server` are for the data server.
 
 `Coordinator` has the life of the data server's `DataServer`, by the same trait,
 `Lifecycle`: it is made from a context and a configuration, its `bootstrap` lasts until

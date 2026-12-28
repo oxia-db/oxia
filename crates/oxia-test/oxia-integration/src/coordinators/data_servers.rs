@@ -16,8 +16,8 @@
 
 use std::sync::Arc;
 
-use oxia_coord::error::CoordinatorError;
-use oxia_coord::rpc::{
+use oxia_coord_ctl::error::CtlError;
+use oxia_coord_ctl::rpc::{
     CoordinationProvider, GrpcAssignmentsStream, GrpcCoordinationProvider, GrpcHealthWatch,
 };
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
@@ -60,8 +60,8 @@ impl RecordedCalls {
         server: &DataServerIdentity,
         shard: i64,
         term: i64,
-        answer: impl Future<Output = Result<T, CoordinatorError>>,
-    ) -> Result<T, CoordinatorError> {
+        answer: impl Future<Output = Result<T, CtlError>>,
+    ) -> Result<T, CtlError> {
         let call = Call {
             coordinator: self.coordinator,
             leadership: self.leadership,
@@ -86,7 +86,7 @@ impl CoordinationProvider for RecordedCalls {
     async fn push_shard_assignments(
         &self,
         server: &DataServerIdentity,
-    ) -> Result<GrpcAssignmentsStream, CoordinatorError> {
+    ) -> Result<GrpcAssignmentsStream, CtlError> {
         self.calls.push_shard_assignments(server).await
     }
 
@@ -94,7 +94,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &NewTermRequest,
-    ) -> Result<NewTermResponse, CoordinatorError> {
+    ) -> Result<NewTermResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.new_term(server, request);
         self.call(Method::NewTerm, server, shard, term, answer)
@@ -105,7 +105,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &BecomeLeaderRequest,
-    ) -> Result<BecomeLeaderResponse, CoordinatorError> {
+    ) -> Result<BecomeLeaderResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.become_leader(server, request);
         self.call(Method::BecomeLeader, server, shard, term, answer)
@@ -116,7 +116,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &AddFollowerRequest,
-    ) -> Result<AddFollowerResponse, CoordinatorError> {
+    ) -> Result<AddFollowerResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.add_follower(server, request);
         self.call(Method::AddFollower, server, shard, term, answer)
@@ -127,7 +127,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &GetStatusRequest,
-    ) -> Result<GetStatusResponse, CoordinatorError> {
+    ) -> Result<GetStatusResponse, CtlError> {
         let answer = self.calls.get_status(server, request);
         self.call(Method::GetStatus, server, request.shard, -1, answer)
             .await
@@ -137,7 +137,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &DeleteShardRequest,
-    ) -> Result<DeleteShardResponse, CoordinatorError> {
+    ) -> Result<DeleteShardResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.delete_shard(server, request);
         self.call(Method::DeleteShard, server, shard, term, answer)
@@ -148,7 +148,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &HandshakeRequest,
-    ) -> Result<HandshakeResponse, CoordinatorError> {
+    ) -> Result<HandshakeResponse, CtlError> {
         self.calls.handshake(server, request).await
     }
 
@@ -156,7 +156,7 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &RemoveObserverRequest,
-    ) -> Result<RemoveObserverResponse, CoordinatorError> {
+    ) -> Result<RemoveObserverResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.remove_observer(server, request);
         self.call(Method::RemoveObserver, server, shard, term, answer)
@@ -167,24 +167,18 @@ impl CoordinationProvider for RecordedCalls {
         &self,
         server: &DataServerIdentity,
         request: &FreezeShardRequest,
-    ) -> Result<FreezeShardResponse, CoordinatorError> {
+    ) -> Result<FreezeShardResponse, CtlError> {
         let (shard, term) = (request.shard, request.term);
         let answer = self.calls.freeze_shard(server, request);
         self.call(Method::FreezeShard, server, shard, term, answer)
             .await
     }
 
-    async fn check_health(
-        &self,
-        server: &DataServerIdentity,
-    ) -> Result<ServingStatus, CoordinatorError> {
+    async fn check_health(&self, server: &DataServerIdentity) -> Result<ServingStatus, CtlError> {
         self.calls.check_health(server).await
     }
 
-    async fn watch_health(
-        &self,
-        server: &DataServerIdentity,
-    ) -> Result<GrpcHealthWatch, CoordinatorError> {
+    async fn watch_health(&self, server: &DataServerIdentity) -> Result<GrpcHealthWatch, CtlError> {
         self.calls.watch_health(server).await
     }
 

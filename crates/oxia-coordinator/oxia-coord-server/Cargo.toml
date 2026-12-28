@@ -25,8 +25,8 @@ publish.workspace = true
 [dependencies]
 grpc-compio.workspace = true
 oxia-async.workspace = true
-oxia-coord.workspace = true
 oxia-coord-config.workspace = true
+oxia-coord-ctl.workspace = true
 oxia-coord-metadata.workspace = true
 oxia-coord-slot.workspace = true
 oxia-lifecycle.workspace = true
@@ -43,7 +43,7 @@ bytes.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true
 oxia-auth.workspace = true
-oxia-coord = { workspace = true, features = ["test-util"] }
+oxia-coord-ctl = { workspace = true, features = ["test-util"] }
 oxia-coord-slot = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 oxia-proto.workspace = true

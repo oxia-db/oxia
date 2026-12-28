@@ -13,9 +13,9 @@
 // limitations under the License.
 //! The namespaces, as the configuration has them.
 
-use oxia_coord::error::CoordinatorError;
-use oxia_coord::rpc::CoordinationProvider;
 use oxia_coord_balancer::{ClusterStats, place};
+use oxia_coord_ctl::error::CtlError;
+use oxia_coord_ctl::rpc::CoordinationProvider;
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{
@@ -80,7 +80,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
         &self,
         config: &ClusterConfiguration,
         namespace: &Namespace,
-    ) -> Result<(), CoordinatorError> {
+    ) -> Result<(), CtlError> {
         let name = &namespace.name;
         let mut status = self.metadata.status().await?;
         if !status.namespaces.contains_key(name) {
@@ -136,7 +136,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
         let mut shards = stored.shards.values();
         if shards.any(|shard| shard.status == ShardStatus::Deleting) {
             // It left the configuration, and came back before its shards were gone
-            return Err(CoordinatorError::NamespaceDeleting(name.clone()));
+            return Err(CtlError::NamespaceDeleting(name.clone()));
         }
         Ok(())
     }
