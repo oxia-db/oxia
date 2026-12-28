@@ -124,7 +124,16 @@ What follows for the Rust coordinator:
 A fourth, in memory, is for tests and Maelstrom.
 
 - **File.** Simple to match, and the lock is the same kind on both sides, an `flock`,
-  so a Go and a Rust coordinator exclude each other on one directory.
+  so a Go and a Rust coordinator exclude each other on one directory. It is why a write
+  can't put a new file in place by a rename: nobody would have locked that one. Go's plain
+  overwrite loses the document if the coordinator crashes in the middle. The Rust provider
+  writes and syncs a copy beside the file first, `cluster-status.json.new`, and removes it
+  once the file is written and synced. The next Rust coordinator that leads ends a write
+  that was cut, if the file has only the beginning of the copy. Go ignores the copy, so it
+  still finds the file empty if it takes over right after such a crash. The configuration is
+  written the same way, so the coordinator has to be able to write in its directory, and not
+  only the file. The version changes with the content, whoever wrote it, so a store never
+  writes over what an operator did since.
 - **ConfigMap.** The calls are few: get, create, apply and watch one ConfigMap, and get,
   create and update one Lease. The Rust coordinator makes them as plain HTTP calls, to
   start with (D29, §6.1). The Lease has to be taken and renewed by client-go's rules,
@@ -315,7 +324,7 @@ that open from then on.
 | Part | What it takes |
 |---|---|
 | The documents | A YAML reader with YAML 1.1's rules, which gives Go's values for every document Go accepts and may accept more (D30). protobuf's JSON mapping for the messages of `metadata.proto`. A writer whose output the Go reader takes back unchanged. Golden documents written by Go, and read by Go after Rust wrote them, from phase 0. |
-| The file provider | Small. The same `flock`, the same plain overwrite. |
+| The file provider | Small. The same `flock`, and an overwrite of the same file, with a copy beside it (§3.2). |
 | The ConfigMap provider | Plain HTTP calls to the API server, on compio, with no Kubernetes client library, to start with (D29). What they have to cover is below the table. |
 | The raft provider | §4. |
 | The RPC client to data servers | The `rpc` module's client side, which the data server already needs for replication. |

@@ -29,10 +29,13 @@ getrandom.workspace = true
 http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true
+oxia-file.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
+# The files of the documents: their reads, writes and syncs, on compio, as those of the data server
+roble.workspace = true
 serde.workspace = true
 serde-saphyr = { workspace = true, features = ["serialize"] }
 serde_json.workspace = true
@@ -45,6 +48,9 @@ tracing.workspace = true
 [target.'cfg(not(compio_sim))'.dependencies]
 cyper = { workspace = true, features = ["stream"] }
 futures-util.workspace = true
+
+[dev-dependencies]
+roble = { workspace = true, features = ["sim"] }
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`). The rest is for the
