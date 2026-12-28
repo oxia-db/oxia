@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The status: its snapshot, and its take-over from the last leader.
+//! The status: its snapshot, and its changes, which are stored in groups.
 
+use std::fmt::Debug;
 use std::rc::Rc;
 
+use oxia_async::{Promise, Resolver, promise};
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use tracing::info;
+use tracing::{error, info};
 
 use super::Metadata;
 use super::instance_id::new_instance_id;
@@ -28,11 +30,111 @@ use crate::{MetadataProvider, Version, Versioned};
 #[path = "../test/metadata/status.rs"]
 mod tests;
 
-/// The status, as far as it is known.
+/// What a change did to what it got, with what it returns to its caller.
+#[derive(Debug)]
+pub enum Outcome<T> {
+    /// It is to be stored.
+    Changed(T),
+    /// There is nothing to store. What the change did all the same is lost.
+    Unchanged(T),
+}
+
+/// The status, and the changes that are being stored.
+///
+/// A store writes the whole document, and an election makes two changes, so the changes that come while a
+/// store is under way go together in the next one.
 #[derive(Debug, Default)]
 pub(super) struct Status {
     /// As it is stored. None until it is loaded, and again after a store that failed.
     stored: Option<Versioned<Rc<ClusterStatus>>>,
+    /// The changes of the store that is under way.
+    storing: Option<Group>,
+    /// The changes since, made on top of those.
+    next: Option<Group>,
+}
+
+/// Changes that are stored together.
+#[derive(Debug)]
+struct Group {
+    /// With all of them.
+    status: Rc<ClusterStatus>,
+    /// Those that wait for the store, one at least.
+    waiting: Vec<Resolver<Result<(), MetadataError>>>,
+}
+
+impl Status {
+    /// Makes `change` on the copy that the next store has, and returns what it returns, with the end of the
+    /// last store that this relies on, if one is yet to end.
+    ///
+    /// `stored` is the status as it is stored.
+    fn change<T>(
+        &mut self,
+        stored: Rc<ClusterStatus>,
+        change: impl FnOnce(&mut ClusterStatus) -> Outcome<T>,
+    ) -> (T, Option<Promise<Result<(), MetadataError>>>) {
+        let has_next = self.next.is_some();
+        let mut next = self.next.take().unwrap_or_else(|| Group {
+            status: self
+                .storing
+                .as_ref()
+                .map_or(stored, |group| Rc::clone(&group.status)),
+            waiting: Vec::new(),
+        });
+        let (value, is_changed) = match change(Rc::make_mut(&mut next.status)) {
+            Outcome::Changed(value) => (value, true),
+            Outcome::Unchanged(value) => (value, false),
+        };
+        if has_next || is_changed {
+            self.next = Some(next);
+        }
+        // Also a change that did nothing: it saw what the others did, which may never be stored
+        (value, self.last_end())
+    }
+
+    /// The end of the last store that is known to come, if one is yet to end.
+    fn last_end(&mut self) -> Option<Promise<Result<(), MetadataError>>> {
+        let group = self.next.as_mut().or(self.storing.as_mut())?;
+        let (resolver, end) = promise();
+        group.waiting.push(resolver);
+        Some(end)
+    }
+
+    /// Makes the next group the one that is being stored, unless one is already, and returns its status.
+    fn start_store(&mut self) -> Option<Rc<ClusterStatus>> {
+        if self.storing.is_some() {
+            return None;
+        }
+        self.storing = self.next.take();
+        self.storing.as_ref().map(|group| Rc::clone(&group.status))
+    }
+
+    /// Ends the store that is under way.
+    fn end_store(&mut self, result: Result<Version, MetadataError>) {
+        let Some(group) = self.storing.take() else {
+            // coverage-ignore: the only one that ends a store is the task that has it
+            return;
+        };
+        let (waiting, result) = match result {
+            Ok(version) => {
+                self.stored = Some(Versioned {
+                    document: group.status,
+                    version,
+                });
+                (group.waiting, Ok(()))
+            }
+            Err(error) => {
+                // It may be stored all the same, so the next read loads it. The changes since were made on
+                // top of what isn't there
+                self.stored = None;
+                let next = self.next.take().map(|group| group.waiting);
+                let waiting = group.waiting.into_iter().chain(next.into_iter().flatten());
+                (waiting.collect(), Err(error))
+            }
+        };
+        for resolver in waiting {
+            resolver.resolve(result.clone());
+        }
+    }
 }
 
 impl<P: MetadataProvider> Metadata<P> {
@@ -59,6 +161,12 @@ impl<P: MetadataProvider> Metadata<P> {
     /// is no configuration.
     pub(super) async fn take_over_status(self: Rc<Self>) -> Result<(), MetadataError> {
         let _turn = self.status_turn.lock().await;
+        // One of an earlier leadership of this coordinator, which could end after the load
+        let end = self.status.borrow_mut().last_end();
+        if let Some(end) = end {
+            // Its changes hear of the error
+            let _ = end.await;
+        }
         loop {
             self.status.borrow_mut().stored = None;
             let Versioned {
@@ -104,5 +212,72 @@ impl<P: MetadataProvider> Metadata<P> {
         };
         self.status.borrow_mut().stored = Some(stored.clone());
         Ok(stored)
+    }
+
+    /// Makes `change` on the status, and returns what it returns once it is stored, with the changes that
+    /// came while another store was under way. A caller that goes away doesn't stop it.
+    ///
+    /// The changes are made in the order in which they come, each on what the ones before it left. One that
+    /// changes nothing leaves the status as it got it.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is known to be stored: the coordinator doesn't lead, the status can't be loaded, or a store
+    /// failed that had this change, or one before it.
+    pub(super) async fn change_status<T>(
+        self: &Rc<Self>,
+        change: impl FnOnce(&mut ClusterStatus) -> Outcome<T>,
+    ) -> Result<T, MetadataError> {
+        let (value, end) = {
+            let _turn = self.status_turn.lock().await;
+            self.check_leadership()?;
+            let stored = self.stored_status().await?;
+            let mut status = self.status.borrow_mut();
+            let (value, end) = status.change(stored.document, change);
+            if let Some(group) = status.start_store() {
+                let metadata = Rc::clone(self);
+                self.tasks
+                    .spawn(metadata.store_changes(group, stored.version));
+            }
+            (value, end)
+        };
+        if let Some(end) = end {
+            end.await.unwrap_or(Err(MetadataError::Closed))?;
+        }
+        Ok(value)
+    }
+
+    /// Stores `status` in place of the one with `version`, then the changes that came meanwhile, until there
+    /// are none.
+    ///
+    /// Someone else can have stored it since, such as a coordinator of Go that hasn't heard that it lost the
+    /// leadership: it loads the status right before each store. What the cluster knows is wrong then, and it says
+    /// so by the end of the [leadership](Self::leadership_lost), before anyone can change what is there now.
+    async fn store_changes(self: Rc<Self>, mut status: Rc<ClusterStatus>, mut version: Version) {
+        // Not the one that may come before the store of an earlier leadership ends
+        let leadership = self.leadership.borrow().clone();
+        loop {
+            let result = match self.check_leadership() {
+                Ok(()) => self.store(&*status, &version).await,
+                Err(error) => Err(error),
+            };
+            if matches!(result, Err(MetadataError::VersionOutdated(_)))
+                && !leadership.is_cancelled()
+            {
+                error!(
+                    "Someone else stored the status while this coordinator leads: it takes it over again"
+                );
+                leadership.cancel();
+            }
+            if let Ok(stored) = &result {
+                version = stored.clone();
+            }
+            let mut state = self.status.borrow_mut();
+            state.end_store(result);
+            match state.start_store() {
+                Some(next) => status = next,
+                None => return,
+            }
+        }
     }
 }

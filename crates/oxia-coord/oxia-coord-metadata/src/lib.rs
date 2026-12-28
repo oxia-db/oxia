@@ -16,8 +16,8 @@
 //! Go: the cluster configuration, which the operators maintain, and the cluster status, which only the
 //! coordinator that leads writes.
 //!
-//! [`Metadata`] is what the coordinator uses. It reads them through a [`MetadataProvider`], which keeps
-//! them, and says which coordinator leads.
+//! [`Metadata`] is what the coordinator uses. It reads and changes the documents through a
+//! [`MetadataProvider`], which keeps them, and says which coordinator leads.
 
 mod document;
 pub mod error;
@@ -38,7 +38,7 @@ mod metadata;
 
 pub use self::document::{Document, DocumentKind, Version, Versioned};
 pub use self::memory::{MemoryProvider, MemoryStore};
-pub use self::metadata::Metadata;
+pub use self::metadata::{Metadata, Outcome};
 
 use self::error::MetadataError;
 

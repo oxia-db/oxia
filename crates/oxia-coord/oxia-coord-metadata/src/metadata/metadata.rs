@@ -33,9 +33,11 @@ mod tests;
 
 /// The documents of the coordinator, on the provider that keeps them, as Go's `Metadata`.
 ///
-/// A read gives a snapshot, [`status`](Self::status) or [`config`](Self::config), which a change replaces
-/// and never modifies. It is loaded when there is none: at first, and after a store that failed, which may
-/// have been applied all the same.
+/// - **Reads** give a snapshot, [`status`](Self::status) or [`config`](Self::config), which a change
+///   replaces and never modifies. It is loaded when there is none: at first, and after a store that
+///   failed, which may have been applied all the same.
+/// - **Changes** are methods, and only the coordinator that leads makes them. They return their error
+///   without a retry: the caller decides on it.
 ///
 /// It ends by its [`close`](Self::close).
 #[derive(Debug)]
@@ -44,8 +46,8 @@ pub struct Metadata<P: MetadataProvider> {
     name: String,
     pub(super) provider: P,
     pub(super) tasks: Tasks,
-    /// Cancelled once this coordinator doesn't lead, as before it leads.
-    leadership: RefCell<CancellationToken>,
+    /// Cancelled once this coordinator doesn't lead, as before it leads, or someone else stored the status.
+    pub(super) leadership: RefCell<CancellationToken>,
 
     pub(super) status: RefCell<Status>,
     /// The turn of those that load the status, or change it.
@@ -136,8 +138,9 @@ impl<P: MetadataProvider> Metadata<P> {
         });
     }
 
-    /// Waits until this coordinator, which leads, no longer does, or closes. It can
-    /// [lead](Self::become_leader) again.
+    /// Waits until this coordinator, which leads, no longer does, or closes, or until someone else has stored the
+    /// status: what the caller knows of it is wrong then. The changes fail from then on, until the coordinator
+    /// [leads](Self::become_leader) again, which it does at once if it is still the one that does.
     pub async fn leadership_lost(&self) {
         let leadership = self.leadership.borrow().clone();
         leadership.cancelled().await;
@@ -149,7 +152,8 @@ impl<P: MetadataProvider> Metadata<P> {
         self.provider.leader()
     }
 
-    /// Ends: it waits for the store that is under way, then gives up the leadership.
+    /// Ends: it waits for the store that is under way, and fails the changes that wait for the next one. It
+    /// gives up the leadership.
     pub async fn close(&self) {
         self.tasks.close().await;
         self.provider.close().await;

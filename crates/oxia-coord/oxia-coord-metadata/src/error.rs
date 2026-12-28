@@ -13,6 +13,8 @@
 // limitations under the License.
 //! The error of the metadata.
 
+use oxia_proto::io::oxia::proto::v1::DataServerState;
+
 use crate::DocumentKind;
 
 /// Why the metadata can't be read, or changed.
@@ -45,6 +47,31 @@ pub enum MetadataError {
         "the cluster configuration is missing, but the cluster status has namespaces: restore the configuration"
     )]
     ConfigurationMissing,
+    /// There is a namespace of this name already.
+    #[error("namespace {0:?} already exists")]
+    NamespaceExists(String),
+    /// There is no namespace of this name.
+    #[error("namespace {0:?} not found")]
+    NamespaceMissing(String),
+    /// The namespace has no such shard.
+    #[error("shard {id} of namespace {namespace:?} not found")]
+    ShardMissing {
+        /// The namespace.
+        namespace: String,
+        /// The id of the shard.
+        id: i64,
+    },
+    /// There is no data server of this name.
+    #[error("data server {0:?} not found")]
+    DataServerMissing(String),
+    /// The status of a data server is removed once it is drained only.
+    #[error("data server {name:?} is {state:?}")]
+    DataServerNotDrained {
+        /// The name of the data server.
+        name: String,
+        /// What it is.
+        state: DataServerState,
+    },
     /// The metadata closes.
     #[error("the metadata is closed")]
     Closed,

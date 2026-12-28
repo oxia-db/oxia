@@ -19,8 +19,10 @@ mod config;
 mod instance_id;
 mod metadata;
 mod status;
+mod status_changes;
 
 pub use self::metadata::Metadata;
+pub use self::status::Outcome;
 
 #[cfg(test)]
 #[path = "../test/metadata/mod.rs"]
