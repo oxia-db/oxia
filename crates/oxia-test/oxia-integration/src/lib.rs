@@ -36,6 +36,8 @@ mod fs;
 #[cfg(compio_sim)]
 mod history;
 #[cfg(compio_sim)]
+mod host;
+#[cfg(compio_sim)]
 mod join;
 #[cfg(compio_sim)]
 mod metrics;
