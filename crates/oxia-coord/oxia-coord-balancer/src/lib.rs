@@ -14,5 +14,23 @@
 
 //! How the coordinator places the shards on the data servers, and evens them out, as
 //! `oxiad/coordinator/scheduler` is in Go.
+//!
+//! The crate is pure: it reads a [`ClusterStats`], a snapshot of the cluster, and says what to do. It
+//! changes nothing in the cluster, and the same snapshot always has the same answer.
+//!
+//! # A new shard
+//!
+//! [`place`] picks its ensemble, on the data servers with the fewest replicas.
 
+mod anti_affinity;
+pub mod error;
+mod place;
 mod plan;
+mod stats;
+
+pub use self::place::place;
+pub use self::stats::{ClusterStats, DataServerStats, NamespaceStats, ShardStats};
+
+#[cfg(test)]
+#[path = "test/lib/mod.rs"]
+mod tests;
