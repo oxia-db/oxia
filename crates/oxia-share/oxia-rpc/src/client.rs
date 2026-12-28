@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use grpc_compio::Request;
@@ -33,8 +33,11 @@ use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use grpc_compio::metadata::MetadataMap;
 use http::HeaderMap;
 use http::uri::Authority;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_error::{Code, Status};
 use oxia_metrics::grpc::GoMetrics;
+use oxia_proto::grpc::health::v1::HealthCheckRequest;
+use oxia_proto::services::health::health_client::HealthClient;
 use oxia_tls::ClientTlsConfig;
 
 use crate::grpc::{
@@ -75,6 +78,14 @@ const MAX_REDIAL_DELAY: Duration = Duration::from_secs(1);
 /// How many times longer each wait is than the one before, as gRPC's.
 const REDIAL_MULTIPLIER: f64 = 1.6;
 
+/// How often a pool checks that the server of a channel answers, and how long its answer may take:
+/// Go's `defaultConnectionHealthInterval` and `defaultConnectionHealthPingTimeout`.
+const CHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many checks in a row may fail before the pool drops the channel, which ends every call on it:
+/// Go's `connectionHealthFailureThreshold`. A server that is only busy misses one.
+const MAX_FAILED_CHECKS: u32 = 3;
+
 const USER_AGENT: &str = concat!("grpc-rust-oxia/", env!("CARGO_PKG_VERSION"));
 
 /// Gives the headers that a pool adds to each of its calls: it is asked again
@@ -95,15 +106,24 @@ pub type HeadersOf = Rc<dyn Fn() -> Vec<(&'static str, String)>>;
 /// [without the checks](Self::without_health_checks) leaves the health to its
 /// user.
 ///
+/// Neither the watch nor HTTP/2's pings find a connection that answers the pings, but no call, as one
+/// that a proxy keeps open once the server it led to is gone. So a pool of either kind also calls each
+/// server every 10 s, as Go's, and drops the channel once three calls in a row have failed: the calls
+/// that are left on it end with `Cancelled`, and the next [`client`](Self::client) of the target dials
+/// again.
+///
 /// Dropped, the pool closes, as with [`close`](Self::close).
 pub struct ClientPool {
     /// Ordered by target, and not hashed: shutting them down wakes their tasks
     /// in this order, which a simulation must replay.
-    channels: RefCell<BTreeMap<String, Channel>>,
+    channels: Rc<RefCell<BTreeMap<String, Channel>>>,
     tls: Option<ClientTlsConfig>,
     headers: Option<HeadersOf>,
     /// Whether a channel watches the health of its server.
     checks_health: bool,
+    check_interval: Duration,
+    /// The checks of the channels, one task for each.
+    checks: Tasks,
 }
 
 impl fmt::Debug for ClientPool {
@@ -120,10 +140,12 @@ impl ClientPool {
     #[must_use]
     pub fn new(tls: Option<ClientTlsConfig>, headers: Option<HeadersOf>) -> Self {
         ClientPool {
-            channels: RefCell::default(),
+            channels: Rc::default(),
             tls,
             headers,
             checks_health: true,
+            check_interval: CHECK_INTERVAL,
+            checks: Tasks::new(CancellationToken::new()),
         }
     }
 
@@ -137,6 +159,8 @@ impl ClientPool {
     }
 
     /// The client of `target`, on the connection that the pool keeps to it: nothing is dialed here.
+    /// It is for the calls to make now: later ones ask for another, as the pool may have dropped this
+    /// one's connection.
     ///
     /// The target is `host:port`, or `tls://host:port` for the system's TLS without one of the
     /// pool's own.
@@ -157,6 +181,7 @@ impl ClientPool {
                     Channel::from_endpoint(endpoint)
                 };
                 channels.insert(target.to_owned(), channel.clone());
+                self.drop_once_unanswered(target.to_owned(), channel.clone());
                 channel
             }
         };
@@ -166,9 +191,23 @@ impl ClientPool {
         })
     }
 
+    /// Starts the checks of `channel`, which drop it from the pool, and shut it down, once they fail.
+    fn drop_once_unanswered(&self, target: String, channel: Channel) {
+        let (ctx, interval) = (self.checks.ctx().clone(), self.check_interval);
+        let channels = Rc::clone(&self.channels);
+        self.checks.spawn(async move {
+            let unanswered = until_unanswered(&target, &channel, interval);
+            if ctx.run_until_cancelled(unanswered).await.is_some() {
+                channels.borrow_mut().remove(&target);
+                channel.shutdown();
+            }
+        });
+    }
+
     /// Shuts the channels down: the calls of their clients end with
     /// `Cancelled`, as do those that come after.
     pub fn close(&self) {
+        self.checks.ctx().cancel();
         for channel in self.channels.take().into_values() {
             channel.shutdown();
         }
@@ -178,6 +217,27 @@ impl ClientPool {
 impl Drop for ClientPool {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Calls the health service of `target` on `channel` every `interval`, as Go's `healthCheckLoop`, until
+/// [`MAX_FAILED_CHECKS`] calls in a row have failed. Any answer will do, such as that the server doesn't
+/// serve, or that it has no health service: whether it serves is for the watch, or the user of the pool.
+async fn until_unanswered(target: &str, channel: &Channel, interval: Duration) {
+    let health = HealthClient::new(Client::new(channel.clone()));
+    let (mut checked, mut failures) = (Instant::now(), 0);
+    while failures < MAX_FAILED_CHECKS {
+        oxia_rt::sleep_until(checked + interval).await;
+        checked = Instant::now();
+        let mut request = Request::new(HealthCheckRequest::default());
+        request.set_timeout(interval);
+        match health.check(request).await {
+            Err(error) if error.code() != Code::Unimplemented => {
+                failures += 1;
+                tracing::warn!(%target, consecutive_failures = failures, %error, "Connection health ping failed");
+            }
+            _ => failures = 0,
+        }
     }
 }
 

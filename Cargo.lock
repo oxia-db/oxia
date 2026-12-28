@@ -3156,6 +3156,7 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-async",
  "oxia-auth",
  "oxia-error",
  "oxia-metrics",
@@ -3167,6 +3168,7 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

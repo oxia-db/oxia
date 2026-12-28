@@ -472,7 +472,9 @@ They share one connection per data server, of the same pool as the replication's
 difference: this pool doesn't watch the health of the server, and never holds a call back
 for it. The coordinator is the one who judges it, and it tells a server that closes
 (`NOT_SERVING`, so its shards get other leaders at once) from one that is only slow (three
-probes in a row).
+probes in a row). Both pools drop a connection on which the server answers no call
+([compatibility](4-compatibility.md) §1), without which the probes would never reach a
+server that is well behind it.
 
 ### 5.8 Kubernetes, over plain HTTP
 

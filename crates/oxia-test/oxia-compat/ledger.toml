@@ -291,16 +291,16 @@ TestVtprotoCodecMarshalReturnsSerializationError = { not_applicable = "Encoding 
 
 ["common/rpc"]
 TestClientPool_RemovesConnectionAfterHealthFailure = { ported = "oxia_rpc::client::tests::test_client_pool_watches_the_health" }
-TestClientPool_RemovesConnectionWhenHealthPingHangs = { not_applicable = "grpc-compio watches the health of the server on one stream, where Go's pool pings it: no ping can hang, and the keep-alive finds a connection that is dead." }
-TestClientPool_KeepsConnectionOnTransientHealthFailures = { not_applicable = "grpc-compio watches the health of the server on one stream, where Go's pool pings it: no ping can fail. A watch that ends is opened again." }
-TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures = { not_applicable = "grpc-compio watches the health of the server on one stream, where Go's pool pings it: no pings can fail in a row." }
+TestClientPool_RemovesConnectionWhenHealthPingHangs = { ported = "oxia_rpc::client::tests::test_client_pool_drops_a_connection_that_answers_no_call" }
+TestClientPool_KeepsConnectionOnTransientHealthFailures = { ported = "oxia_rpc::client::tests::test_client_pool_drops_a_connection_after_consecutive_failures" }
+TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures = { ported = "oxia_rpc::client::tests::test_client_pool_drops_a_connection_after_consecutive_failures" }
 TestClientPool_KeepsConnectionWhenHealthIsServing = { ported = "oxia_rpc::client::tests::test_client_pool_watches_the_health" }
 TestClientPool_KeepsConnectionWhenHealthCheckIsUnsupported = { ported = "oxia_rpc::client::tests::test_client_invoke" }
 TestClientPoolGetRpcReturnsConnectionError = { not_applicable = "Go fails the dial when the call credentials require TLS and the connection has none. The data server's pools have no call credentials (Go passes none, and the Rust ClientPool takes none): the authentication of the calls of a client is the coordinator's and the clients', phase 5. test_client_pool_refuses_malformed_targets checks the targets that the pool refuses." }
 TestClientPoolGetRpcReusesConnection = { not_applicable = "grpc-compio's channel dials and keeps the connection. The pool keeps one channel for each target." }
 TestClientPoolCloseIgnoresConnectionCloseError = { not_applicable = "Closing a connection can't fail in Rust: the shutdown of a channel returns nothing. test_client_pool_close_ends_the_calls checks the close." }
-TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { not_applicable = "The pool removes no connection: a channel dials again once its server is back, which test_client_reconnects_to_a_restarted_server checks." }
-TestClientPoolRemoveConnectionKeepsOtherTargets = { not_applicable = "As TestClientPoolRemoveConnectionIgnoresConnectionCloseError: the pool removes no connection." }
+TestClientPoolRemoveConnectionIgnoresConnectionCloseError = { not_applicable = "As TestClientPoolCloseIgnoresConnectionCloseError: the shutdown of a channel that the pool drops returns nothing." }
+TestClientPoolRemoveConnectionKeepsOtherTargets = { ported = "oxia_rpc::client::tests::test_client_pool_drops_a_connection_that_answers_no_call" }
 TestConnectionReconnectsToNewAddressOfRestartedServer = { ported = "oxia-test/oxia-integration tests/connections.rs::test_connection_reconnects_to_new_address_of_restarted_server" }
 TestConnectionDialsNameOfTLSTarget = { not_applicable = "grpc-compio dials the name of the target. test_grpc_server_start_serves_calls_over_tls checks a call over TLS." }
 TestConnectionReturnsClientError = { not_applicable = "As TestClientPoolGetRpcReturnsConnectionError: the data server's connections have no call credentials, so none can require TLS." }

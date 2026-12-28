@@ -25,7 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
     RangeScanResponse, ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus,
     WriteRequest, WriteResponse,
 };
-use oxia_rpc::client::{ClientPool, ClientStream};
+use oxia_rpc::client::{self, ClientPool, ClientStream, build_endpoint};
 
 use super::checks::wait_until;
 use super::cluster::Cluster;
@@ -170,25 +170,26 @@ impl<'c> Client<'c> {
     ///
     /// The status that the call ended with.
     pub async fn scan(&self, i: usize) -> Result<Vec<GetResponse>, Status> {
-        let stream = self.open_scan(&self.pool, i, Some(REQUEST_TIMEOUT));
+        let client = self.pooled(i)?;
+        let stream = self.open_scan(&client, Some(REQUEST_TIMEOUT));
         read_scan(&stream.await?).await
     }
 
     /// Opens a scan of the shard on server `i`, which the client doesn't read:
     /// the server sends no more than the windows of HTTP/2 take, 64 KiB, and
     /// stays in the middle of a scan of 10 MiB. It has a connection of its own, as
-    /// a stream that waits holds back the others of its connection, and no
-    /// deadline.
+    /// a stream that waits holds back the others of its connection, the checks of a
+    /// pool among them, and no deadline.
     ///
     /// # Errors
     ///
     /// The status that opening the call failed with.
     pub async fn stall_scan(&self, i: usize) -> Result<StalledScan, Status> {
-        let pool = ClientPool::new(None, None);
-        let stream = self.open_scan(&pool, i, None).await?;
+        let client = self.connect(i)?;
+        let stream = self.open_scan(&client, None).await?;
         Ok(StalledScan {
             stream,
-            _pool: pool,
+            _client: client,
         })
     }
 
@@ -230,12 +231,12 @@ impl<'c> Client<'c> {
             ("RangeScan", scan.encode_to_bytes()),
             ("GetNotifications", notifications.encode_to_bytes()),
         ] {
-            let pool = ClientPool::new(None, None);
-            let stream = self.open_encoded(&pool, i, method, request, None).await?;
+            let client = self.connect(i)?;
+            let stream = self.open_encoded(&client, method, request, None).await?;
             stalled.push(StalledRead {
                 method,
                 stream,
-                _pool: pool,
+                _client: client,
             });
         }
         Ok(stalled)
@@ -300,7 +301,8 @@ impl<'c> Client<'c> {
             include_internal_keys: true,
             ..ListRequest::default()
         };
-        let stream = self.open(&self.pool, i, "List", &request, Some(REQUEST_TIMEOUT));
+        let client = self.pooled(i)?;
+        let stream = self.open(&client, "List", &request, Some(REQUEST_TIMEOUT));
         let stream = stream.await?;
         let mut sessions = Vec::new();
         while let Some(message) = stream.message().await? {
@@ -332,45 +334,53 @@ impl<'c> Client<'c> {
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
-        let stream = self.open(&self.pool, i, method, request, Some(REQUEST_TIMEOUT));
+        let client = self.pooled(i)?;
+        let stream = self.open(&client, method, request, Some(REQUEST_TIMEOUT));
         let response = stream.await?.message().await?;
         response.ok_or_else(|| Status::new(Code::Internal, "no response"))
     }
 
+    /// The client of server `i` on the connection of the pool.
+    fn pooled(&self, i: usize) -> Result<client::Client, Status> {
+        self.pool.client(&self.cluster.public_address(i))
+    }
+
+    /// A client of server `i` on a connection of its own, which nothing checks.
+    fn connect(&self, i: usize) -> Result<client::Client, Status> {
+        let endpoint = build_endpoint(&self.cluster.public_address(i), None)?;
+        Ok(client::Client::new(endpoint.connect_lazy()))
+    }
+
     async fn open_scan(
         &self,
-        pool: &ClientPool,
-        i: usize,
+        client: &client::Client,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
         let request = RangeScanRequest {
             shard: Some(self.shard),
             ..RangeScanRequest::default()
         };
-        self.open(pool, i, "RangeScan", &request, timeout).await
+        self.open(client, "RangeScan", &request, timeout).await
     }
 
     async fn open(
         &self,
-        pool: &ClientPool,
-        i: usize,
+        client: &client::Client,
         method: &str,
         request: &impl Message,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
         let request = request.encode_to_bytes();
-        self.open_encoded(pool, i, method, request, timeout).await
+        self.open_encoded(client, method, request, timeout).await
     }
 
     async fn open_encoded(
         &self,
-        pool: &ClientPool,
-        i: usize,
+        client: &client::Client,
         method: &str,
         request: Bytes,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        let client = pool.client(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let stream = client.open(&method, HeaderMap::new(), timeout).await?;
         stream.send_last_message(request).await?;
@@ -390,7 +400,7 @@ impl std::fmt::Debug for Client<'_> {
 pub struct StalledScan {
     stream: ClientStream,
     /// Its connection, which closes with it.
-    _pool: ClientPool,
+    _client: client::Client,
 }
 
 impl StalledScan {
@@ -411,7 +421,7 @@ pub struct StalledRead {
     pub method: &'static str,
     stream: ClientStream,
     /// Its connection, which closes with it.
-    _pool: ClientPool,
+    _client: client::Client,
 }
 
 impl StalledRead {
