@@ -13,3 +13,9 @@
 // limitations under the License.
 
 //! The documents in memory, for the simulation, for Maelstrom and for tests.
+
+mod memory_provider;
+mod memory_store;
+
+pub use self::memory_provider::MemoryProvider;
+pub use self::memory_store::MemoryStore;

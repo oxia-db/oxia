@@ -15,6 +15,8 @@
 
 mod document;
 mod read;
+mod version;
 mod write;
 
 pub use self::document::{Document, DocumentKind};
+pub use self::version::{Version, Versioned};
