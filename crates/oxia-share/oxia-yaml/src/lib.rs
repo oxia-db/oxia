@@ -20,6 +20,6 @@ mod codec;
 mod duration;
 mod error;
 
-pub use self::codec::{fill_unset, null_as_default, read_yaml};
+pub use self::codec::{fill_unset, null_as_default, parse_yaml, read_file, read_yaml};
 pub use self::duration::Duration;
 pub use self::error::{CodecError, ParseDurationError};

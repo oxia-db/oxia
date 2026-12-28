@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
-
 use oxia_proto::io::oxia::proto::v1::ClusterStatus;
-use oxia_tls::tests::{Authority, TempDir};
 
 use super::*;
 use crate::tests::fixtures::NAME;
@@ -56,6 +53,8 @@ async fn test_configured_provider_in_memory() {
 #[cfg(not(compio_sim))]
 #[compio::test]
 async fn test_configured_provider_on_kubernetes() {
+    use oxia_tls::tests::{Authority, TempDir};
+
     let dir = TempDir::new("configured-provider");
     let server = ApiServer {
         address: "https://127.0.0.1:1".to_owned(),
@@ -78,7 +77,10 @@ async fn test_configured_provider_on_kubernetes() {
     assert_eq!(provider.leader(), None);
     // It doesn't lead
     provider.leadership_lost().await;
-    let changed = oxia_rt::timeout(Duration::from_millis(5), provider.config_changed());
+    let changed = oxia_rt::timeout(
+        std::time::Duration::from_millis(5),
+        provider.config_changed(),
+    );
     let _ = changed.await;
     let (led, ()) = tokio::join!(provider.become_leader(), async { ctx.cancel() });
     assert!(matches!(led, Err(MetadataError::Closed)), "{led:?}");
