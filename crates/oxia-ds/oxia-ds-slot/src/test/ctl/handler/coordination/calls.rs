@@ -26,6 +26,7 @@ use grpc_compio::server::{Slot, SlotContext};
 use grpc_compio::{BoxError, Request};
 use oxia_async::{CancellationToken, watch};
 use oxia_ds_config::Config;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, LeaderCount};
@@ -33,7 +34,6 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::FromWire;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use roble::sim::SimFs;
 
 use super::super::CtlService;
 use super::test_server::{CtlLogs, run};
@@ -344,13 +344,13 @@ async fn test_calls_of_a_shard_are_not_implemented() {
 }
 
 /// A ctl slot whose `MANIFEST` is on a disk that can wait.
-type SimCtl = CtlSlot<Director<SimFs, GrpcReplicationProvider>>;
+type SimCtl = CtlSlot<Director<DirFs, GrpcReplicationProvider>>;
 
 /// Two coordinators that bind the server to an instance of their own at once: the write of the
 /// `MANIFEST` of the first waits for the disk as the second comes.
 #[compio::test]
 async fn test_handshakes_bind_the_server_one_at_a_time() {
-    let fs = SimFs::new();
+    let fs = DirFs::default();
     let manifest = Manifest::open(fs.clone(), Path::new("db")).await.unwrap();
     fs.pause_at(1);
     let (ctx, config) = (CancellationToken::new(), Config::default().into());
@@ -371,7 +371,7 @@ async fn test_handshake_binds_the_server_once_its_coordinator_is_gone() {
     let (assignments, _latest) = watch();
     let ctl = Slot::new("ctl")
         .mailbox(move |_: SlotContext| async move {
-            let fs = SimFs::new();
+            let fs = DirFs::default();
             let manifest = Manifest::open(fs.clone(), Path::new("db")).await?;
             fs.pause_at(1);
             let (ctx, config) = (CancellationToken::new(), Config::default().into());

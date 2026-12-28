@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{fs, io};
 
+use crate::kvstore::tests::DirFs;
 use buffa::{EnumValue, Message, MessageView};
 use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
@@ -56,7 +57,6 @@ use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
-use roble::sim::SimFs;
 use roble::{DefaultEnv, Fs, Options, Wal};
 
 use super::inner::DELETE_RANGE_THRESHOLD;

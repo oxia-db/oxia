@@ -69,8 +69,7 @@ async fn the_calls_that_wait_start_in_their_order() {
         assert!(ended.borrow().is_empty(), "{ended:?}");
 
         drop(using);
-        // The disk of these tests renames no directory
-        converting.await.unwrap().unwrap_err();
+        converting.await.unwrap().unwrap();
         for call in calls {
             call.await.unwrap();
         }
@@ -248,9 +247,7 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         assert!(status.stats.is_none(), "it holds up the database");
 
         drop(reading);
-        // The disk of these tests renames no directory
-        let err = fencing.await.unwrap().unwrap_err();
-        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+        fencing.await.unwrap().unwrap();
         lc.close().await;
     })
     .await;

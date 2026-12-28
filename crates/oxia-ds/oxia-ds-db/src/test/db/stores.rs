@@ -14,9 +14,9 @@
 
 //! The stores of the tests of the internal keys: the sessions and the secondary indexes.
 
+use crate::kvstore::tests::DirFs;
 use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
-use roble::sim::SimFs;
 
 use super::{NAMESPACE, Stores, dump, text};
 use crate::kvstore::{Kv, WriteBatch};
@@ -33,7 +33,7 @@ pub(crate) enum Write {
 }
 
 /// Opens the store of `shard`, with `encoder`.
-pub(crate) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> {
+pub(crate) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<DirFs> {
     let factory = &stores.factory;
     factory
         .new_kv(NAMESPACE, shard, Some(encoder))
@@ -42,7 +42,7 @@ pub(crate) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<
 }
 
 /// Puts `records`, keys and values, in `kv`.
-pub(crate) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
+pub(crate) async fn put_records(kv: &Kv<DirFs>, records: &[(&[u8], &[u8])]) {
     let mut batch = kv.write_batch();
     for (key, value) in records {
         batch.put(key, value).unwrap();
@@ -53,8 +53,8 @@ pub(crate) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
 /// Asserts that `batch` holds `writes`, in their order: it holds the bytes of
 /// a batch of `kv` with these writes.
 pub(crate) fn assert_writes(
-    kv: &Kv<SimFs>,
-    batch: &WriteBatch<'_, SimFs>,
+    kv: &Kv<DirFs>,
+    batch: &WriteBatch<'_, DirFs>,
     writes: &[Write],
     context: &str,
 ) {
@@ -66,7 +66,7 @@ pub(crate) fn assert_writes(
         }
     }
     let summary =
-        |batch: &WriteBatch<'_, SimFs>| (batch.count(), batch.size(), batch.checksum(Checksum(0)));
+        |batch: &WriteBatch<'_, DirFs>| (batch.count(), batch.size(), batch.checksum(Checksum(0)));
     assert_eq!(summary(batch), summary(&expected), "{context}: {writes:?}");
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn assert_writes(
 /// simulated failure. Returns how many failed.
 pub(crate) async fn count_read_failures(
     stores: &Stores,
-    mut run: impl AsyncFnMut(&Kv<SimFs>) -> Result<(), DbError>,
+    mut run: impl AsyncFnMut(&Kv<DirFs>) -> Result<(), DbError>,
 ) -> usize {
     let mut failures = 0;
     let mut n = 0;
@@ -105,7 +105,7 @@ pub(crate) async fn count_read_failures(
 
 /// The keys of the records of `db`, as text, sorted: the regular ones, and
 /// those of the sessions and of the entries of the indexes.
-pub async fn keys(db: &Db<SimFs>) -> Vec<String> {
+pub async fn keys(db: &Db<DirFs>) -> Vec<String> {
     let kept = |key: &[u8]| {
         !key.starts_with(b"__oxia/")
             || key.starts_with(b"__oxia/session/")

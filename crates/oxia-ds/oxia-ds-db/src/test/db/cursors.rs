@@ -14,6 +14,7 @@
 
 use std::pin::pin;
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -21,7 +22,6 @@ use oxia_proto::io::oxia::proto::v1::{
     WriteRequest,
 };
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
@@ -274,7 +274,7 @@ async fn a_read_that_is_dropped_lets_the_database_close() {
 /// is empty, while the database closes.
 async fn assert_ends_dropped(
     stores: &Stores,
-    read: impl AsyncFn(DbReader<SimFs>) -> Result<Vec<String>, DbError>,
+    read: impl AsyncFn(DbReader<DirFs>) -> Result<Vec<String>, DbError>,
 ) {
     for n in 1.. {
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
@@ -360,7 +360,7 @@ async fn long_records(stores: &Stores) {
 }
 
 /// The keys of the records that the gets of `request` find, as text.
-async fn got(db: &DbReader<SimFs>, request: &ReadRequest) -> Result<Vec<String>, DbError> {
+async fn got(db: &DbReader<DirFs>, request: &ReadRequest) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
     let view = ReadRequestView::decode_view(&bytes).unwrap();
     let mut cursor = db.read(&view);
@@ -373,7 +373,7 @@ async fn got(db: &DbReader<SimFs>, request: &ReadRequest) -> Result<Vec<String>,
 
 /// The keys that `request` lists, as text.
 async fn listed(
-    db: &impl AsRef<DbReader<SimFs>>,
+    db: &impl AsRef<DbReader<DirFs>>,
     request: &ListRequest,
 ) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();
@@ -389,7 +389,7 @@ async fn listed(
 
 /// The keys of the records that `request` scans, as text.
 async fn scanned(
-    db: &impl AsRef<DbReader<SimFs>>,
+    db: &impl AsRef<DbReader<DirFs>>,
     request: &RangeScanRequest,
 ) -> Result<Vec<String>, DbError> {
     let bytes = request.encode_to_vec();

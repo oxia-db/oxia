@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::kvstore::tests::DirFs;
 use oxia_key::compare::Encoder;
 use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
@@ -20,7 +21,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
@@ -677,7 +677,7 @@ pub fn key_in_range(format: &str, hash_range: &HashRange) -> String {
         .expect("no key in range")
 }
 
-async fn put_storage_entry(db: &Db<SimFs>, key: &str, partition_key: Option<&str>) {
+async fn put_storage_entry(db: &Db<DirFs>, key: &str, partition_key: Option<&str>) {
     let entry = StorageEntry {
         value: b"v".to_vec(),
         partition_key: partition_key.map(|pk| pk.as_bytes().to_vec()),
@@ -686,12 +686,12 @@ async fn put_storage_entry(db: &Db<SimFs>, key: &str, partition_key: Option<&str
     put_record(db, key, &entry).await;
 }
 
-async fn put_record(db: &Db<SimFs>, key: &str, entry: &StorageEntry) {
+async fn put_record(db: &Db<DirFs>, key: &str, entry: &StorageEntry) {
     put_raw(db, key.as_bytes(), &entry.encode_to_vec()).await;
 }
 
 /// Puts the batch of notifications of `keys` at `offset`.
-pub async fn put_notification_batch(db: &Db<SimFs>, offset: i64, keys: &[&str]) {
+pub async fn put_notification_batch(db: &Db<DirFs>, offset: i64, keys: &[&str]) {
     let batch = NotificationBatch {
         offset,
         timestamp: 1000,
@@ -746,7 +746,7 @@ pub fn shadow_key(id: i64, key: &str) -> Vec<u8> {
 }
 
 /// The database of shard 1 on a cold factory, whose reads wait on the disk.
-async fn cold_db(stores: &Stores) -> Db<SimFs> {
+async fn cold_db(stores: &Stores) -> Db<DirFs> {
     let key_sorting = Some(Encoder::Hierarchical);
     open(&stores.cold_factory(), "default", 1, key_sorting).await
 }
@@ -769,7 +769,7 @@ fn delete_of(key: &str, partition_key: Option<&str>) -> DeleteRequest {
 }
 
 /// Filters `db`, which holds the data of a parent, to `hash_range`.
-async fn filter_db(db: &Db<SimFs>, hash_range: &HashRange) -> Result<(), DbError> {
+async fn filter_db(db: &Db<DirFs>, hash_range: &HashRange) -> Result<(), DbError> {
     filter_db_for_split(&db.reader.inner.kv, hash_range).await
 }
 

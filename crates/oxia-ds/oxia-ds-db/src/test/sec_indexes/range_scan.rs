@@ -14,12 +14,12 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, PutRequest, RangeScanRequest, RangeScanRequestView, Status, WriteRequest,
 };
-use roble::sim::SimFs;
 
 use super::*;
 use crate::sec_indexes::tests::*;
@@ -34,7 +34,7 @@ async fn test_secondary_indices_range_scan() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Hierarchical).await;
         write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
-        let scan = async |db: &Db<SimFs>, start, end| {
+        let scan = async |db: &Db<DirFs>, start, end| {
             let records = scan_index(db, &scan_request(Some("my-idx"), start, end, false)).await;
             scanned(&records)
         };

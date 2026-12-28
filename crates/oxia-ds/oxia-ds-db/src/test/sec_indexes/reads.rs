@@ -16,6 +16,7 @@
 
 use std::task::Poll;
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -24,7 +25,6 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::sec_indexes::{secondary_index_list, secondary_index_range_scan};
@@ -193,7 +193,7 @@ async fn test_secondary_index_reads_allocations() {
 /// failed run failed.
 async fn read_failures<T: PartialEq + std::fmt::Debug>(
     stores: &Stores,
-    mut read: impl AsyncFnMut(&Db<SimFs>) -> Result<T, (FailedAt, DbError)>,
+    mut read: impl AsyncFnMut(&Db<DirFs>) -> Result<T, (FailedAt, DbError)>,
 ) -> Vec<FailedAt> {
     let db = open_cold(stores).await;
     let expected = read(&db).await.unwrap();

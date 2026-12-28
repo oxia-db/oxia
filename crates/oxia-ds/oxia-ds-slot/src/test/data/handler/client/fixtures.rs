@@ -31,6 +31,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::Request;
 use http::HeaderMap;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{Logs, put, puts};
 use oxia_ds_shard::tests::{Env, Sd, new_director};
 use oxia_ds_shard::transport::GrpcReplicationProvider;
@@ -43,7 +44,6 @@ use oxia_proto::services::v1::oxia_client_server::{OxiaClient, OxiaClientServer}
 use oxia_rpc::client::ClientStream;
 use oxia_stream::{Replies, ReplyStream};
 use roble::Fs;
-use roble::sim::SimFs;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::data::handler::client::ClientService;
@@ -204,7 +204,7 @@ impl CallerEnd {
 
 /// The shard's end of a call to `method`, which has one request.
 pub(super) struct CallEnd {
-    service: TestService<SimFs>,
+    service: TestService<DirFs>,
     method: String,
     /// The request, which the transport read before the handler runs.
     request: Bytes,
@@ -308,7 +308,7 @@ pub(super) fn service<F: Fs + 'static>(
 }
 
 /// The calls of the clients to the shards of a slot.
-pub(super) struct Calls(TestService<SimFs>);
+pub(super) struct Calls(TestService<DirFs>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {

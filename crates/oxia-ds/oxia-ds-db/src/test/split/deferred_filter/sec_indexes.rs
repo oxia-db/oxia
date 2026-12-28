@@ -14,6 +14,7 @@
 
 use std::pin::pin;
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
@@ -21,7 +22,6 @@ use oxia_proto::io::oxia::proto::v1::{
     PutRequest, RangeScanRequestView, Status, WriteRequest,
 };
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::fixtures::{
     apply_split_filter_step, cold, compare, large_records, large_value, new_split_child_db,
@@ -387,13 +387,13 @@ fn in_child(key: &[u8]) -> bool {
 
 /// The keys of the records that the index lists from the secondary key `start` up to `end`,
 /// included if `end_inclusive`.
-async fn index_list(db: &Db<SimFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+async fn index_list(db: &Db<DirFs>, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
     list_index(db, &list_request(Some("idx"), start, end, end_inclusive)).await
 }
 
 /// The keys of the records that a scan of the index returns from the secondary key `start` up to
 /// `end`.
-async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String> {
+async fn index_range_scan(db: &Db<DirFs>, start: &str, end: &str) -> Vec<String> {
     let records = scan_index(db, &scan_request(Some("idx"), start, end, false)).await;
     let found = |record: &GetResponse| record.status == Status::OK;
     assert!(records.iter().all(found));
@@ -403,7 +403,7 @@ async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String>
 
 /// The record that `comparison` finds from the secondary key `key`, without its value.
 async fn index_get(
-    db: &impl AsRef<DbReader<SimFs>>,
+    db: &impl AsRef<DbReader<DirFs>>,
     key: &str,
     comparison: KeyComparisonType,
 ) -> GetResponse {

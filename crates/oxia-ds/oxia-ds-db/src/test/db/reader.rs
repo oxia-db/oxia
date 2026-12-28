@@ -14,15 +14,15 @@
 
 use std::pin::pin;
 
+use crate::kvstore::tests::DirFs;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::Database;
 use crate::tests::{NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write};
 
-async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
+async fn value(db: &impl AsRef<DbReader<DirFs>>, key: &str) -> Option<Vec<u8>> {
     get(db, &get_value(key)).await.unwrap().value
 }
 

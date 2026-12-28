@@ -15,6 +15,7 @@
 use buffa::view::OwnedView;
 use http::{HeaderName, HeaderValue};
 use oxia_async::CancellationToken;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_shard::tests::{Env, NAMESPACE, Sd, simulate};
 use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, Leadership, ShardControl};
@@ -24,7 +25,6 @@ use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
-use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::fixtures::{Start, TestData, on_data_slot, stop};
@@ -325,7 +325,7 @@ async fn lead(env: &Env, id: i64, term: i64) -> Sd {
 }
 
 /// The service of the calls to the shards of `env`.
-fn service(env: &Env) -> ReplicationService<Director<SimFs, GrpcReplicationProvider>> {
+fn service(env: &Env) -> ReplicationService<Director<DirFs, GrpcReplicationProvider>> {
     ReplicationService {
         director: Rc::clone(&env.director),
         tasks: Rc::new(Tasks::new(CancellationToken::new())),

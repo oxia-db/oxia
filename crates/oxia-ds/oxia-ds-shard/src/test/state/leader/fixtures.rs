@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Log as Wal};
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
@@ -32,7 +33,6 @@ use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestVie
 use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::{JoinHandle, spawn};
 use roble::Fs;
-use roble::sim::SimFs;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::director::tests::closing_well;
@@ -51,11 +51,11 @@ pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationProvider>;
+pub(crate) type Lc<F = DirFs> = Shard<F, FakeReplicationProvider>;
 
 pub(crate) struct Env {
-    pub(crate) databases: Rc<Factory<SimFs>>,
-    pub(crate) fs: SimFs,
+    pub(crate) databases: Rc<Factory<DirFs>>,
+    pub(crate) fs: DirFs,
     pub(in crate::state::leader) wal: LogConfig,
     pub(in crate::state::leader) log_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
@@ -75,12 +75,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
 }
 
 /// The leader that `shard` is.
-pub(in crate::state::leader) fn leader_of(shard: &Lc) -> Leading<SimFs, FakeReplicationProvider> {
+pub(in crate::state::leader) fn leader_of(shard: &Lc) -> Leading<DirFs, FakeReplicationProvider> {
     shard.leader()
 }
 
 impl Env {
-    pub(crate) fn config(&self) -> DirectorConfig<SimFs, FakeReplicationProvider> {
+    pub(crate) fn config(&self) -> DirectorConfig<DirFs, FakeReplicationProvider> {
         DirectorConfig {
             databases: Rc::clone(&self.databases),
             log_config: self.wal.clone(),
@@ -160,7 +160,7 @@ impl Env {
     }
 
     /// The database of `follower`, once it applied the entries that `lc` sent it.
-    pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
+    pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<DirFs> {
         let key_sorting = Some(Encoder::Hierarchical);
         let mut db = oxia_ds_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
         let last = lc.log().await.last_offset();
@@ -186,7 +186,7 @@ impl Env {
         assert_eq!(db.reader().applied_offset(), last);
     }
 
-    pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
+    pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<DirFs>) {
         let db = lc.db().await.unwrap();
         for key in ["k000", "k100", "k101", "k199"] {
             assert_eq!(get(&db, key).await, get(follower, key).await, "{key}");
@@ -211,7 +211,7 @@ impl Env {
         lc
     }
 
-    pub(crate) async fn open_db(&self) -> Db<SimFs> {
+    pub(crate) async fn open_db(&self) -> Db<DirFs> {
         let key_sorting = Some(Encoder::Hierarchical);
         oxia_ds_db::tests::open(&self.databases, NAMESPACE, SHARD, key_sorting).await
     }
@@ -274,7 +274,7 @@ pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
 
 impl Env {
     fn new() -> Self {
-        let fs = SimFs::new();
+        let fs = DirFs::default();
         let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
             databases: databases(fs.clone(), "data"),

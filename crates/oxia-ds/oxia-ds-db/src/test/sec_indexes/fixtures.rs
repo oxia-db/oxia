@@ -14,12 +14,12 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest,
     ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView, Status, WriteRequest,
 };
-use roble::sim::SimFs;
 
 use crate::sec_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
@@ -72,14 +72,14 @@ pub(crate) fn scan_request(
 }
 
 /// The keys of the records that `request` lists through its index, as text.
-pub(crate) async fn list_index(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
+pub(crate) async fn list_index(db: &Db<DirFs>, request: &ListRequest) -> Vec<String> {
     try_list_index(db, request).await.unwrap()
 }
 
 /// The keys of the records that `request` lists through its index, as text,
 /// or where it failed, with its error. Once it failed, it is on no entry.
 pub(crate) async fn try_list_index(
-    db: &Db<SimFs>,
+    db: &Db<DirFs>,
     request: &ListRequest,
 ) -> Result<Vec<String>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
@@ -99,14 +99,14 @@ pub(crate) async fn try_list_index(
 }
 
 /// The records that `request` scans through its index.
-pub(crate) async fn scan_index(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
+pub(crate) async fn scan_index(db: &Db<DirFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     try_scan_index(db, request).await.unwrap()
 }
 
 /// The records that `request` scans through its index, or where it failed,
 /// with its error. Once it failed, it is on no record.
 pub(crate) async fn try_scan_index(
-    db: &Db<SimFs>,
+    db: &Db<DirFs>,
     request: &RangeScanRequest,
 ) -> Result<Vec<GetResponse>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
@@ -176,7 +176,7 @@ pub(crate) fn deletes(keys: &[&[u8]]) -> WriteRequest {
 }
 
 /// Opens the database of shard 1 with empty caches: its reads go to the disk.
-pub(crate) async fn open_cold(stores: &Stores) -> Db<SimFs> {
+pub(crate) async fn open_cold(stores: &Stores) -> Db<DirFs> {
     open(&stores.cold_factory(), NAMESPACE, 1, None).await
 }
 
@@ -203,7 +203,7 @@ pub fn get_request(
 /// Writes to `response` the record that `request` gets through its index, in
 /// the working space `buf`.
 pub(crate) async fn get_into(
-    db: &impl AsRef<DbReader<SimFs>>,
+    db: &impl AsRef<DbReader<DirFs>>,
     request: &GetRequest,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
@@ -215,7 +215,7 @@ pub(crate) async fn get_into(
 
 /// The record that `request` gets through its index.
 pub(crate) async fn get_index(
-    db: &impl AsRef<DbReader<SimFs>>,
+    db: &impl AsRef<DbReader<DirFs>>,
     request: &GetRequest,
 ) -> Result<GetResponse, DbError> {
     let mut response = GetResponse::default();

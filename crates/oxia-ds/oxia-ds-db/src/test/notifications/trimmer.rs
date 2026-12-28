@@ -14,12 +14,12 @@
 
 use std::time::Instant;
 
+use crate::kvstore::tests::DirFs;
 use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{Notification, NotificationBatch, NotificationEntry};
 use oxia_proto::proto::StorageEntry;
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::notifications::tests::cache_notifications;
@@ -51,7 +51,7 @@ async fn test_notifications_trimmer_next_pass_is_a_tenth_of_the_retention_later(
     }
     simulate(async move |stores| {
         let interval = Duration::from_secs(1);
-        let is_due_after = |start: Instant, db: &Db<SimFs>| {
+        let is_due_after = |start: Instant, db: &Db<DirFs>| {
             (start + interval..=Instant::now() + interval).contains(&db.next_trim())
         };
         let start = Instant::now();
@@ -395,14 +395,14 @@ fn at(millis: u64) -> SystemTime {
 
 /// Applies at `offset`, at the time `timestamp`, a put of the key
 /// `key-<offset>`.
-async fn write_notification_at(db: &mut Db<SimFs>, offset: i64, timestamp: u64) {
+async fn write_notification_at(db: &mut Db<DirFs>, offset: i64, timestamp: u64) {
     let request = puts(vec![put(format!("key-{offset}"), "0")]);
     write_at(db, &request, offset, timestamp).await.unwrap();
 }
 
 /// Puts the batch at `offset`, of the time `timestamp`, past the database, as
 /// Go's `putNotificationBatchAt`.
-async fn put_batch(db: &Db<SimFs>, offset: i64, timestamp: u64) {
+async fn put_batch(db: &Db<DirFs>, offset: i64, timestamp: u64) {
     put_raw(db, &batch_key(offset), &batch_at(offset, timestamp)).await;
 }
 
@@ -430,7 +430,7 @@ fn batch_of(offset: i64, timestamp: u64, key: &[u8]) -> Vec<u8> {
 
 /// Checks that the retention deleted the batches up to offset 4, of those
 /// from 0 to 9 that `db` stored.
-async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
+async fn assert_trimmed(db: &Db<DirFs>, name: &str) {
     assert_eq!(db.reader().trimmed_notifications_offset(), 4, "{name}");
     for start in [-1, 0, 4] {
         let mut reader = db.reader().notifications(start - 1);
@@ -450,7 +450,7 @@ async fn assert_trimmed(db: &Db<SimFs>, name: &str) {
 
 /// Checks that a pass deleted none of the batches that `db` stores from
 /// offset 0 on, nor recorded a trimmed offset.
-async fn assert_untrimmed(db: &Db<SimFs>, name: &str) {
+async fn assert_untrimmed(db: &Db<DirFs>, name: &str) {
     assert_eq!(db.reader().trimmed_notifications_offset(), -1, "{name}");
     assert!(stored_value(db, &batch_key(0)).await.is_some(), "{name}");
 }

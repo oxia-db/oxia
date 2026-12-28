@@ -21,6 +21,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use buffa::{DecodeError, Message};
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{
     CapturedLogs, Stores, batch_key, poll_now, put, put_raw, puts, write_entry,
 };
@@ -30,7 +31,6 @@ use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry};
 use oxia_proto::replication::LogEntry;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::log::Log;
@@ -51,18 +51,18 @@ async fn open(dir: &Path) -> Files {
         notifications_retention: RETENTION,
         ..FactoryConfig::default()
     };
-    let databases = Rc::new(Factory::new(SimFs::new(), config));
+    let databases = Rc::new(Factory::new(DirFs::default(), config));
     let log_config = log_config_with(dir, SEGMENT_SIZE);
     open_on(databases, log_config, Rc::default(), 0).await
 }
 
 /// A worker that applies what is committed of `log` to `db`.
 fn started(
-    shard: &Shard<SimFs, FakeReplicationProvider>,
+    shard: &Shard<DirFs, FakeReplicationProvider>,
     log: &Log,
     commit: &CommitOffset,
-    db: Db<SimFs>,
-) -> ApplyWorker<SimFs> {
+    db: Db<DirFs>,
+) -> ApplyWorker<DirFs> {
     let applier = Applier::new(shard, 1, log, commit.committed());
     ApplyWorker::new(CancellationToken::new(), applier, db)
 }

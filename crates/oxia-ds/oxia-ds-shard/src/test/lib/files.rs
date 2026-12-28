@@ -20,11 +20,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, Term, TermConfig};
 use oxia_key::compare::Encoder;
 use roble::Fs;
-use roble::sim::SimFs;
 
 use crate::error::ShardError;
 use crate::log::Log;
@@ -46,7 +46,7 @@ use crate::{DirectorConfig, LeaderCount, LogConfig, Role, Shard, ShardLifecycle,
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// What a state has of a shard.
-pub(crate) type Files = (Shard<SimFs, FakeReplicationProvider>, OpenFiles<SimFs>);
+pub(crate) type Files = (Shard<DirFs, FakeReplicationProvider>, OpenFiles<DirFs>);
 
 /// Records `term` in `db`, as a new term does.
 pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
@@ -60,7 +60,7 @@ pub(crate) async fn record_term<F: Fs>(db: &mut Db<F>, term: i64) {
 /// Those of `shard` in term 1, which no state has yet: a log in `log_config`, and a new database
 /// on `fs`. The member calls the others through `replication_provider`.
 pub(crate) async fn open_files(
-    fs: SimFs,
+    fs: DirFs,
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
     id: i64,
@@ -71,7 +71,7 @@ pub(crate) async fn open_files(
 
 /// As [`open_files`], with a database of `databases`.
 pub(crate) async fn open_on(
-    databases: Rc<Factory<SimFs>>,
+    databases: Rc<Factory<DirFs>>,
     log_config: LogConfig,
     replication_provider: Rc<FakeReplicationProvider>,
     id: i64,
@@ -95,7 +95,7 @@ pub(crate) async fn open_on(
 /// Those of `shard` in term 1, with the log in `dir`.
 pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
     let log_config = log_config_with(dir, SEGMENT_SIZE);
-    open_files(SimFs::new(), log_config, Rc::default(), shard).await
+    open_files(DirFs::default(), log_config, Rc::default(), shard).await
 }
 
 /// What the tests of the parts of a shard do with it.
@@ -186,7 +186,7 @@ async fn is_trimmed(log: &Log) -> bool {
 async fn test_files_flush_the_database_before_the_log_trims() {
     for fails in [false, true] {
         run("flushes", async |dir| {
-            let fs = SimFs::new();
+            let fs = DirFs::default();
             let config = log_config_with(&dir, SEGMENT_SIZE);
             let (shard, (log, mut db, mut commit)) =
                 open_files(fs.clone(), config, Rc::default(), 0).await;

@@ -25,7 +25,7 @@ async fn test_db_notifications() {
         let modified = NotificationType::KEY_MODIFIED;
         let version =
             |response: &WriteResponse, i: usize| Some(response.puts[i].version.version_id);
-        let summaries = async |db: &Db<SimFs>, start: i64| {
+        let summaries = async |db: &Db<DirFs>, start: i64| {
             let mut reader = db.reader().notifications(start - 1);
             let batches = read_notifications(&mut reader).await.unwrap();
             batches.unwrap().iter().map(summary).collect::<Vec<_>>()

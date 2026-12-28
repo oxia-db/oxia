@@ -18,13 +18,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{put, puts, write_entry};
 use oxia_ds_db::{Factory, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::spawn;
 use roble::Fs;
-use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::transport::{GrpcReplicationProvider, ReplicationProvider};
@@ -86,13 +86,13 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
     sd
 }
 
-pub type Sd = Shard<SimFs, GrpcReplicationProvider>;
+pub type Sd = Shard<DirFs, GrpcReplicationProvider>;
 
 pub struct Env {
-    pub fs: SimFs,
+    pub fs: DirFs,
     /// The directory of the logs, on the disk.
     pub wal_dir: TempDir,
-    pub director: Rc<Director<SimFs, GrpcReplicationProvider>>,
+    pub director: Rc<Director<DirFs, GrpcReplicationProvider>>,
 }
 
 impl Env {
@@ -122,7 +122,7 @@ pub(crate) async fn closing_well<T>(test: impl Future<Output = T>) -> T {
 impl Env {
     /// The director of a slot, on a new simulated filesystem.
     pub fn new() -> Self {
-        let fs = SimFs::new();
+        let fs = DirFs::default();
         let wal_dir = TempDir::new("director");
         let director = new_director(fs.clone(), Path::new(""), &wal_dir.0);
         Env {

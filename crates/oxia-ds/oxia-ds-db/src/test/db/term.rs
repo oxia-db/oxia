@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::kvstore::tests::DirFs;
 use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::kvstore::tests::kv_metric;
@@ -235,7 +235,7 @@ async fn a_term_enables_the_notifications_or_not() {
             let encoder = Some(Encoder::Natural);
             stores.factory.open(NAMESPACE, 1, encoder).await.unwrap()
         };
-        let notified = async |db: &mut Db<SimFs>| {
+        let notified = async |db: &mut Db<DirFs>| {
             let offset = db.reader().applied_offset() + 1;
             let entry = write_entry(offset, puts(vec![put("a", "v")]));
             follow(db, &entry).await.unwrap();

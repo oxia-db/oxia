@@ -28,8 +28,8 @@ pub const CLOSE_GRACE: Duration = Duration::from_millis(20);
 
 /// The stores of a test, on a simulated filesystem.
 pub struct Stores {
-    pub factory: Factory<SimFs>,
-    pub fs: SimFs,
+    pub factory: Factory<DirFs>,
+    pub fs: DirFs,
 }
 
 /// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one, and
@@ -115,7 +115,7 @@ pub async fn commit_offset<F: Fs>(db: &impl AsRef<DbReader<F>>) -> i64 {
 
 pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
     stores: &Stores,
-    read: impl AsyncFn(&Db<SimFs>) -> Result<T, DbError>,
+    read: impl AsyncFn(&Db<DirFs>) -> Result<T, DbError>,
 ) {
     let open = async || open(&stores.cold_factory(), NAMESPACE, 1, None).await;
     let db = open().await;
@@ -147,12 +147,12 @@ pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
 
 impl Stores {
     /// Opens the database of shard 1, with `encoder`.
-    pub async fn open(&self, encoder: Encoder) -> Db<SimFs> {
+    pub async fn open(&self, encoder: Encoder) -> Db<DirFs> {
         open(&self.factory, NAMESPACE, 1, Some(encoder)).await
     }
 
     /// Opens the database of shard 1, which keeps its notifications for `retention`.
-    pub async fn open_keeping(&self, retention: Duration) -> Db<SimFs> {
+    pub async fn open_keeping(&self, retention: Duration) -> Db<DirFs> {
         let mut factory = self.cold_factory();
         factory.config.notifications_retention = retention;
         open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await
@@ -160,7 +160,7 @@ impl Stores {
 
     /// A factory of its own over the same files, whose caches are empty: the
     /// reads of its stores wait on the disk, and fail when it fails.
-    pub fn cold_factory(&self) -> Factory<SimFs> {
+    pub fn cold_factory(&self) -> Factory<DirFs> {
         cold(&self.factory)
     }
 }
@@ -187,7 +187,7 @@ pub async fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) ->
 impl Stores {
     /// The stores on a new simulated filesystem.
     pub fn new(use_wal: bool) -> Self {
-        let fs = SimFs::new();
+        let fs = DirFs::default();
         let config = FactoryConfig {
             cache_size_mb: 1,
             close_grace: CLOSE_GRACE,
@@ -306,7 +306,7 @@ pub async fn apply_answered<F: Fs>(
 
 /// Applies the control request `request` at `offset`, at the time `timestamp`.
 pub async fn control_at(
-    db: &mut Db<SimFs>,
+    db: &mut Db<DirFs>,
     request: &ControlRequest,
     offset: i64,
     timestamp: u64,
@@ -318,7 +318,7 @@ pub async fn control_at(
 
 /// Enables `features` with a control request at `offset`.
 pub async fn enable_features(
-    db: &mut Db<SimFs>,
+    db: &mut Db<DirFs>,
     features: &[Feature],
     offset: i64,
 ) -> Result<Checksum, DbError> {
@@ -361,12 +361,12 @@ pub async fn list<F: Fs>(db: &impl AsRef<DbReader<F>>, request: &ListRequest) ->
 
 /// The keys of the database, as the request of a list without its bounds
 /// lists them.
-pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
+pub async fn list_all(db: &Db<DirFs>) -> Vec<String> {
     list(db, &ListRequest::default()).await
 }
 
 /// The records that `request` scans.
-pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
+pub async fn range_scan(db: &Db<DirFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
     let mut it = db.reader.scan_records(&view).await.unwrap();
@@ -383,7 +383,7 @@ pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetRe
 /// The keys of the records that `request` scans, as text, or the error of the
 /// scan.
 pub async fn scan_keys(
-    db: &Db<SimFs>,
+    db: &Db<DirFs>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<Vec<String>, DbError> {
     let mut it = db.reader.scan_records(request).await?;
@@ -400,7 +400,7 @@ pub async fn scan_keys(
 /// Applies the write of the sequential put `put` at `offset`, and returns the
 /// key that the put generated, or why the write was rejected.
 pub async fn sequential_key(
-    db: &mut Db<SimFs>,
+    db: &mut Db<DirFs>,
     put: PutRequest,
     offset: i64,
 ) -> Result<String, Rejection> {
@@ -432,7 +432,7 @@ pub async fn put_raw<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8], value: &[u
 
 /// Every record of the store, internal ones included, with its value as it
 /// is stored, in the order of the store.
-pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub async fn dump(db: &Db<DirFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut it = db
         .reader
         .inner
@@ -451,7 +451,7 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// Records a notification batch in a table of its own, after the tables of
 /// the records that a test reads: opening the database reads the last batch,
 /// rather than a block of those records, which stay out of its cache.
-pub async fn flush_notification_batch(db: &mut Db<SimFs>) {
+pub async fn flush_notification_batch(db: &mut Db<DirFs>) {
     write(db, &WriteRequest::default(), 0).await.unwrap();
     db.reader.inner.kv.flush().await.unwrap();
 }
@@ -490,7 +490,7 @@ pub async fn notification_batch<F: Fs>(
 /// The offset of the first notification batch retained, or -1 if none is, as
 /// Go's `firstNotification`: it reads from the batch after the last one that
 /// the retention deleted, which waits once every batch is deleted.
-pub async fn first_notification(db: &Db<SimFs>) -> i64 {
+pub async fn first_notification(db: &Db<DirFs>) -> i64 {
     let mut reader = db
         .reader()
         .notifications(db.reader().trimmed_notifications_offset());
@@ -529,7 +529,7 @@ pub async fn read_notifications<F: Fs>(
 
 /// Applies at `offset` a put of the key `k<offset>`, as Go's
 /// `writeNotification`.
-pub async fn write_notification(db: &mut Db<SimFs>, offset: i64) {
+pub async fn write_notification(db: &mut Db<DirFs>, offset: i64) {
     let request = puts(vec![put(format!("k{offset}"), "v")]);
     write(db, &request, offset).await.unwrap();
 }

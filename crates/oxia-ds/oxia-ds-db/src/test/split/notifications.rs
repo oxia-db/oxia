@@ -14,11 +14,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::kvstore::tests::DirFs;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
 };
-use roble::sim::SimFs;
 
 use super::*;
 use crate::split::deferred_filter::DeferredSplitFilter;
@@ -410,7 +410,7 @@ fn key_in_range(format: &str, hash_range: &HashRange) -> String {
         .expect("no key in range")
 }
 
-async fn read_notified_keys(db: &Db<SimFs>, start: i64) -> BTreeMap<i64, Vec<String>> {
+async fn read_notified_keys(db: &Db<DirFs>, start: i64) -> BTreeMap<i64, Vec<String>> {
     let mut reader = db.reader().notifications(start - 1);
     let batches = read_notifications(&mut reader).await.unwrap().unwrap();
     batches

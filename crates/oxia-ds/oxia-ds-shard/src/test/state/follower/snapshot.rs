@@ -31,7 +31,6 @@ use oxia_ds_db::kvstore::tests::{DirFs, Op};
 use oxia_ds_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_stream::LocalClient;
-use roble::sim::SimFs;
 
 #[compio::test]
 async fn test_follower_handle_snapshot() {
@@ -685,7 +684,7 @@ async fn test_follower_new_key_sorting_after_an_unfinished_install_drops_the_for
 #[compio::test]
 async fn test_follower_controller_install_snapshot_fails_to_recover_database() {
     // A leader whose record of the term is damaged
-    let chunks = run_on(SimFs::new(), Path::new(""), async |env| {
+    let chunks = run_on(DirFs::default(), Path::new(""), async |env| {
         let db = env.open_leader_db().await;
         put_raw(&db, b"__oxia/term", &[0xff, 0xff]).await;
         db.close().await.unwrap();

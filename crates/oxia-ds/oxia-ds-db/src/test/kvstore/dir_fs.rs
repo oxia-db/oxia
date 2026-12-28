@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A simulated filesystem that renames directories, for the tests that install
-//! a snapshot.
+//! a snapshot, or delete a database.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -101,6 +101,11 @@ impl DirFs {
     /// As [`SimFs::stop_failing`].
     pub fn stop_failing(&self) {
         self.sim.stop_failing();
+    }
+
+    /// As [`SimFs::pause_at`].
+    pub fn pause_at(&self, n: u64) {
+        self.sim.pause_at(n);
     }
 
     /// Runs `future` up to the `n`th operation from now, and drops it there, as

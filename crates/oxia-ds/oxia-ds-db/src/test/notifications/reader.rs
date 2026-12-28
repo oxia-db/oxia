@@ -14,15 +14,15 @@
 
 use std::pin::pin;
 
+use crate::kvstore::tests::DirFs;
 use oxia_key::compare::Encoder;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{batch_key, enable_notifications, poll_now, simulate, write_notification};
 use crate::{Database, DatabaseReader, INVALID_OFFSET};
 
 /// The offsets of the next batches of `reader`.
-async fn next(reader: &mut NotificationsReader<SimFs>) -> Result<Vec<i64>, DbError> {
+async fn next(reader: &mut NotificationsReader<DirFs>) -> Result<Vec<i64>, DbError> {
     let batches = reader.next().await?;
     Ok(batches.iter().map(|(offset, _)| offset).collect())
 }

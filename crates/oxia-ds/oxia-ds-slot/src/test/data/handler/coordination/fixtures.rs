@@ -23,6 +23,7 @@ use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
 use grpc_compio::{Request, Response};
 use oxia_async::{CancellationToken, watch};
 use oxia_ds_config::Config;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::Logs;
 use oxia_ds_shard::tests::TempDir;
 use oxia_ds_shard::transport::{
@@ -32,7 +33,6 @@ use oxia_ds_shard::{Director, LeaderCount, Leadership, Shard, ShardControl, Shar
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use roble::sim::SimFs;
 
 use crate::data::handler::CoordinationService;
 use crate::tests::fixtures::no_routes;
@@ -93,12 +93,12 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
         .collect()
 }
 
-pub(super) type Sd<R = GrpcReplicationProvider> = Shard<SimFs, R>;
+pub(super) type Sd<R = GrpcReplicationProvider> = Shard<DirFs, R>;
 
 pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
-    pub(super) fs: SimFs,
-    pub(super) director: Rc<Director<SimFs, R>>,
-    service: CoordinationService<Director<SimFs, R>>,
+    pub(super) fs: DirFs,
+    pub(super) director: Rc<Director<DirFs, R>>,
+    service: CoordinationService<Director<DirFs, R>>,
     /// The directory of the logs, on the disk.
     pub(super) wal_dir: Arc<TempDir>,
 }
@@ -167,7 +167,7 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
     config.scheduler.checksum.interval = oxia_yaml::Duration::from_secs(-1);
     config.fill_defaults();
     let ctx = CancellationToken::new();
-    let bridge = SlotBridge::<CtlSlot<_>, DataSlot<Director<SimFs, R>>>::new();
+    let bridge = SlotBridge::<CtlSlot<_>, DataSlot<Director<DirFs, R>>>::new();
     let replication_provider = Arc::new(replication_provider);
     let (test, wal_dir) = (Arc::new(test), Arc::new(wal_dir));
     let of_slot = ctx.clone();
@@ -175,7 +175,7 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
         .mailbox(move |_: SlotContext| {
             let new_provider = Arc::clone(&replication_provider);
             let factory = ReplicationProviderFactory::new(move |_, _| new_provider());
-            let config = DataSlotConfig::new(config.clone(), SimFs::new(), factory);
+            let config = DataSlotConfig::new(config.clone(), DirFs::default(), factory);
             // Its assignments come from nowhere
             let (shared, _) = SharedState::new(&config, Arc::default());
             // The test takes it
@@ -183,7 +183,7 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
             DataSlot::new(of_slot.clone(), &config, &shared, LeaderCount::default())
         })
         .bridge(&bridge)
-        .add_server(move |slot_ctx: SlotContext<DataSlot<Director<SimFs, R>>>| {
+        .add_server(move |slot_ctx: SlotContext<DataSlot<Director<DirFs, R>>>| {
             let (test, wal_dir) = (Arc::clone(&test), Arc::clone(&wal_dir));
             async move {
                 let _logged = oxia_ds_db::tests::log_to_nowhere();
@@ -214,5 +214,5 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
 
 thread_local! {
     /// The filesystem of the data slot of the thread, until its test runs.
-    static FS: Cell<Option<SimFs>> = const { Cell::new(None) };
+    static FS: Cell<Option<DirFs>> = const { Cell::new(None) };
 }

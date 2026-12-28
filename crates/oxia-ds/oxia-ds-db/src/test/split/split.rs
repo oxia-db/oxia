@@ -15,7 +15,6 @@
 use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::Status;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::kvstore::tests::{DirFs, NAMESPACE, Stop, cold, files_in, finish_install, simulate_on};
@@ -49,7 +48,7 @@ fn keys() -> [String; 2] {
 }
 
 /// The database of a child that starts from the snapshot of its parent.
-async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<SimFs> {
+async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<DirFs> {
     let mut db = stores.open(Encoder::Natural).await;
     write_parent(&mut db, features).await;
     db
@@ -80,7 +79,7 @@ async fn a_split_deletes_the_records_of_the_other_child() {
         assert_ne!(db.checksum(), Checksum(0));
         split(&mut db, &left_child()).await.unwrap();
 
-        let check = async |db: &Db<SimFs>| {
+        let check = async |db: &Db<DirFs>| {
             let [kept, other] = keys();
             assert!(key_exists(db, kept.as_bytes()).await);
             assert!(!key_exists(db, other.as_bytes()).await);
@@ -114,7 +113,7 @@ async fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child()
         let checksum = db.checksum();
         split(&mut db, &left_child()).await.unwrap();
 
-        let check = async |db: &Db<SimFs>| {
+        let check = async |db: &Db<DirFs>| {
             let [kept, other] = keys();
             for key in [&kept, &other] {
                 assert!(key_exists(db, key.as_bytes()).await, "{key}");

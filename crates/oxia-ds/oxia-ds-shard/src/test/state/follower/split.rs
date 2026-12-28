@@ -26,7 +26,6 @@ use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };
 use oxia_proto::replication::{Append, Feature};
-use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
@@ -326,7 +325,7 @@ async fn test_follower_split_snapshot_filters_batches_of_any_size() {
     let notifications = buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
     let kept = [batch.encode_to_vec(), [0x22, 0x00].repeat(notifications)].concat();
     let batch = [&kept[..], &[0x22, 0x03, 0x0a, 0x01, b'd']].concat();
-    let chunks = run_on(SimFs::new(), Path::new(""), async |env| {
+    let chunks = run_on(DirFs::default(), Path::new(""), async |env| {
         let db = env.open_leader_db().await;
         put_raw(&db, &batch_key(offset), &batch).await;
         db.close().await.unwrap();

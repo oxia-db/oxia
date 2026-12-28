@@ -22,10 +22,10 @@ use oxia_proto::replication::Append;
 
 use crate::{NewTermConfig, Role, ShardReplication, ShardStatus};
 use oxia_crc::Checksum;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_error::Code;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
@@ -256,7 +256,7 @@ async fn test_follower_controller_new_follower_controller_opens_database_with_te
 #[compio::test]
 async fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
     for key in [&b"__oxia/term"[..], b"__oxia/commit-offset"] {
-        run_on(SimFs::new(), Path::new(""), async |env| {
+        run_on(DirFs::default(), Path::new(""), async |env| {
             let db = env.open_db().await;
             put_raw(&db, key, &[0xff, 0xff]).await;
             db.close().await.unwrap();

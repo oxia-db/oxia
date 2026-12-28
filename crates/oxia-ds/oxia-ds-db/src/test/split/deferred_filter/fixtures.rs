@@ -14,6 +14,7 @@
 
 use std::cmp::Ordering;
 
+use crate::kvstore::tests::DirFs;
 use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
@@ -22,7 +23,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::{ControlRequest, SessionMetadata, SplitFilterRequest};
 use oxia_proto::replication::Feature;
-use roble::sim::SimFs;
 
 use super::super::*;
 use crate::kvstore::IteratorConfig;
@@ -90,7 +90,7 @@ pub fn deferred_split_records(format: &str) -> Vec<DeferredSplitRecord> {
         .collect()
 }
 
-pub async fn put_deferred_split_records(db: &mut Db<SimFs>, records: &[DeferredSplitRecord]) {
+pub async fn put_deferred_split_records(db: &mut Db<DirFs>, records: &[DeferredSplitRecord]) {
     let request = WriteRequest {
         puts: records
             .iter()
@@ -101,7 +101,7 @@ pub async fn put_deferred_split_records(db: &mut Db<SimFs>, records: &[DeferredS
     write(db, &request, 0).await.unwrap();
 }
 
-pub fn kept_keys(db: &Db<SimFs>, records: &[DeferredSplitRecord]) -> Vec<String> {
+pub fn kept_keys(db: &Db<DirFs>, records: &[DeferredSplitRecord]) -> Vec<String> {
     let mut keys: Vec<String> = records
         .iter()
         .filter(|record| record.kept)
@@ -111,18 +111,18 @@ pub fn kept_keys(db: &Db<SimFs>, records: &[DeferredSplitRecord]) -> Vec<String>
     keys
 }
 
-pub fn sort_keys(db: &Db<SimFs>, keys: &mut [String]) {
+pub fn sort_keys(db: &Db<DirFs>, keys: &mut [String]) {
     keys.sort_by(|a, b| compare(db, a, b));
 }
 
-pub fn compare(db: &Db<SimFs>, a: &str, b: &str) -> Ordering {
+pub fn compare(db: &Db<DirFs>, a: &str, b: &str) -> Ordering {
     let encoder = db.reader().key_sorting();
     let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
     let a = encoder.encode(a.as_bytes(), &mut a_buf);
     a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
 }
 
-pub async fn set_left_child_filter(db: &mut Db<SimFs>) {
+pub async fn set_left_child_filter(db: &mut Db<DirFs>) {
     let (left, _) = split_ranges();
     let filter = DeferredSplitFilter {
         min_hash: left.min,
@@ -134,7 +134,7 @@ pub async fn set_left_child_filter(db: &mut Db<SimFs>) {
 }
 
 pub fn expected_get(
-    db: &Db<SimFs>,
+    db: &Db<DirFs>,
     keys: &[String],
     probe: &str,
     comparison: KeyComparisonType,
@@ -163,7 +163,7 @@ pub fn get_request(key: &str, comparison: KeyComparisonType) -> GetRequest {
     }
 }
 
-pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
+pub async fn held_keys(db: &Db<DirFs>) -> Vec<String> {
     let mut it = db
         .reader
         .inner
@@ -192,7 +192,7 @@ pub fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
 }
 
 pub async fn apply_split_filter_step(
-    db: &mut Db<SimFs>,
+    db: &mut Db<DirFs>,
     offset: i64,
     max_records: u32,
     max_bytes: u32,
@@ -282,7 +282,7 @@ pub fn large_value() -> Vec<u8> {
 
 /// The database of the left child of a split, which still holds the records of `write`, those of
 /// the other child too.
-pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<SimFs> {
+pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<DirFs> {
     let mut db = stores.open(Encoder::Hierarchical).await;
     let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
     enable_features(&mut db, &[feature], 0).await.unwrap();
@@ -292,13 +292,13 @@ pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<Sim
 }
 
 /// Closes `db`, and opens it again with empty caches.
-pub async fn cold(stores: &Stores, db: Db<SimFs>) -> Db<SimFs> {
+pub async fn cold(stores: &Stores, db: Db<DirFs>) -> Db<DirFs> {
     db.close().await.unwrap();
     open(&stores.cold_factory(), NAMESPACE, 1, None).await
 }
 
 /// Reads the entries of the index "idx" into the cache.
-pub async fn warm_index(db: &Db<SimFs>) {
+pub async fn warm_index(db: &Db<DirFs>) {
     let mut it = db
         .reader
         .key_prefix_iterator(b"__oxia/idx/idx/", b"")

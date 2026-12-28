@@ -21,13 +21,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use grpc_compio::server::{SlotContext, Slots};
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_shard::error::ShardError;
 use oxia_ds_shard::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardControl, ShardDirector,
     ShardReader, ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 use oxia_stream::{Replies, Requests};
-use roble::sim::SimFs;
 
 use crate::DataSlot;
 use crate::data::data::tests::slot_of;
@@ -62,7 +62,7 @@ pub(super) async fn with_fake_shard(
 pub(super) struct FakeDirector(FakeShard);
 
 impl ShardDirector for FakeDirector {
-    type Fs = SimFs;
+    type Fs = DirFs;
     type Shard = FakeShard;
 
     fn get(&self, _: i64) -> Result<FakeShard, ShardError> {
@@ -98,7 +98,7 @@ impl ShardRole for FakeShard {
 
 // Nobody calls it as a client
 impl ShardWriter for FakeShard {}
-impl ShardReader<SimFs> for FakeShard {}
+impl ShardReader<DirFs> for FakeShard {}
 impl ShardSession for FakeShard {}
 
 impl ShardControl for FakeShard {

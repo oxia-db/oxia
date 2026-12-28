@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 
 use buffa::Message;
 use oxia_async::promise;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts, write_entry};
 use oxia_ds_db::{Database, Db, DbReader, INVALID_OFFSET};
 use oxia_proto::proto::SessionMetadata;
 use oxia_proto::replication::{EntryId, LogEntry};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::log::Log;
@@ -652,20 +652,20 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
 
 type Fake = FakeReplicationProvider;
 type Parts = (
-    Quorum<SimFs, Fake>,
+    Quorum<DirFs, Fake>,
     mpsc::UnboundedReceiver<PendingWrite>,
-    Settling<SimFs, Fake>,
-    Db<SimFs>,
+    Settling<DirFs, Fake>,
+    Db<DirFs>,
 );
 
 /// The quorum of a term, whose task runs only when the test says so. The disk goes on only while the
 /// test waits: until then, what is appended is in flight. Nothing applies anything.
 struct Term {
-    quorum: Rc<Quorum<SimFs, Fake>>,
+    quorum: Rc<Quorum<DirFs, Fake>>,
     settling: Pin<Box<dyn Future<Output = ()>>>,
     durable: mpsc::UnboundedReceiver<PendingWrite>,
     reader: Log,
-    db: Db<SimFs>,
+    db: Db<DirFs>,
 }
 
 impl Term {
@@ -752,8 +752,8 @@ impl Term {
 /// Has `quorum` attach the member `name`, whose log ends at `head`: an observer if it is one, or else
 /// a follower.
 async fn attach(
-    quorum: &Quorum<SimFs, Fake>,
-    db: &DbReader<SimFs>,
+    quorum: &Quorum<DirFs, Fake>,
+    db: &DbReader<DirFs>,
     name: &str,
     head_entry_id: EntryId,
     observer: Option<Observer>,

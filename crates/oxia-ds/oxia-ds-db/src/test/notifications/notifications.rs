@@ -19,6 +19,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageField, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -28,7 +29,6 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::super::cache;
 use super::*;
@@ -697,12 +697,12 @@ fn notifications(shard: i64, offset: i64, timestamp: u64, adds: &[Add]) -> Notif
 
 /// Makes `db` cache the batches that it commits from then on, as its first
 /// reader does, as Go's `cacheNotifications`.
-pub fn cache_notifications(db: &Db<SimFs>) {
+pub fn cache_notifications(db: &Db<DirFs>) {
     db.reader().notifications(i64::MAX - 1);
 }
 
 /// Whether `db` caches the batches that it commits.
-fn caching(db: &Db<SimFs>) -> bool {
+fn caching(db: &Db<DirFs>) -> bool {
     db.reader
         .inner
         .notifications_tracker

@@ -16,6 +16,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -24,7 +25,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
@@ -44,9 +44,9 @@ const INDEXES: [Option<&str>; 2] = [None, Some("idx")];
 /// Each kind of read of all of the [records](with_records), a result at a time.
 #[derive(Debug)]
 enum Read {
-    Gets(Box<Gets<'static, SimFs>>),
-    Keys(Keys<SimFs>),
-    Records(Records<SimFs>),
+    Gets(Box<Gets<'static, DirFs>>),
+    Keys(Keys<DirFs>),
+    Records(Records<DirFs>),
 }
 
 impl Read {
@@ -85,7 +85,7 @@ fn view<V: MessageView<'static>>(request: &impl Message) -> V {
 }
 
 /// A read of `db` through `index`, if any: the gets, the list or the range scan, as `kind` counts.
-async fn read(db: &DbReader<SimFs>, index: Option<&str>, kind: usize) -> Result<Read, DbError> {
+async fn read(db: &DbReader<DirFs>, index: Option<&str>, kind: usize) -> Result<Read, DbError> {
     let secondary_index_name = index.map(|index| index.as_bytes().to_vec());
     let first = if index.is_some() { "" } else { "k" };
     let at = |i: usize| format!("{first}{i}");
@@ -125,7 +125,7 @@ async fn read(db: &DbReader<SimFs>, index: Option<&str>, kind: usize) -> Result<
 }
 
 /// Each kind of read of `db`.
-async fn reads(db: &DbReader<SimFs>) -> Vec<Read> {
+async fn reads(db: &DbReader<DirFs>) -> Vec<Read> {
     let mut reads = Vec::new();
     for index in INDEXES {
         for kind in 0..3 {
@@ -137,7 +137,7 @@ async fn reads(db: &DbReader<SimFs>) -> Vec<Read> {
 
 /// A database with the records "k0" to "k2", whose secondary keys sort as they do. Each is longer
 /// than a block of a table: it takes a read of its own from the disk.
-async fn with_records(stores: &Stores) -> Db<SimFs> {
+async fn with_records(stores: &Stores) -> Db<DirFs> {
     let mut db = stores.open(Encoder::Natural).await;
     let long = "x".repeat(LONG);
     let records = (0..RECORDS).map(|i| PutRequest {
@@ -149,7 +149,7 @@ async fn with_records(stores: &Stores) -> Db<SimFs> {
 }
 
 /// Closes `db`, or deletes it.
-async fn end(db: Db<SimFs>, is_deleted: bool) {
+async fn end(db: Db<DirFs>, is_deleted: bool) {
     let ended = if is_deleted {
         db.delete().await
     } else {

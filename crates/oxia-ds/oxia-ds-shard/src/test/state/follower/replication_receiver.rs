@@ -19,11 +19,11 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use oxia_ds_db::Database;
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{CapturedLogs, log_to_nowhere, poll_now};
 use oxia_proto::replication::Append;
 use oxia_rt::{spawn, yield_now};
 use oxia_stream::LocalClient;
-use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -427,7 +427,7 @@ const AHEAD: usize = 16;
 
 /// The log of a follower in term 1, and a call of its leader.
 struct Env {
-    shard: Shard<SimFs, FakeReplicationProvider>,
+    shard: Shard<DirFs, FakeReplicationProvider>,
     /// The log, but while a worker has it.
     log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
     reader: Log,
@@ -520,7 +520,7 @@ impl Env {
     }
 
     /// What a worker has of a stream of the leader, which takes `room` acks before it reads one.
-    fn task(&self, room: usize) -> (Leader, ReceiverTask<SimFs, FakeReplicationProvider>) {
+    fn task(&self, room: usize) -> (Leader, ReceiverTask<DirFs, FakeReplicationProvider>) {
         let (messages, requests) = mpsc::channel(AHEAD);
         let (replies, acks) = mpsc::channel(room);
         let (requests, replies) = (Requests::new(requests), Replies::new(replies));

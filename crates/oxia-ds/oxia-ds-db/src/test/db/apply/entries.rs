@@ -14,6 +14,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use crate::kvstore::tests::DirFs;
 use buffa::{EnumValue, Message};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
@@ -23,7 +24,6 @@ use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
 };
 use oxia_proto::replication::{Feature, LogEntry};
-use roble::sim::SimFs;
 
 use super::*;
 use crate::split::deferred_filter::DeferredSplitFilter;
@@ -77,7 +77,7 @@ async fn test_apply_log_entry_deferred_split_filter() {
     for range in [None, Some(lower_half())] {
         simulate(async move |stores| {
             let mut db = stores.open(Encoder::Natural).await;
-            let apply_put = async |db: &mut Db<SimFs>, term, offset, put: PutRequest| {
+            let apply_put = async |db: &mut Db<DirFs>, term, offset, put: PutRequest| {
                 let mut entry = write_entry(offset, puts(vec![put]));
                 entry.term = term;
                 let applied = apply(db, &entry, range.as_ref()).await.unwrap();
@@ -623,7 +623,7 @@ async fn test_new_proposal_from_log_entry() {
 
 /// Applies `entry` as the leader that proposed it, which answers its client with the
 /// response.
-async fn answered(db: &mut Db<SimFs>, entry: &LogEntry) -> (Applied, WriteResponse) {
+async fn answered(db: &mut Db<DirFs>, entry: &LogEntry) -> (Applied, WriteResponse) {
     let mut response = WriteResponse::default();
     let applied = apply_answered(db, entry, None, &mut response)
         .await

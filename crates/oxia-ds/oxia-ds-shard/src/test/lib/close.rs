@@ -109,7 +109,7 @@ async fn a_close_of_the_director_that_was_dropped_behind_a_change_closes_the_fil
         oxia_rt::sleep(Duration::from_millis(10)).await;
         assert!(poll_now(pin!(env.director.close())).is_pending());
         drop(reading);
-        // The disk of these tests renames no directory: the conversion fails or not
+        // Whether the shard still opens as it closes, it leaves no file open
         let _ = fencing.await;
         env.director.close().await;
         assert!(weak.upgrade().is_none());

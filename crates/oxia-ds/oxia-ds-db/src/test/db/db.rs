@@ -14,14 +14,14 @@
 
 use std::pin::pin;
 
+use crate::kvstore::tests::DirFs;
 use oxia_key::compare::Encoder;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::Database;
 use crate::tests::{get, get_value, poll_now, put, puts, simulate, write};
 
-async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
+async fn value(db: &impl AsRef<DbReader<DirFs>>, key: &str) -> Option<Vec<u8>> {
     get(db, &get_value(key)).await.unwrap().value
 }
 

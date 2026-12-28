@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use std::task::Poll;
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
@@ -27,7 +28,6 @@ use oxia_proto::replication::LogEntry;
 use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::files::{FileType, parse_filename};
 use roble::roble_format::record::RecordReader;
-use roble::sim::SimFs;
 
 use super::*;
 use crate::Database;
@@ -326,7 +326,7 @@ async fn test_wrapper_update_callback_allocations() {
         let mut internal_keys = InternalKeys::default();
 
         let raw_put =
-            async |batch: &mut WriteBatch<'_, SimFs>, skip: bool| -> Result<(), DbError> {
+            async |batch: &mut WriteBatch<'_, DirFs>, skip: bool| -> Result<(), DbError> {
                 batch.get(&session).await?;
                 batch.delete(&shadow)?;
                 batch.put(&shadow, &[])?;
@@ -342,7 +342,7 @@ async fn test_wrapper_update_callback_allocations() {
                 true => skip_unchanged.into_iter().collect(),
                 false => Features::NONE,
             };
-            let mut on_put = |batch: &mut WriteBatch<'_, SimFs>| {
+            let mut on_put = |batch: &mut WriteBatch<'_, DirFs>| {
                 poll_now(internal_keys.put(batch, KEY, &put, Some(&existing), features))
             };
             // Once to grow the buffers
@@ -357,12 +357,12 @@ async fn test_wrapper_update_callback_allocations() {
             assert_eq!(batch.checksum(Checksum(0)), raw.checksum(Checksum(0)));
         }
 
-        let raw_delete = |batch: &mut WriteBatch<'_, SimFs>| -> Result<(), DbError> {
+        let raw_delete = |batch: &mut WriteBatch<'_, DirFs>| -> Result<(), DbError> {
             batch.delete(&shadow)?;
             batch.delete(&x)?;
             batch.delete(&y)
         };
-        let mut on_delete = |batch: &mut WriteBatch<'_, SimFs>| {
+        let mut on_delete = |batch: &mut WriteBatch<'_, DirFs>| {
             poll_now(internal_keys.delete(batch, notifications, KEY, &existing, Features::NONE))
         };
         assert!(on_delete(&mut kv.write_batch()).is_ready());
@@ -450,7 +450,7 @@ async fn test_wrapper_update_callback_golden_changes_with_each_feature() {
 /// Writes to `batch` the internal keys of the record of `put`, over the record whose entry is
 /// `existing`, if any.
 async fn put_keys(
-    batch: &mut WriteBatch<'_, SimFs>,
+    batch: &mut WriteBatch<'_, DirFs>,
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
@@ -469,7 +469,7 @@ async fn put_keys(
 /// Writes to `kv` the internal keys of the record of `put`, over the record whose entry is
 /// `existing`, if any, and returns how many writes its batch holds.
 async fn put_and_commit(
-    kv: &Kv<SimFs>,
+    kv: &Kv<DirFs>,
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
@@ -483,7 +483,7 @@ async fn put_and_commit(
 }
 
 /// The keys of the entries of the indexes in `kv`, as text, sorted.
-async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
+async fn index_entries(kv: &Kv<DirFs>) -> Vec<String> {
     let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     let mut it = kv.range_scan(b"", b"", config).await.unwrap();
     let mut entries = Vec::new();

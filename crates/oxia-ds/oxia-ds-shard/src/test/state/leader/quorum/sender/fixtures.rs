@@ -35,9 +35,9 @@ use std::time::Duration;
 
 use std::path::Path;
 
+use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
-use roble::sim::SimFs;
 
 use crate::transport::tests::{FakeReplicationProvider, SnapshotEvent};
 use oxia_ds_db::kvstore::tests::metric;
@@ -51,10 +51,10 @@ pub(super) use crate::log::tests::NAMESPACE;
 pub(super) const SHARD: i64 = 2;
 
 pub(super) struct Env {
-    pub(super) fs: SimFs,
+    pub(super) fs: DirFs,
     /// The database of a leader of term 1.
-    pub(super) db: Rc<Db<SimFs>>,
-    shard: Shard<SimFs, FakeReplicationProvider>,
+    pub(super) db: Rc<Db<DirFs>>,
+    shard: Shard<DirFs, FakeReplicationProvider>,
     reader: Log,
     committed: WatchedOffset,
     /// The one of a quorum without a worker: the test moves the log, and votes for the leader.
@@ -294,7 +294,7 @@ pub(super) async fn simulate(test: impl AsyncFnOnce(Env)) {
 /// starts after them.
 pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOnce(Env)) {
     let _logged = oxia_ds_db::tests::log_to_nowhere();
-    let fs = SimFs::new();
+    let fs = DirFs::default();
     if !writes.is_empty() {
         let databases = databases(fs.clone(), "data");
         let key_sorting = Some(Encoder::Hierarchical);

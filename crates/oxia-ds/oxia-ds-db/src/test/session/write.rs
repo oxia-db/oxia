@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::kvstore::tests::DirFs;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, HashRange, PutRequest, Status, WriteRequest};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
-use roble::sim::SimFs;
 
 use super::*;
 use crate::split::filter::filter_db_for_split;
@@ -594,7 +594,7 @@ fn ephemeral_put(session_id: Option<i64>) -> PutRequest {
 /// Writes to `batch` what `put` does to the sessions, over the record whose
 /// entry is `existing`, if any.
 async fn session_on_put(
-    batch: &mut WriteBatch<'_, SimFs>,
+    batch: &mut WriteBatch<'_, DirFs>,
     put: &PutRequest,
     existing: Option<&StorageEntry>,
     features: Features,
@@ -612,7 +612,7 @@ async fn session_on_put(
 /// Writes to `batch` what the deletion of the record at `key`, whose entry is
 /// `entry`, does to the sessions.
 async fn session_on_delete(
-    batch: &mut WriteBatch<'_, SimFs>,
+    batch: &mut WriteBatch<'_, DirFs>,
     key: &[u8],
     entry: &StorageEntry,
     features: Features,

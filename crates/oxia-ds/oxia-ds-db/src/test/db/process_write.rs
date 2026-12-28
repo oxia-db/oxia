@@ -314,7 +314,7 @@ async fn test_db_process_write_allocations() {
                 .unwrap();
             dbs.push(db);
         }
-        let [mut db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        let [mut db, raw] = <[Db<DirFs>; 2]>::try_from(dbs).unwrap();
         // A waiter of the sequence, which holds its last key, in a buffer that
         // the write reuses
         let mut waiter = db.reader().sequence_updates(b"s").await.unwrap();
@@ -343,7 +343,7 @@ async fn test_db_process_write_allocations() {
             values.push(stored_value(&db, key).await.unwrap());
         }
         let raw_write = async || -> Result<(), DbError> {
-            let put = |batch: &mut WriteBatch<'_, SimFs>, i: usize| {
+            let put = |batch: &mut WriteBatch<'_, DirFs>, i: usize| {
                 let value: &[u8] = &values[i];
                 batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
             };
