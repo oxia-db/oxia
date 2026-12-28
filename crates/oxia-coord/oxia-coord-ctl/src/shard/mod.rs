@@ -41,6 +41,7 @@ mod election;
 mod ensemble;
 mod features;
 mod metrics;
+mod restart;
 mod shard_controller;
 #[cfg_attr(
     not(test),

@@ -37,9 +37,11 @@ const NOT_SERVING: &str = "it says that it doesn't serve";
 
 impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
     /// Follows what the data server says of its health: one that closes says that it no longer serves, and
-    /// the watch of one that dies breaks at once.
+    /// the watch of one that dies breaks at once. One that restarts may answer the probe that follows, so the owner
+    /// hears of it once the watch answers again.
     pub(super) async fn watch_health(self: Rc<Self>) {
         let mut back_off = None;
+        let mut is_broken = false;
         loop {
             let error = match self.rpc.watch_health(&self.identity).await {
                 Ok(watch) => loop {
@@ -58,9 +60,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
                         Ok(ServingStatus::SERVING) => {
                             back_off = None;
                             self.become_available(epoch).await;
+                            if std::mem::take(&mut is_broken) {
+                                self.listener.maybe_restarted(&self.name);
+                            }
                         }
                         Ok(_) => self.become_unavailable(epoch, NOT_SERVING),
                         Err(error) => {
+                            is_broken = true;
                             self.verify_health().await;
                             break error;
                         }
@@ -87,7 +93,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
     async fn verify_health(&self) {
         let epoch = self.epoch.get();
         match self.check_health().await {
-            Ok(ServingStatus::SERVING) => self.become_available(epoch).await,
+            Ok(ServingStatus::SERVING) => {
+                self.become_available(epoch).await;
+                // The watch may only be opened again after a while
+                self.listener.maybe_restarted(&self.name);
+            }
             Ok(_) => self.become_unavailable(epoch, NOT_SERVING),
             Err(error @ (CtlError::DeadlineExceeded | CtlError::CallCancelled)) => {
                 warn!(
@@ -115,8 +125,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
             let failure = match self.check_health().await {
                 Ok(ServingStatus::SERVING) => {
                     back_off = None;
-                    failures = 0;
                     self.become_available(epoch).await;
+                    if std::mem::take(&mut failures) > 0 {
+                        self.listener.maybe_restarted(&self.name);
+                    }
                     None
                 }
                 Ok(_) => Some(NOT_SERVING.to_owned()),
