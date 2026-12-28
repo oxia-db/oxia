@@ -14,8 +14,6 @@
 
 //! A shard that follows the leader of its term.
 
-use std::rc::Rc;
-
 use oxia_async::Promise;
 use oxia_db::{Database, DatabaseReader, DbReader, INVALID_TERM};
 use roble::Fs;
@@ -63,18 +61,15 @@ impl<F: Fs + 'static> Follower<F> {
         files: OpenFiles<F>,
         split: Option<SplitRange>,
     ) -> Self {
-        // Another member leads: the streams that the clients opened here end
-        let ctx = shard.inner.tasks.ctx();
-        let next = Rc::new(ctx.child_token());
-        shard.inner.streams.replace(next).cancel();
         let (log, db, commit) = files;
         let term = db.reader().term().number;
         // A stream alone makes no follower, as in Go: its first entry does, or a truncation, or a
         // snapshot
         shard.become_fenced(term, log.reader().clone());
+        let ctx = shard.inner.tasks.ctx().child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(shard, term, log.reader(), commit.committed());
-        let worker = ApplyWorker::new(ctx.child_token(), applying.filter(hash_range), db);
+        let worker = ApplyWorker::new(ctx, applying.filter(hash_range), db);
         Follower {
             log: FollowerLog::Idle(log, commit),
             worker,

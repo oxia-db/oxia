@@ -96,8 +96,9 @@ pub trait ShardWriter {
     ///
     /// It ends after the last response, or with the first error: of `requests`, or of a write, as
     /// [`write`](Self::write) and its promise give it. The shard ends it, with
-    /// [`ShardError::NotLeader`], as it follows another leader, or closes, but not as it leads again in
-    /// a later term. Dropped, it leaves the writes that it took to the shard, which goes on with them.
+    /// [`ShardError::NotLeader`], with the term that it leads, also if it leads the next one: after the
+    /// responses to the writes that the term applied. Dropped, it leaves the writes that it took to the
+    /// shard, which goes on with them.
     fn write_stream<E: From<ShardError>>(
         &self,
         requests: impl Stream<Item = Result<WriteRequest, E>>,
@@ -117,9 +118,9 @@ pub trait ShardWriter {
 /// seconds after the shard has to close its database, whether its client takes the results or not:
 /// for a snapshot, for another sorting of the keys, with the shard or with its server.
 ///
-/// [`sequence_updates`](Self::sequence_updates) and [`notifications`](Self::notifications) go on
-/// across the terms that the shard leads. They end at once as it follows another leader, which the
-/// client is to ask, or as it closes.
+/// [`sequence_updates`](Self::sequence_updates) and [`notifications`](Self::notifications) end at
+/// once with the term that the shard leads, though it may lead the next one too: the client asks the
+/// leader again.
 ///
 /// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
 /// [`ShardError::Closed`] once it is closed.

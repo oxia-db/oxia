@@ -94,10 +94,6 @@ pub(crate) struct ShardInner<F: Fs, R> {
     ///
     /// The leader's has a handle on the quorum, which has one on the shard: the close takes it down.
     pub(crate) view: RefCell<View<F, R>>,
-    /// The context of the streams of the clients, as the one of Go's leader controller, in that of the
-    /// shard: the streams go on across the terms that this member leads. Once the shard follows another
-    /// leader, another takes its place, for the streams of the next time that it leads.
-    pub(crate) streams: RefCell<Rc<CancellationToken>>,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
@@ -180,7 +176,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             namespace: namespace.to_owned(),
             config,
             view: RefCell::new(View::Closed),
-            streams: RefCell::new(Rc::new(tasks.ctx().child_token())),
             write_latency: latency(
                 "oxia_server_leader_write_latency",
                 "Latency for write operations in the leader",
