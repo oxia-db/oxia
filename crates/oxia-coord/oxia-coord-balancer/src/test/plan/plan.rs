@@ -1,0 +1,143 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::plan::load::Load;
+use crate::tests::fixtures::{add_shard, apply, cluster, describe, index};
+
+/// The moves planned on `stats`, as their descriptions.
+fn moves(stats: &ClusterStats) -> Vec<String> {
+    describe(&plan(stats).moves)
+}
+
+/// The gap between the most and the least loaded data servers of the configuration, the first `count`.
+fn spread(counts: &[i64], count: usize) -> i64 {
+    let counts = &counts[..count];
+    counts.iter().max().unwrap() - counts.iter().min().unwrap()
+}
+
+#[test]
+fn test_planner_plan_drains_removed_data_server() {
+    let mut stats = cluster(&["n0", "n1", "n2"], &["r"]);
+    add_shard(&mut stats, "a", 1, &["r", "n0"]);
+    add_shard(&mut stats, "a", 2, &["n1", "n2"]);
+
+    let plan = plan(&stats);
+
+    assert_eq!(plan.blocked, []);
+    assert_eq!(describe(&plan.moves), ["replace 1 r n1"]);
+    assert_eq!(plan.moves[0].tier, Tier::Drain);
+}
+
+#[test]
+fn test_planner_plan_settles_balanced() {
+    for count in 3..=6 {
+        let mut stats = cluster(&["n0", "n1", "n2", "n3", "n4", "n5"][..count], &["r"]);
+        // Every replica starts on the first data servers, and a removed one
+        for id in 0..12 {
+            add_shard(&mut stats, "a", id, &["n0", "n1", "r"]).leader = Some(0);
+            add_shard(&mut stats, "b", 100 + id, &["n0", "n1"]).leader = Some(0);
+        }
+
+        let mut made = 0;
+        while let Some(first) = plan(&stats).moves.first() {
+            apply(&mut stats, first);
+            made += 1;
+            assert!(made < 1000, "the plan doesn't settle");
+        }
+
+        let members = || stats.shards().flat_map(|shard| &shard.stats.ensemble);
+        assert!(!members().any(|&member| member == index(&stats, "r")));
+        let load = Load::of_replicas(&stats);
+        assert!(spread(&load.namespaces[0], count) <= 1);
+        assert!(spread(&load.namespaces[1], count) <= 1);
+        assert!(spread(&load.total, count) <= 1);
+    }
+}
+
+#[test]
+fn test_planner_plan_moves_on_a_gap_of_two() {
+    let mut stats = cluster(&["n0", "n1", "n2", "n3"], &[]);
+    let ensembles = [
+        ["n0", "n1"],
+        ["n0", "n2"],
+        ["n0", "n3"],
+        ["n0", "n1"],
+        ["n2", "n3"],
+    ];
+    for (ensemble, id) in ensembles.iter().zip(1..) {
+        add_shard(&mut stats, "a", id, ensemble);
+    }
+
+    // n0 has 4 replicas, the others 2
+    let plan = plan(&stats);
+    assert_eq!(plan.moves.len(), 1);
+    assert!(describe(&plan.moves)[0].contains(" n0 "));
+
+    // n0 has 3, a gap of 1
+    apply(&mut stats, &plan.moves[0]);
+    assert!(moves(&stats).is_empty());
+}
+
+#[test]
+fn test_planner_plan_respects_the_limits() {
+    // One replica onto each data server
+    let mut stats = cluster(&["n0", "n1", "n2", "n3", "n4"], &["r"]);
+    for id in 0..4 {
+        add_shard(&mut stats, "a", id, &["r", "n0"]);
+        add_shard(&mut stats, "b", 10 + id, &["r", "n0"]);
+    }
+    let moves_of = moves(&stats);
+    let mut targets: Vec<_> = moves_of.iter().map(|of| of.rsplit(' ').next()).collect();
+    targets.sort_unstable();
+    assert_eq!(targets, [Some("n1"), Some("n2"), Some("n3"), Some("n4")]);
+
+    // One move of each shard
+    let mut stats = cluster(&["n0", "n1", "n2", "n3"], &["r0", "r1"]);
+    add_shard(&mut stats, "a", 1, &["r0", "r1", "n0"]);
+    assert_eq!(moves(&stats).len(), 1);
+}
+
+#[test]
+fn test_planner_plan_prefers_moving_a_follower() {
+    let mut stats = cluster(&["n0", "n1", "n2"], &["r0", "r1"]);
+    let leader = index(&stats, "r0");
+    add_shard(&mut stats, "a", 1, &["r0", "r1", "n0"]).leader = Some(leader);
+
+    assert_eq!(moves(&stats), ["replace 1 r1 n1"]);
+}
+
+/// The moves name their data servers as the configuration does.
+#[test]
+fn test_plan_add_returns_the_action_of_each_kind() {
+    let mut stats = cluster(&["n0", "n1"], &["r"]);
+    let identities: Vec<_> = stats
+        .data_servers
+        .iter()
+        .map(|of| of.identity.clone())
+        .collect();
+
+    add_shard(&mut stats, "b", 4, &["r", "n0"]);
+    let replace = Change::ReplaceReplica {
+        from: identities[2].clone(),
+        to: identities[1].clone(),
+    };
+    let expected = Move {
+        namespace: "b".to_owned(),
+        shard: 4,
+        change: replace,
+        tier: Tier::Drain,
+    };
+    assert_eq!(plan(&stats).moves, [expected]);
+}

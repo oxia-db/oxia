@@ -12,4 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The plan of a round: a phase for each kind of move.
+//! The plan of a round: the moves of the replicas, and those that can't leave their removed data server.
+
+mod blocked;
+mod load;
+mod plan;
+mod replicas;
+
+pub use self::blocked::{Blocked, Obstacle};
+pub use self::plan::{Change, Move, Plan, Tier, plan};
