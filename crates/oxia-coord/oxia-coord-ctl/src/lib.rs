@@ -18,6 +18,7 @@
 
 pub mod cluster;
 pub mod dataserver;
+pub mod error;
 pub mod feature;
 pub mod rpc;
 pub mod shard;
