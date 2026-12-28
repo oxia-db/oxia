@@ -36,6 +36,7 @@
 //! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
 //! (D21), which a factory exports when it is given a meter provider.
 
+mod delete;
 mod formats;
 mod iterators;
 mod kv;

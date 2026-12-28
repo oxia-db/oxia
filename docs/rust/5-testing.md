@@ -225,11 +225,15 @@ the real compio. It appears in no test of theirs.
   crash kills the process, which ends every task of the server and closes its sockets at
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
   decides.
-- **The coordinator** is a driver that makes the coordinator's calls: elections with
+- **The coordinator** is one of two. `Coordinator` is a driver that makes the
+  coordinator's calls, for the scenarios that need an exact order of them: elections with
   Go's retries, fencing a quorum, ensemble changes, shard assignments, deletions, and
-  splits (`Split`). When the Rust coordinator exists
-  ([the coordinator and the rest](6-coordinator.md)), it replaces the driver as a process
-  of its own, and the scenarios don't change.
+  splits (`Split`). `Coordinators` are the real ones
+  ([the coordinator and the rest](6-coordinator.md)), each a process of its own, for the
+  scenarios that a coordinator drives by itself. They share the two documents, in memory,
+  and a lease of 15 s that they reach over a network of their own: one of them can die, be
+  cut off from the documents, be paused, or go on as if it still led. A test can hold one
+  at any store of the status and at any call to a data server.
 - **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
   reads, lists and range scans, sessions, notifications, sequential keys and secondary
   indexes. The Rust client of `oxia-client-rust` joins it once it builds under the
@@ -290,6 +294,14 @@ the real compio. It appears in no test of theirs.
   | A coordinator dies at any step of a split, while clients write | The next one completes it, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
   | A coordinator that was overtaken at any step of a split goes on beside the next one | No acknowledged write is lost, and the members of each shard hold the same | `tests/coordinator_splits.rs` |
   | A data server dies at any step of a split, the one that leads the parent or another one | The split completes, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
+  | A coordinator dies, is paused or goes on without the leadership at any step of an election | The next one goes on from what is stored, no term has two leaders or two coordinators, and no acknowledged write is lost | `tests/takeovers.rs` |
+  | A store of the last coordinator comes late, or someone else stores the status | The late one doesn't go through, and the coordinator that leads goes on from what is there | `tests/takeovers.rs` |
+  | A data server takes the place of another one, and a coordinator dies or is overtaken at any step | The shards move, the one that left is drained, with or without it, and no acknowledged write is lost | `tests/moves.rs` |
+  | The data servers move to other addresses, one after the other, and a coordinator dies on the way | The members of each shard get the new ones, by an election, and no acknowledged write is lost | `tests/moves.rs` |
+  | A coordinator dies or is overtaken as it deletes namespaces, which can be made again meanwhile | They are gone, no deleted shard comes back, and those made again have other shards | `tests/configuration.rs` |
+  | Nobody can read the configuration any more, and the coordinator dies | Nothing is taken away, the shards still get a leader, and all goes on once it is repaired | `tests/configuration.rs` |
+  | A data server restarts at once, closes, dies, loses power, or is cut off | Another one leads its shards, or itself again, and it catches up once it is back | `tests/failures.rs` |
+  | The data server that is elected is cut off before it hears that it leads | The shard takes writes as soon as a majority of its members is reached | `tests/failures.rs` |
   | A member of a child has the first entries of the parent in its log, and the others only a snapshot, as the child elects its first leader | The one that is behind doesn't lead, and gets the rest | `tests/coordinator_splits.rs` |
   | The same, and that leader dies before the member has caught up | The third one leads, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
   | A member of a child has entries that the parent never committed, and is down as the parent elects | The split waits for it, and empties it: no acknowledged write is lost | `tests/coordinator_splits.rs` |
@@ -310,7 +322,8 @@ the real compio. It appears in no test of theirs.
   seeds as the nightly run; `just sim-replay <seed> <scenario>` replays one. They set
   `OXIA_SIM_SEEDS`, `OXIA_SIM_FIRST_SEED`, `OXIA_SIM_SEED` and
   `OXIA_SIM_CHECK_DETERMINISM`; compio-sim's own names (`COMPIO_SIM_SEED`, ...) are read
-  where Oxia's are unset. A failing seed is printed with its replay command.
+  where Oxia's are unset. A failing seed is printed with its replay command. With
+  `OXIA_SIM_LOG=1`, the replay writes the logs of the servers, with the virtual time.
 - `just sim-nextest [seeds] [checked]` runs them as CI does, on cargo-nextest, a process
   per test, and `just sim-archive` builds them once into an archive that nextest runs in
   shards (`--archive-file .. --partition count:k/n`). `just sim-check` runs clippy on

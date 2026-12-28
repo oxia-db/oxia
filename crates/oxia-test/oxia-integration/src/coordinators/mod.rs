@@ -22,9 +22,11 @@ mod checks;
 mod coordinators;
 mod data_servers;
 mod documents;
+mod loss;
 mod record;
 mod settled;
 
 pub use self::coordinators::{Coordinators, namespace};
+pub use self::loss::Loss;
 pub use self::record::{Call, Hold, Method, Step};
 pub use self::settled::is_steady;
