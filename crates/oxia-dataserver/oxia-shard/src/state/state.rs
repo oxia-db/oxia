@@ -20,7 +20,7 @@
 //! | `become_leader` | refused | `Leader` | `Leader` | refused |
 //! | `truncate` | refused | `Follower` | `Follower`, but not once it has something of its leader | `Follower` |
 //! | `replicate` | refused: a snapshot first | `Follower` | the next stream | `Follower` |
-//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | refused once it is whole |
+//! | `install_snapshot` | `Follower` | `Follower` | `Follower`, but not while a stream is open | refused once whole |
 //! | `add_follower`, `remove_observer`, `freeze` | refused | refused | refused | the same `Leader` |
 //! | `delete` | gone | gone | gone | gone |
 //!
