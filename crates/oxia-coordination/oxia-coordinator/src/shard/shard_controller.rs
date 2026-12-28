@@ -165,7 +165,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 return;
             };
             // Another change may have elected one meanwhile
-            if shard.leader.is_set() && shard.leader.name_or_default() == data_server {
+            if shard.leader.name_or_default() == data_server {
                 info!(
                     shard = controller.shard,
                     leader = data_server,
@@ -186,16 +186,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
                 return;
             };
             let metadata = &controller.metadata;
-            let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
-            else {
-                // Only before the first ones are read, which is before this coordinator leads
-                return;
-            };
-            let has_moved = shard.ensemble.iter().any(|member| {
-                let registered = registered(member, &config, &status);
-                registered.public != member.public || registered.internal != member.internal
-            });
-            if has_moved {
+            // Both were read before this coordinator led
+            if let (Ok(config), Ok(status)) = (metadata.config().await, metadata.status().await)
+                && shard.ensemble.iter().any(|member| {
+                    let registered = registered(member, &config, &status);
+                    registered.public != member.public || registered.internal != member.internal
+                })
+            {
                 info!(
                     shard = controller.shard,
                     "The address of a member changed, starting an election"
@@ -210,6 +207,14 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let Some((mut turn, shard)) = self.next_turn().await else {
             return;
         };
+        info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            term = shard.term,
+            leader = shard.leader.name_or_default(),
+            status = ?shard.status,
+            "Started the controller of the shard"
+        );
         self.metrics.term.record(shard.term);
         if turn.term.is_some() {
             // A notice of the owner had its turn first, and elected a leader
@@ -306,10 +311,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let interval = jitter(self.periods.periodic_tasks, random);
         while self.pause(interval).await.is_some() {
             self.delete_removed_copies().await;
-            let Some((mut turn, shard)) = self.next_turn().await else {
-                return;
-            };
-            self.check_term_features(&mut turn, &shard).await;
+            if let Some((mut turn, shard)) = self.next_turn().await {
+                self.check_term_features(&mut turn, &shard).await;
+            }
         }
     }
 

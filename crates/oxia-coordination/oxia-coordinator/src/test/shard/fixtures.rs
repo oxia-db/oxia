@@ -323,8 +323,6 @@ pub(crate) struct FakeOwner {
     features: RefCell<BTreeMap<String, Option<Features>>>,
     pub(crate) elected: RefCell<Vec<i64>>,
     pub(crate) deleted: RefCell<Vec<i64>>,
-    /// Called once the features of a data server are asked for, once.
-    pub(crate) on_features: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl FakeOwner {

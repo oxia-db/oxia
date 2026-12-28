@@ -525,3 +525,15 @@ async fn test_controller_debug() {
     );
     controller.close().await;
 }
+
+/// The controller closes while it verifies the members: it takes no new term, which would only cost the shard
+/// another election.
+#[compio::test]
+async fn test_controller_close_ends_the_verification() {
+    let cluster = Cluster::new(steady_shard(1, &ENSEMBLE)).await;
+    cluster.get("s1").hang();
+    let controller = cluster.controller();
+    cluster.get("s1").get_status.expect(SHARD, 0).await;
+    controller.close().await;
+    assert_eq!(cluster.shard().await, steady_shard(1, &ENSEMBLE));
+}

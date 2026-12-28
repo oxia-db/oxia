@@ -432,10 +432,9 @@ async fn test_election_gives_way_to_the_deletion_of_the_shard() {
             let deleted = Ok(DeleteShardResponse::default());
             cluster.get(name).delete_shard.answer(deleted);
         }
-        // The election goes on
-        for name in ["s1", "s2"] {
-            cluster.fences(name, 1, 0);
-        }
+        // The election goes on, and s1 is ahead
+        cluster.fences("s1", 1, 1);
+        cluster.fences("s2", 1, 0);
         cluster.leads("s1");
         eventually(|| *cluster.owner.deleted.borrow() == [SHARD]).await;
         assert_eq!(cluster.find(SHARD).await, None, "{name}");

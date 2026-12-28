@@ -92,10 +92,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     }
 
     async fn retry_election(self: Rc<Self>) {
-        while self.pause(self.periods.retry).await.is_some() {
-            let Ok(mut turn) = self.turn().await else {
-                return;
-            };
+        while self.pause(self.periods.retry).await.is_some()
+            && let Ok(mut turn) = self.turn().await
+        {
             // Another change may have elected a leader meanwhile
             if !turn.is_election_due || self.elect(&mut turn, None, None).await.is_ok() {
                 return;
