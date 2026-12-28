@@ -57,6 +57,12 @@
 //!            +----------------------+
 //!            | 7. BecomeLeader      |    the other fenced members of the ensemble follow
 //!            +----------------------+
+//!                       |
+//!                       v
+//! the workers of the term (`workers`), until the next one:
+//!   - `fence_late_member`, for each member that missed the fence, which it adds as a follower
+//!   - `wait_for_catch_up`: once a majority of the ensemble has committed the head entry of the leader,
+//!     the pending change is finished, and once every member has, that is stored
 //! ```
 //!
 //! A step that fails (x) fails the election, and another one starts from what is stored, a second later,
@@ -83,12 +89,17 @@
 //! - `from` is ahead of all of them: it goes back into the ensemble in place of `to`, and leads. The change is
 //!   undone, as Raft goes back to the configuration before a change that isn't committed, and the copy of
 //!   `to` is deleted.
+//!
+//! How far the members have caught up is only known to the workers: after a restart of the coordinator, an
+//! election finishes the change.
 
 mod choice;
 mod election;
 mod fence;
 mod pinned;
 mod term;
+mod workers;
 
 pub(super) use self::fence::majority;
 pub(super) use self::term::registered;
+pub(super) use self::workers::ElectedTerm;

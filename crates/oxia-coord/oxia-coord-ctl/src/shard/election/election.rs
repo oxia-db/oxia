@@ -116,6 +116,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let started = Instant::now();
         let (mut shard, mut options) = self.new_term(change).await?;
         self.metrics.term.record(shard.term);
+        // Not before: if this one is refused, the last term goes on
+        if let Some(term) = turn.term.take() {
+            term.close().await;
+        }
         if let Some(change) = change {
             info!(
                 shard = self.shard,
@@ -175,7 +179,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             "Elected a new leader"
         );
         self.metrics.election_latency.record(started.elapsed());
-        Ok(choice.leader.server)
+        let leader = choice.leader.server.clone();
+        turn.term = Some(self.start_workers(request, choice));
+        Ok(leader)
     }
 
     /// Stores the leader of `term`, with the ensemble that it leads and what is left of its change.
@@ -242,7 +248,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
 }
 
 /// Has the copy that `data_server` has of `shard`, which it left, deleted later, as Go's `AddDataServer`.
-fn add_pending_deletion(shard: &mut ShardMetadata, data_server: Option<&DataServerIdentity>) {
+pub(super) fn add_pending_deletion(
+    shard: &mut ShardMetadata,
+    data_server: Option<&DataServerIdentity>,
+) {
     let pending = &mut shard.pending_delete_shard_nodes;
     if let Some(data_server) = data_server
         && !pending.iter().any(|server| is_same(server, data_server))

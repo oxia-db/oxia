@@ -100,6 +100,26 @@ async fn test_new_controller_retries_shard_status_load_error() {
     controller.close().await;
 }
 
+/// While the first read of the status is tried again, a notice may elect a leader first: the start has nothing
+/// left to do.
+#[compio::test]
+async fn test_new_controller_keeps_the_leader_of_a_notice() {
+    let mut cluster = Cluster::new(steady_shard(1, &ENSEMBLE)).await;
+    // Long enough for the notice to come before the start tries again, on a busy machine too
+    cluster.periods.retry = Duration::from_millis(200);
+    cluster.fail_loads(1).await;
+    let controller = cluster.controller();
+    // The start waits, and the notice comes
+    eventually(|| cluster.faults.loads.get() == 0).await;
+    elect_s1(&cluster);
+    controller.data_server_failed("s1");
+    cluster.wait_for_leader("s1", 2).await;
+    oxia_rt::sleep(2 * cluster.periods.retry).await;
+    settled(&controller).await;
+    assert_eq!(cluster.shard().await.term, 2);
+    controller.close().await;
+}
+
 #[compio::test]
 async fn test_new_controller_keeps_present_leader() {
     let cluster = Cluster::new(steady_shard(1, &ENSEMBLE)).await;
@@ -107,6 +127,28 @@ async fn test_new_controller_keeps_present_leader() {
     controller.close().await;
     assert_eq!(cluster.shard().await, steady_shard(1, &ENSEMBLE));
     assert!(ENSEMBLE.iter().all(|name| !cluster.is_fenced(name)));
+}
+
+/// Only the election that waited for it knows how far the ensemble has caught up: a coordinator that takes
+/// over elects a leader, and stores the catch-up then.
+#[compio::test]
+async fn test_new_controller_elects_leader_when_ensemble_not_caught_up() {
+    let cluster = Cluster::new(ShardMetadata {
+        ensemble_caught_up: false,
+        ..steady_shard(1, &ENSEMBLE)
+    })
+    .await;
+    // The members serve the shard as it is stored
+    cluster.answers_status("s1", 1, ServingStatus::LEADER, 0);
+    cluster.follows("s2", 1, 0);
+    cluster.follows("s3", 1, 0);
+    elect_s1(&cluster);
+    cluster.follows("s2", 2, 0);
+    cluster.follows("s3", 2, 0);
+    let controller = cluster.controller();
+    let shard = cluster.wait_for(|shard| shard.ensemble_caught_up).await;
+    assert_eq!((shard.term, shard.leader.name_or_default()), (2, "s1"));
+    controller.close().await;
 }
 
 /// Only an election finishes a pending change, even if there is a leader.
@@ -385,6 +427,7 @@ fn test_shard_periods_default() {
     let periods = ShardPeriods::default();
     assert_eq!(periods.retry, Duration::from_secs(1));
     assert_eq!(periods.status_timeout, Duration::from_secs(3));
+    assert_eq!(periods.catch_up, Duration::from_millis(100));
     assert_eq!(periods.fence_grace, Duration::from_millis(100));
 }
 
