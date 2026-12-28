@@ -261,7 +261,7 @@ Each call of the coordinator, and of a leader on another server, is a method of 
 the shard, which goes on to its end also if the caller goes away:
 
 1. It takes the `control`.
-2. It takes the state by value (`take`), for which the files open if they aren't open. `Changing` then
+2. It takes the state by value (`take`), for which the files open if they aren't open. `Transitioning` then
    stands in its place. The calls that only a leader takes use what the leader has (`leader_in`),
    leave the state where it is, and open nothing.
 3. It calls the state, whose method for the change gives back the next state and the answer. The trait
@@ -270,7 +270,7 @@ the shard, which goes on to its end also if the caller goes away:
 4. It puts the next state in its place (`put`). So whoever hears the answer finds the shard in its next
    state, or in a later one.
 
-One that panics leaves `Changing`, and the shard refuses every other one: the process ends then. A
+One that panics leaves `Transitioning`, and the shard refuses every other one: the process ends then. A
 deletion leaves no state, and cancels the context of the shard, which then takes no call: a new term
 that waits behind it hears so, and the coordinator, which repeats it, gets a new member, which is empty.
 
@@ -327,7 +327,7 @@ coroutine that waits, then calls a method. It is named for what it does, as `tak
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
 server may be gone, and its connection can seem alive for two and a half minutes, until its TCP
 keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So each waits in a
-context of its own, which stands in `Changing` while the change has the state. What can't be cut, such
+context of its own, which stands in `Transitioning` while the change has the state. What can't be cut, such
 as a flush, runs to its end. These cancel it:
 
 - **A later term** than the one that the shard has. The member has to take part in the election.

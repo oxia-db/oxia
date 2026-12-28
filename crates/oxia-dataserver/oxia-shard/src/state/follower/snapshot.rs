@@ -28,7 +28,7 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::shard::StatePlace;
+use crate::shard::CurrentState;
 use crate::state::State;
 use crate::state::state::check_stream_term;
 use crate::state::{OpenFiles, Outcome, ShardState, now_millis};
@@ -106,13 +106,18 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let first = match first_chunk(&state, &mut stream).await {
         Ok(Some(first)) => first,
-        Ok(None) => return (StatePlace::Open(state), Ok(())),
+        Ok(None) => return (CurrentState::Open(state), Ok(())),
         Err(error) => return state.refuse(error),
     };
     let files = state.stop().await;
     let loaded = match load(shard, split.as_ref(), &first, &mut stream).await {
         Ok(loaded) => loaded,
-        Err(error) => return (StatePlace::Open(ShardState::new(shard, files)), Err(error)),
+        Err(error) => {
+            return (
+                CurrentState::Open(ShardState::new(shard, files)),
+                Err(error),
+            );
+        }
     };
     let heard = files.2.heard();
     let files = match replace(shard, files, loaded).await {
@@ -127,10 +132,13 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     if stream.replies.send(response.encode_to_vec()).await.is_err() {
         let error = ShardError::StreamEnded.change_failed("failed to send snapshot response");
-        return (StatePlace::Open(ShardState::new(shard, files)), Err(error));
+        return (
+            CurrentState::Open(ShardState::new(shard, files)),
+            Err(error),
+        );
     }
     let follower = Follower::new(shard, files, split, true);
-    (StatePlace::Open(follower.into()), Ok(()))
+    (CurrentState::Open(follower.into()), Ok(()))
 }
 
 /// The first chunk of a snapshot, if the leader sends one: the shard, which is in `state`, stays

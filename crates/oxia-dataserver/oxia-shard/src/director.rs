@@ -27,7 +27,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replication::ReplicationProvider;
-use crate::shard::StatePlace;
+use crate::shard::CurrentState;
 use crate::{DirectorConfig, Role, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
@@ -72,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> 
     fn drop(&mut self) {
         self.ctx.cancel();
         for shard in self.shards.get_mut().values() {
-            shard.put(StatePlace::Closed);
+            shard.put(CurrentState::Closed);
         }
     }
 }

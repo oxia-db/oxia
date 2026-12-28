@@ -80,7 +80,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// which the changes wait for.
     pub(crate) control: Mutex<()>,
     /// What the shard is now.
-    pub(crate) state: RefCell<StatePlace<F, R>>,
+    pub(crate) state: RefCell<CurrentState<F, R>>,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
@@ -98,16 +98,17 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
 }
 
-/// Where a shard has its state, for its changes, and for those who don't wait for them: the clients, and who
-/// asks for the status.
-pub(crate) enum StatePlace<F: Fs + 'static, R: ReplicationProvider + 'static> {
+/// What a shard is now, for its changes, and for those who don't wait for them: the clients, and who asks for
+/// the status.
+pub(crate) enum CurrentState<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// The files of the shard aren't open: no call opened them yet, or they didn't open again after a
     /// failure. The next change opens them.
     Closed,
-    /// A change has the state, until it puts the next one here. The others see the shard as it was, but for
-    /// a leader, which they see fenced: it takes no more of its clients, and a coordinator that checks that
-    /// the shard has one doesn't take it for that. After a change that panicked, it stays.
-    Changing {
+    /// A change has taken the state out, and builds the next one: what the others see meanwhile. That is the
+    /// shard as it was, but for a leader, which they see fenced: it takes no more of its clients, and a
+    /// coordinator that checks that the shard has one doesn't take it for that. After a change that panicked,
+    /// it stays.
+    Transitioning {
         role: Role,
         term: i64,
         log: LogReader,
@@ -118,12 +119,12 @@ pub(crate) enum StatePlace<F: Fs + 'static, R: ReplicationProvider + 'static> {
     Open(ShardState<F, R>),
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> StatePlace<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> CurrentState<F, R> {
     pub(crate) fn role(&self) -> Role {
         match self {
-            StatePlace::Closed => Role::NotMember,
-            StatePlace::Changing { role, .. } => *role,
-            StatePlace::Open(state) => state.role(),
+            CurrentState::Closed => Role::NotMember,
+            CurrentState::Transitioning { role, .. } => *role,
+            CurrentState::Open(state) => state.role(),
         }
     }
 
@@ -134,11 +135,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> StatePlace<F, R> {
     /// [`ShardError::NotMember`]: the files of the shard aren't open.
     pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
         match self {
-            StatePlace::Closed => Err(ShardError::NotMember),
-            StatePlace::Changing {
+            CurrentState::Closed => Err(ShardError::NotMember),
+            CurrentState::Transitioning {
                 role, term, log, ..
             } => Ok(ShardStatus::of_member(*role, *term, log)),
-            StatePlace::Open(state) => Ok(state.status()),
+            CurrentState::Open(state) => Ok(state.status()),
         }
     }
 }
@@ -195,7 +196,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             tasks,
             role_counts,
             control: Mutex::default(),
-            state: RefCell::new(StatePlace::Closed),
+            state: RefCell::new(CurrentState::Closed),
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         };
@@ -212,7 +213,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn close(&self) {
         // The change that runs ends, and those that wait hear that the shard is closed
         self.inner.tasks.close().await;
-        if let StatePlace::Open(state) = self.put(StatePlace::Closed) {
+        if let CurrentState::Open(state) = self.put(CurrentState::Closed) {
             state.close(self).await;
         }
     }
@@ -304,13 +305,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if ctx.is_cancelled() {
             return Err(ShardError::Cancelled);
         }
-        let is_closed = matches!(&*self.inner.state.borrow(), StatePlace::Closed);
+        let is_closed = matches!(&*self.inner.state.borrow(), CurrentState::Closed);
         if is_closed {
             let state = ShardState::open(self, key_sorting).await?;
-            self.put(StatePlace::Open(state));
+            self.put(CurrentState::Open(state));
         }
         let changing = match &*self.inner.state.borrow() {
-            StatePlace::Open(state) => StatePlace::Changing {
+            CurrentState::Open(state) => CurrentState::Transitioning {
                 role: match state.role() {
                     Role::Leader => Role::Fenced,
                     role => role,
@@ -322,16 +323,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             _ => return Err(ShardError::Closed),
         };
         match self.put(changing) {
-            StatePlace::Open(state) => Ok(state),
+            CurrentState::Open(state) => Ok(state),
             _ => Err(ShardError::Closed),
         }
     }
 
-    /// Puts `next` in the place of the state, gives what was there, and counts the shard by its role.
-    pub(crate) fn put(&self, next: StatePlace<F, R>) -> StatePlace<F, R> {
-        let role_of = |place: &StatePlace<F, R>| match place {
-            StatePlace::Closed => None,
-            place => Some(place.role()),
+    /// Puts `next` where the state is, gives what was there, and counts the shard by its role.
+    pub(crate) fn put(&self, next: CurrentState<F, R>) -> CurrentState<F, R> {
+        let role_of = |current: &CurrentState<F, R>| match current {
+            CurrentState::Closed => None,
+            current => Some(current.role()),
         };
         let role = role_of(&next);
         let before = self.inner.state.replace(next);
@@ -347,10 +348,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// coordinator gives up on its call after 30 s, and the next one finds that snapshot under way.
     pub(crate) fn interrupt(&self) {
         match &*self.inner.state.borrow() {
-            StatePlace::Changing { ctx, .. } => ctx.cancel(),
+            CurrentState::Transitioning { ctx, .. } => ctx.cancel(),
             // It may wait for a follower that joins, and the term ends anyway
-            StatePlace::Open(ShardState::Leader(leader)) => leader.serving.quorum.ctx().cancel(),
-            StatePlace::Closed | StatePlace::Open(_) => {}
+            CurrentState::Open(ShardState::Leader(leader)) => leader.serving.quorum.ctx().cancel(),
+            CurrentState::Closed | CurrentState::Open(_) => {}
         }
     }
 
@@ -365,16 +366,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         match &*self.inner.state.borrow() {
-            StatePlace::Open(state) => state.leader_in(term),
-            place => Err(ShardError::NotLeader { role: place.role() }),
+            CurrentState::Open(state) => state.leader_in(term),
+            current => Err(ShardError::NotLeader {
+                role: current.role(),
+            }),
         }
     }
 
     /// The term that the shard shows, or None if its files aren't open, and whether it leads.
     pub(crate) fn shown(&self) -> (Option<i64>, bool) {
-        let place = self.inner.state.borrow();
-        let term = place.status().ok().map(|status| status.term);
-        (term, place.role() == Role::Leader)
+        let current = self.inner.state.borrow();
+        let term = current.status().ok().map(|status| status.term);
+        (term, current.role() == Role::Leader)
     }
 
     /// What the leader of the shard serves its clients with. A read goes on with it while the shard
@@ -390,9 +393,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         match &*self.inner.state.borrow() {
-            StatePlace::Open(ShardState::Leader(leader)) => Ok(Rc::clone(&leader.serving)),
+            CurrentState::Open(ShardState::Leader(leader)) => Ok(Rc::clone(&leader.serving)),
             // With the role of the shard, which tells the client where to go
-            place => Err(ShardError::NotLeader { role: place.role() }),
+            current => Err(ShardError::NotLeader {
+                role: current.role(),
+            }),
         }
     }
 

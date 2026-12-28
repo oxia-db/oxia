@@ -42,7 +42,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replication::ReplicationProvider;
-use crate::shard::{ShardInner, StatePlace};
+use crate::shard::{CurrentState, ShardInner};
 use crate::state::CommitOffset;
 use crate::state::fenced::{Fenced, check_new_term, fence};
 use crate::state::follower::Follower;
@@ -65,7 +65,7 @@ pub(crate) struct Stream {
 
 /// What a change of a shard gives back: what [takes the place](Shard::put) of the state, the next one, or the
 /// same if it refused the change, or none if the files are closed; and the answer to the call.
-pub(crate) type Outcome<F, R, T> = (StatePlace<F, R>, Result<T, ShardError>);
+pub(crate) type Outcome<F, R, T> = (CurrentState<F, R>, Result<T, ShardError>);
 
 /// What a state of a shard does with each change of the shard. It refuses one that it doesn't take, and stays
 /// as it is: nothing waits before that, so nobody sees the state missing meanwhile.
@@ -111,7 +111,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
 
     /// The state doesn't take a change, and stays as it is.
     fn refuse<T>(self, error: ShardError) -> Outcome<F, R, T> {
-        (StatePlace::Open(self.into()), Err(error))
+        (CurrentState::Open(self.into()), Err(error))
     }
 
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its log ends, for
@@ -195,7 +195,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
         let (log, db, _) = self.stop().await;
         // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
         // it adds this member again, would take them for the new one, caught up
-        shard.put(StatePlace::Closed);
+        shard.put(CurrentState::Closed);
         let deleted = async {
             // The log goes first, once the readers of the database have ended, and the database even if
             // the log doesn't
@@ -208,7 +208,7 @@ pub(crate) trait State<F: Fs + 'static, R: ReplicationProvider + 'static>:
         if deleted.is_ok() {
             shard.inner.tasks.ctx().cancel();
         }
-        (StatePlace::Closed, deleted)
+        (CurrentState::Closed, deleted)
     }
 }
 
@@ -296,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
     /// The shard on what is on disk, after a failure closed its files: it goes on with them, and still
     /// knows the commit offset that its leaders told it, `heard`. Without them if they don't open: the next call
     /// that opens the shard tries again.
-    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> StatePlace<F, R> {
+    pub(crate) async fn recover(shard: &Shard<F, R>, heard: i64) -> CurrentState<F, R> {
         let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
         tracing::warn!(namespace, shard = id, "Recovering database after a failure");
         let opened = shard.open_files(None).await;
@@ -309,11 +309,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
                     %error,
                     "Failed to recover database, the shard is closed until its next call"
                 );
-                return StatePlace::Closed;
+                return CurrentState::Closed;
             }
         };
         commit.hear(heard);
-        StatePlace::Open(ShardState::new(shard, (log, db, commit)))
+        CurrentState::Open(ShardState::new(shard, (log, db, commit)))
     }
 }
 
