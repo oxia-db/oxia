@@ -64,13 +64,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         replies: Replies,
     ) -> Result<(), ShardError> {
         let shard = self.clone();
-        let installed = {
-            let loads = self.inner.loads.borrow();
-            let ctx = loads.ctx().clone();
-            loads.run(async move {
-                snapshot::install(&ctx, &shard, term, split, requests, replies).await
-            })
-        };
+        let installed = self
+            .inner
+            .tasks
+            .run(async move { snapshot::install(&shard, term, split, requests, replies).await });
         installed.await.unwrap_or(Err(ShardError::Closed))
     }
 }

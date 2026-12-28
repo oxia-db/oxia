@@ -71,9 +71,10 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
-    /// The changes that run, and the close. The context is a child of the director's, and the parent of
-    /// those of the parts: once it is cancelled, the shard is closed, or closes. It answers no call from then on:
-    /// another member may lead it since, and what this one has is then old.
+    /// The changes that run, the snapshots that load beside them, and the close. The context is a child of
+    /// the director's, and the parent of those of the parts: once it is cancelled, the shard is closed, or
+    /// closes. It answers no call from then on: another member may lead it since, and what this one has is
+    /// then old.
     pub(crate) tasks: Tasks,
     /// One change at a time has it, in the order in which they came: the calls of `handler::control` and
     /// `handler::replication`. The clients and the status never take it, and nor do the parts of the shard,
@@ -83,9 +84,6 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// servers, which may be gone, so a later term cancels it as it comes. Nothing has it once the election has
     /// ended.
     pub(crate) election: RefCell<CancellationToken>,
-    /// The snapshots that load beside the state: what they wait for, a leader that may be gone, holds up no change.
-    /// The deletion of the shard ends them, and the close. The context is a child of the one of `tasks`.
-    pub(crate) loads: RefCell<Rc<Tasks>>,
     /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
@@ -155,7 +153,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
             ),
-            loads: RefCell::new(Rc::new(Tasks::new(tasks.ctx().child_token()))),
             tasks,
             role_counts,
             control: Mutex::default(),
@@ -177,12 +174,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// its shutdown once its grace is over, leaves the rest to the next one, or has begun to close the files,
     /// which goes on to its end.
     pub async fn close(&self) {
-        // The change that runs ends, and those that wait hear that the shard is closed. So does another close
-        // that has come to the files
+        // The change that runs ends, as do the snapshots that load, and the changes that wait hear that the shard
+        // is closed. Another close that has come to the files ends too
         self.inner.tasks.close().await;
-        // Where they are: the next close waits for the same ones
-        let loads = Rc::clone(&self.inner.loads.borrow());
-        loads.close().await;
         let shard = self.clone();
         let closed = self.inner.tasks.run(async move {
             let state = shard.inner.state.borrow().clone();

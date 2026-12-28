@@ -20,6 +20,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
+use oxia_async::promise;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::tests::{poll_now, put, puts, record_term, write_entry};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
@@ -352,7 +353,15 @@ async fn a_deletion_waits_until_the_files_of_the_snapshots_are_gone() {
         let chunks = chunks_after(&env, 1, 0..5).await;
         let first = Loading::start(&env, &fc, 1, 1, &chunks).await;
         let second = Loading::start(&env, &fc, 2, 1, &chunks).await;
-        let deleted = oxia_rt::timeout(Duration::from_secs(10), fc.delete(1)).await;
+        // As a load whose disk takes its time to remove the files
+        let (removed, removing) = promise();
+        fc.inner.tasks.spawn(async move { removing.await.unwrap() });
+        let mut deleting = pin!(fc.delete(1));
+        let deleted = oxia_rt::timeout(Duration::from_millis(100), deleting.as_mut()).await;
+        deleted.expect_err("it doesn't wait for the loads");
+        assert_eq!(fc.role(), Role::NotMember);
+        removed.resolve(());
+        let deleted = oxia_rt::timeout(Duration::from_secs(10), deleting).await;
         deleted.expect("it waits for the leader").unwrap();
         for (loading, n) in [(first, 1), (second, 2)] {
             assert!(!has_files(&env, n).await);
@@ -360,6 +369,74 @@ async fn a_deletion_waits_until_the_files_of_the_snapshots_are_gone() {
             assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         }
         assert_eq!(env.open().await.term().await, INVALID_TERM);
+    })
+    .await;
+}
+
+/// A deletion that comes as a snapshot takes its place waits for that, and deletes what the shard has then.
+#[compio::test]
+async fn a_deletion_that_comes_as_a_snapshot_takes_its_place_deletes_it() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        // The database waits for it as it closes
+        let using = fc.db().await.unwrap();
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let mut finishing = pin!(loading.finish());
+        let taking = oxia_rt::timeout(Duration::from_millis(100), finishing.as_mut()).await;
+        taking.expect_err("it doesn't wait for the reader");
+        let mut deleting = pin!(fc.delete(1));
+        assert!(poll_now(deleting.as_mut()).is_pending());
+        drop(using);
+        let both = async { tokio::join!(deleting, finishing) };
+        let both = oxia_rt::timeout(Duration::from_secs(10), both).await;
+        let (deleted, _) = both.expect("they wait for each other");
+        deleted.unwrap();
+        assert!(!has_files(&env, 1).await);
+        assert_eq!(env.open().await.term().await, INVALID_TERM);
+    })
+    .await;
+}
+
+/// A deletion that fails leaves the snapshots that load to go on. The shard removes their files as it opens again,
+/// so that such a one is refused once it is whole, and takes the next one.
+#[compio::test]
+async fn a_snapshot_that_loads_as_a_deletion_fails_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = chunks_after(&env, 1, 0..5).await;
+        let loading = Loading::start(&env, &fc, 1, 1, &chunks).await;
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        let set_mode = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&shards, permissions).unwrap();
+        };
+        set_mode(0o555);
+        fc.delete(1).await.unwrap_err();
+        set_mode(0o755);
+        assert!(!loading.installing.is_finished(), "the deletion ended it");
+        // This disk lists no directory, so the open doesn't find them
+        let staged = format!("data/snapshots/shard-{SHARD}/install-1");
+        for file in env.fs.list(Path::new(&staged)).await.unwrap() {
+            env.fs
+                .remove(&Path::new(&staged).join(file.name))
+                .await
+                .unwrap();
+        }
+        new_term(&fc, 1).await.unwrap();
+
+        let err = loading.finish().await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to complete snapshot"),
+            "{err}"
+        );
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(fc.applied_offset().await, 4);
+        fc.close().await;
     })
     .await;
 }

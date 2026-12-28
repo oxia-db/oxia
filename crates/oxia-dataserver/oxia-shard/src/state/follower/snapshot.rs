@@ -32,7 +32,7 @@ use crate::traits::ShardLifecycle;
 use crate::{Role, Shard, ShardControl, SplitRange};
 
 /// Replaces the log and the database of `shard` with the snapshot that the leader of `term` sends, or one that
-/// doesn't say it, as long as `ctx` lasts. The shard then follows the leader, which gets
+/// doesn't say it, as long as the shard is open. The shard then follows the leader, which gets
 /// the offset of the last entry that the snapshot holds. The member of a split child, whose range
 /// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
@@ -56,13 +56,13 @@ use crate::{Role, Shard, ShardControl, SplitRange};
 ///   snapshot failed.
 /// - [`ShardError::Closed`]: the shard is closed, or deleted.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    ctx: &CancellationToken,
     shard: &Shard<F, R>,
     term: i64,
     split: Option<SplitRange>,
     mut requests: Requests,
     replies: Replies,
 ) -> Result<(), ShardError> {
+    let ctx = shard.inner.tasks.ctx();
     let came = shard.inner.state.borrow().clone();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
