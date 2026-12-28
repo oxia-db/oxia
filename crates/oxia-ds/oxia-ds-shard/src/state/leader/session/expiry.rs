@@ -44,7 +44,7 @@ pub(super) async fn expire_sessions(ctx: CancellationToken, state: Rc<State>) {
             if ctx.is_cancelled() {
                 return;
             }
-            state.expire(batch, Instant::now()).await;
+            state.expire(&ctx, batch, Instant::now()).await;
         }
     }
 }
@@ -52,8 +52,9 @@ pub(super) async fn expire_sessions(ctx: CancellationToken, state: Rc<State>) {
 impl State {
     /// Deletes the sessions of `batch`, which were due, but for those that got a keep-alive before
     /// `now`, while the batches before were in flight. If the write fails, they are forgotten all
-    /// the same, as with Go's: their records are left to the next leader, which restores them.
-    async fn expire(&self, batch: &[Rc<Session>], now: Instant) {
+    /// the same, as with Go's: their records are left to the next leader, which restores them. That is no error
+    /// as the term ends, and cancels `ctx`, though Go logs it as one.
+    async fn expire(&self, ctx: &CancellationToken, batch: &[Rc<Session>], now: Instant) {
         let expired = self.live.borrow_mut().requeue_refreshed(batch, now);
         if expired.is_empty() {
             return;
@@ -67,7 +68,12 @@ impl State {
         }
         let ids: Vec<_> = expired.iter().map(|session| session.id).collect();
         if let Err(error) = self.records.delete(&ids).await {
-            tracing::error!(%error, count = ids.len(), "Failed to delete expired sessions");
+            let count = ids.len();
+            if ctx.is_cancelled() {
+                tracing::warn!(%error, count, "Left the expired sessions to the next leader");
+            } else {
+                tracing::error!(%error, count, "Failed to delete expired sessions");
+            }
         }
         let mut live = self.live.borrow_mut();
         for id in ids {

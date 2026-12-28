@@ -122,20 +122,52 @@ async fn test_session_manager_expire_sessions_skips_refreshed_batch() {
             started: Notify::new(),
         };
         let (first, second) = due.split_at(EXPIRY_BATCH_SIZE);
-        let mut expiring = Box::pin(state.expire(first, at(10)));
+        let ctx = CancellationToken::new();
+        let mut expiring = Box::pin(state.expire(&ctx, first, at(10)));
         assert!(poll_now(expiring.as_mut()).is_pending());
         assert_eq!(quorum.asked().len(), 1);
 
         state.live.borrow().keep_alive(129, at(11)).unwrap();
         quorum.answer(Ok(200));
         assert!(poll_now(expiring).is_ready());
-        assert!(poll_now(state.expire(second, at(11))).is_ready());
+        assert!(poll_now(state.expire(&ctx, second, at(11))).is_ready());
         assert_eq!(quorum.asked(), NOTHING);
         let live = state.live.borrow();
         assert_eq!(live.ids(), [129]);
         assert_eq!(live.next_deadline(), Some(at(21)));
     })
     .await;
+}
+
+/// The end of the term fails the deletion that is in flight, which is no error: the next leader restores the
+/// sessions, and expires them.
+#[compio::test]
+async fn an_expiry_that_the_end_of_the_term_stops_is_no_error() {
+    let logs = capture_logs(async {
+        simulate(async |_| {
+            let quorum = Rc::<FakeQuorum>::default();
+            let mut live = LiveSessions::new(&[]);
+            live.start_session(1, 10_000, b"client", at(0));
+            let due = live.collect_due_sessions(at(10));
+            let state = State {
+                live: RefCell::new(live),
+                records: Records::new(SHARD, Rc::clone(&quorum)),
+                started: Notify::new(),
+            };
+            let ctx = CancellationToken::new();
+            let mut expiring = Box::pin(state.expire(&ctx, &due, at(10)));
+            assert!(poll_now(expiring.as_mut()).is_pending());
+            ctx.cancel();
+            quorum.answer(Err(ShardError::EntryNotApplied { offset: 5 }));
+            assert!(poll_now(expiring).is_ready());
+            assert_eq!(state.live.borrow().ids(), NO_SESSION);
+        })
+        .await;
+    })
+    .await;
+    assert!(!logs.iter().any(|line| line.contains("ERROR")), "{logs:#?}");
+    let left = "Left the expired sessions to the next leader";
+    assert!(logs.iter().any(|line| line.contains(left)), "{logs:#?}");
 }
 
 /// A keep-alive that comes once the deletion of its session is in flight is too late: its client
