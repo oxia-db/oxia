@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the API server sends.
+//! What the API server sends, but for the Lease.
 
 use std::collections::BTreeMap;
 
