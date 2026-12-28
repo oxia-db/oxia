@@ -539,8 +539,6 @@ the connection, which changes nothing on the wire at all.
    client that reaches the limit waits for a stream to end before it opens another.
    What limit is high enough for every client, and what stream window does it leave,
    with a connection's window of 2 GiB at most?
-8. **Pings more often than every 5 s.** The Go server sends away a client that pings
-   more often ([compatibility](4-compatibility.md) §1). `h2` answers pings on its own
-   and, as read in 0.4.21 and not tried, doesn't tell the transport of them, so the
-   transport doesn't do the same. Does it have to, when no client of Oxia pings that
-   often?
+8. **Pings more often than every 5 s: answered.** grpc-compio sends away a client that
+   pings more often, with `ENHANCE_YOUR_CALM`, as the Go server does
+   ([compatibility](4-compatibility.md) §1).
