@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the coordinator serves on its ports: the admin API on the public one, from `management_server.go`,
-//! and the [health](HealthService) on both.
+//! What the coordinator serves on its ports: the [admin API](AdminService) on the public one, from
+//! `management_server.go`, and the [health](HealthService) on both.
 
+mod admin;
 mod data_servers;
 mod error;
 mod health;
 mod namespaces;
+mod shards;
 
+pub(crate) use self::admin::AdminService;
 pub(crate) use self::health::HealthService;

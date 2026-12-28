@@ -32,7 +32,7 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, Coordinator as CoordinatorIdentity, DataServerIdentity,
-    Namespace,
+    ListNamespacesResponse, Namespace,
 };
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::server::{GrpcPortConfig, GrpcServer};
@@ -131,6 +131,13 @@ impl Fixture {
         })
         .await
     }
+
+    /// Runs it, once it leads.
+    pub async fn lead(&self) -> Running<BoxError> {
+        let running = self.boot().await;
+        running.wait_until_it_leads().await;
+        running
+    }
 }
 
 /// A coordinator, or its slot, that runs on a task of its own, beside the test. Dropped, it is one that is
@@ -144,6 +151,36 @@ pub struct Running<E> {
 }
 
 impl<E> Running<E> {
+    /// Calls `method` of the admin service with `request`.
+    pub async fn call<Res: Message + Default>(
+        &self,
+        method: &str,
+        request: &impl Message,
+    ) -> Result<Res, Status> {
+        let path = format!("/io.oxia.proto.v1.OxiaAdmin/{method}");
+        let request = request.encode_to_bytes();
+        let answer = self
+            .public
+            .invoke(&path, request, HeaderMap::new(), Some(LIMIT))
+            .await?;
+        Ok(Res::decode_from_slice(&answer).unwrap())
+    }
+
+    /// Why it refuses the admin calls, None if it leads.
+    pub async fn refusal(&self) -> Option<Status> {
+        let listed: Result<ListNamespacesResponse, _> =
+            self.call("ListNamespaces", &ClusterStatus::default()).await;
+        listed.err()
+    }
+
+    pub async fn wait_until_it_leads(&self) {
+        let start = Instant::now();
+        while let Some(refusal) = self.refusal().await {
+            assert!(start.elapsed() < LIMIT, "it doesn't lead: {refusal}");
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// Has it end, as its host does, and waits until it has closed.
     pub async fn close(self) -> Result<(), E> {
         self.ctx.cancel();
