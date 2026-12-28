@@ -23,6 +23,7 @@ use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, Fs, Scan};
 
+use super::delete::{finish_delete, mark_deleted};
 use super::iterators::{KeyIter, PrefixIter};
 use super::write_batch::WriteBatch;
 use crate::DbError;
@@ -424,11 +425,14 @@ impl<F: Fs> Kv<F> {
         Ok(())
     }
 
-    /// Closes the store and removes its files. Its directory is left behind,
-    /// empty: roble's filesystem doesn't remove one.
+    /// Closes the store and removes its files. If it stops before it did, the store doesn't open
+    /// again, and the next open removes the others. Its directory is left behind, empty: roble's
+    /// filesystem doesn't remove one.
     pub(crate) async fn delete(self) -> Result<(), DbError> {
-        self.db.destroy().await?;
-        Ok(())
+        // Before any file goes
+        mark_deleted(&self.fs, &self.dir).await?;
+        self.db.close().await?;
+        Ok(finish_delete(&self.fs, &self.dir).await?)
     }
 
     /// The bytes that the files of the store take.
