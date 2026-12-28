@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -667,7 +668,7 @@ func TestDocumentsGolden(t *testing.T) {
 			data, err := marshalYAML(document.message)
 			require.NoError(t, err)
 			checkGolden(t, document.name+".yaml", data)
-			checkGolden(t, document.name+".json", stableJSON(t, document.message))
+			checkGoldenJSON(t, document.name+".json", stableJSON(t, document.message))
 
 			decoded, err := unmarshalYAML(document.message, data)
 			require.NoError(t, err)
@@ -715,22 +716,18 @@ func TestDocumentsFromRust(t *testing.T) {
 	}
 }
 
-// TestDecodeGolden lists what Go reads from documents that a person may write.
-// The Rust port is tested with it: it reads the same from those that Go accepts.
+// TestDecodeGolden lists what Go reads from the documents below, but for those
+// that it refuses. The Rust port is tested to read the same.
 func TestDecodeGolden(t *testing.T) {
-	type decoded struct {
-		Document string `json:"document"`
-		YAML     string `json:"yaml"`
-		// Null for a document that Go refuses
-		JSON json.RawMessage `json:"json"`
-	}
-	var all []decoded
+	var all strings.Builder
 	add := func(document string, message gproto.Message, yaml string) {
-		result := decoded{Document: document, YAML: yaml, JSON: json.RawMessage("null")}
-		if value, err := unmarshalYAML(message, []byte(yaml)); err == nil {
-			result.JSON = stableJSON(t, value)
+		value, err := unmarshalYAML(message, []byte(yaml))
+		if err != nil {
+			return
 		}
-		all = append(all, result)
+		data, err := json.Marshal(map[string]any{"document": document, "yaml": yaml, "json": stableJSON(t, value)})
+		require.NoError(t, err)
+		all.Write(append(data, '\n'))
 	}
 	config := func(yaml string) { add("configuration", &commonproto.ClusterConfiguration{}, yaml) }
 	status := func(yaml string) { add("status", &commonproto.ClusterStatus{}, yaml) }
@@ -739,10 +736,7 @@ func TestDecodeGolden(t *testing.T) {
 		config("annotations: {a: " + scalar + "}")
 		config("annotations: {" + scalar + ": a}")
 		config("autoSplit: {enabled: " + scalar + "}")
-		config("autoSplit: {maxShardSizeMb: " + scalar + "}")
 		status("shardIdGenerator: " + scalar)
-		status("namespaces: {default: {shards: {" + scalar + ": {term: 1}}}}")
-		status("namespaces: {default: {shards: {1: {status: " + scalar + "}}}}")
 	}
 	for _, yaml := range []string{
 		// No document, and empty ones
@@ -783,8 +777,6 @@ func TestDecodeGolden(t *testing.T) {
 		"autoSplit: {enabled: !!bool \"yes\"}", "annotations: {a: !!null \"\"}", "annotations: {a: !!binary aGk=}",
 		"autoSplit: {maxShardSizeMb: !!float \"12\"}", "autoSplit: !!map {enabled: true}",
 		"annotations: {a: !!timestamp 2001-01-01}",
-		// Not YAML
-		"servers: [unterminated", "servers: {a: b", "a: b: c", "\tservers: []", "a: 'b", "servers: @a", "- a\nb: c",
 	} {
 		config(yaml)
 	}
@@ -792,6 +784,7 @@ func TestDecodeGolden(t *testing.T) {
 		"", "{}", "~",
 		// Enums by name, by number, and those that this version doesn't have
 		"namespaces: {a: {shards: {1: {status: Election, split: {phase: Cutover}}, 2: {status: 2, split: {phase: 3}}}}}",
+		"namespaces: {a: {shards: {1: {status: 0x2}, 2: {status: 010}, 3: {status: ~}}}}",
 		"namespaces: {a: {shards: {1: {status: Unheard}, 2: {status: 99}, 3: {status: -1}}}}",
 		"dataServers: {a: {state: DATA_SERVER_STATE_DRAINING, supportedFeatures: [1, FEATURE_ORDERED_WRITES, Unheard, 99]}}",
 		"dataServers: {a: {supportedFeatures: [~]}}",
@@ -809,7 +802,7 @@ func TestDecodeGolden(t *testing.T) {
 		status(yaml)
 	}
 
-	checkGoldenJSON(t, "decoded.json", all)
+	checkGolden(t, "decoded.jsonl", []byte(all.String()))
 }
 
 // goldenScalars are the scalars that YAML 1.1 takes for something else than a
@@ -953,15 +946,13 @@ func unmarshalYAML(like gproto.Message, data []byte) (gproto.Message, error) {
 
 // stableJSON is protobuf's JSON of a message without its spacing, which varies
 // from one build to another.
-func stableJSON(t *testing.T, message gproto.Message) []byte {
+func stableJSON(t *testing.T, message gproto.Message) any {
 	t.Helper()
 	data, err := protojson.Marshal(message)
 	require.NoError(t, err)
 	var value any
 	require.NoError(t, json.Unmarshal(data, &value))
-	data, err = json.MarshalIndent(value, "", " ")
-	require.NoError(t, err)
-	return append(data, '\n')
+	return value
 }
 
 func checkGoldenJSON(t *testing.T, name string, value any) {

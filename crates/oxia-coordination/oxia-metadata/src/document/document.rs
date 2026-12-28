@@ -57,7 +57,7 @@ pub trait Document:
         let options = JsonParseOptions::new().ignore_unknown_enum_values(true);
         read::yaml_to_json(yaml)
             .and_then(|json| {
-                with_json_parse_options(&options, || serde_json::from_value(json))
+                with_json_parse_options(&options, || serde_json::from_value(json.into()))
                     .map_err(|error| error.to_string())
             })
             .map_err(invalid::<Self>)

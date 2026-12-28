@@ -37,7 +37,6 @@ oxia-error.workspace = true
 oxia-file.workspace = true
 oxia-logging.workspace = true
 oxia-metrics.workspace = true
-oxia-net.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
@@ -52,14 +51,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
-
-# compio-tls, or under `--cfg compio_sim` the same release with compio-sim's hooks
-# (compio-dst-tls, whose library is still `compio_tls`).
-[target.'cfg(not(compio_sim))'.dependencies]
-compio-tls.workspace = true
-
-[target.'cfg(compio_sim)'.dependencies]
-compio-dst-tls.workspace = true
 
 [dev-dependencies]
 futures-core.workspace = true

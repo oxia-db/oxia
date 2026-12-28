@@ -1,0 +1,282 @@
+{"document":"configuration","json":{"annotations":{"a":""}},"yaml":"annotations: {a: ''}"}
+{"document":"configuration","json":{"annotations":{"":"a"}},"yaml":"annotations: {'': a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: ~}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: ~"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: null}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: null"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: Null}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: Null"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: NULL}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: NULL"}
+{"document":"configuration","json":{"annotations":{"a":"nUll"}},"yaml":"annotations: {a: nUll}"}
+{"document":"configuration","json":{"annotations":{"nUll":"a"}},"yaml":"annotations: {nUll: a}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {y: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: y}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {Y: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: Y}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {yes: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: yes}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {Yes: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: Yes}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {YES: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: YES}"}
+{"document":"configuration","json":{"annotations":{"a":"yEs"}},"yaml":"annotations: {a: yEs}"}
+{"document":"configuration","json":{"annotations":{"yEs":"a"}},"yaml":"annotations: {yEs: a}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {on: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: on}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {On: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: On}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {ON: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: ON}"}
+{"document":"configuration","json":{"annotations":{"a":"oN"}},"yaml":"annotations: {a: oN}"}
+{"document":"configuration","json":{"annotations":{"oN":"a"}},"yaml":"annotations: {oN: a}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {true: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: true}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {True: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: True}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {TRUE: a}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: TRUE}"}
+{"document":"configuration","json":{"annotations":{"a":"tRUE"}},"yaml":"annotations: {a: tRUE}"}
+{"document":"configuration","json":{"annotations":{"tRUE":"a"}},"yaml":"annotations: {tRUE: a}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {n: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: n}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {N: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: N}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {no: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: no}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {No: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: No}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {NO: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: NO}"}
+{"document":"configuration","json":{"annotations":{"a":"nO"}},"yaml":"annotations: {a: nO}"}
+{"document":"configuration","json":{"annotations":{"nO":"a"}},"yaml":"annotations: {nO: a}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {off: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: off}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {Off: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: Off}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {OFF: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: OFF}"}
+{"document":"configuration","json":{"annotations":{"a":"oFF"}},"yaml":"annotations: {a: oFF}"}
+{"document":"configuration","json":{"annotations":{"oFF":"a"}},"yaml":"annotations: {oFF: a}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {false: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: false}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {False: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: False}"}
+{"document":"configuration","json":{"annotations":{"false":"a"}},"yaml":"annotations: {FALSE: a}"}
+{"document":"configuration","json":{"autoSplit":{}},"yaml":"autoSplit: {enabled: FALSE}"}
+{"document":"configuration","json":{"annotations":{"a":"fALSE"}},"yaml":"annotations: {a: fALSE}"}
+{"document":"configuration","json":{"annotations":{"fALSE":"a"}},"yaml":"annotations: {fALSE: a}"}
+{"document":"configuration","json":{"annotations":{"a":"yes"}},"yaml":"annotations: {a: 'yes'}"}
+{"document":"configuration","json":{"annotations":{"yes":"a"}},"yaml":"annotations: {'yes': a}"}
+{"document":"configuration","json":{"annotations":{"a":"true"}},"yaml":"annotations: {a: \"true\"}"}
+{"document":"configuration","json":{"annotations":{"true":"a"}},"yaml":"annotations: {\"true\": a}"}
+{"document":"configuration","json":{"annotations":{"a":"~"}},"yaml":"annotations: {a: '~'}"}
+{"document":"configuration","json":{"annotations":{"~":"a"}},"yaml":"annotations: {'~': a}"}
+{"document":"configuration","json":{"annotations":{"0":"a"}},"yaml":"annotations: {0: a}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: 0"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {1: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: 1"}
+{"document":"configuration","json":{"annotations":{"-1":"a"}},"yaml":"annotations: {-1: a}"}
+{"document":"status","json":{"shardIdGenerator":"-1"},"yaml":"shardIdGenerator: -1"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {+1: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: +1"}
+{"document":"configuration","json":{"annotations":{"0":"a"}},"yaml":"annotations: {-0: a}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: -0"}
+{"document":"configuration","json":{"annotations":{"12":"a"}},"yaml":"annotations: {12: a}"}
+{"document":"status","json":{"shardIdGenerator":"12"},"yaml":"shardIdGenerator: 12"}
+{"document":"configuration","json":{"annotations":{"10":"a"}},"yaml":"annotations: {012: a}"}
+{"document":"status","json":{"shardIdGenerator":"10"},"yaml":"shardIdGenerator: 012"}
+{"document":"configuration","json":{"annotations":{"-10":"a"}},"yaml":"annotations: {-012: a}"}
+{"document":"status","json":{"shardIdGenerator":"-10"},"yaml":"shardIdGenerator: -012"}
+{"document":"configuration","json":{"annotations":{"8":"a"}},"yaml":"annotations: {08: a}"}
+{"document":"status","json":{"shardIdGenerator":"8"},"yaml":"shardIdGenerator: 08"}
+{"document":"configuration","json":{"annotations":{"10":"a"}},"yaml":"annotations: {0o12: a}"}
+{"document":"status","json":{"shardIdGenerator":"10"},"yaml":"shardIdGenerator: 0o12"}
+{"document":"configuration","json":{"annotations":{"10":"a"}},"yaml":"annotations: {0O12: a}"}
+{"document":"status","json":{"shardIdGenerator":"10"},"yaml":"shardIdGenerator: 0O12"}
+{"document":"configuration","json":{"annotations":{"5":"a"}},"yaml":"annotations: {0b101: a}"}
+{"document":"status","json":{"shardIdGenerator":"5"},"yaml":"shardIdGenerator: 0b101"}
+{"document":"configuration","json":{"annotations":{"5":"a"}},"yaml":"annotations: {0B101: a}"}
+{"document":"status","json":{"shardIdGenerator":"5"},"yaml":"shardIdGenerator: 0B101"}
+{"document":"configuration","json":{"annotations":{"-3":"a"}},"yaml":"annotations: {-0b11: a}"}
+{"document":"status","json":{"shardIdGenerator":"-3"},"yaml":"shardIdGenerator: -0b11"}
+{"document":"configuration","json":{"annotations":{"31":"a"}},"yaml":"annotations: {0x1f: a}"}
+{"document":"status","json":{"shardIdGenerator":"31"},"yaml":"shardIdGenerator: 0x1f"}
+{"document":"configuration","json":{"annotations":{"31":"a"}},"yaml":"annotations: {0X1F: a}"}
+{"document":"status","json":{"shardIdGenerator":"31"},"yaml":"shardIdGenerator: 0X1F"}
+{"document":"configuration","json":{"annotations":{"-1":"a"}},"yaml":"annotations: {-0x1: a}"}
+{"document":"status","json":{"shardIdGenerator":"-1"},"yaml":"shardIdGenerator: -0x1"}
+{"document":"configuration","json":{"annotations":{"1000":"a"}},"yaml":"annotations: {1_000: a}"}
+{"document":"status","json":{"shardIdGenerator":"1000"},"yaml":"shardIdGenerator: 1_000"}
+{"document":"configuration","json":{"annotations":{"10":"a"}},"yaml":"annotations: {1__0: a}"}
+{"document":"status","json":{"shardIdGenerator":"10"},"yaml":"shardIdGenerator: 1__0"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {1_: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: 1_"}
+{"document":"configuration","json":{"annotations":{"a":"_1"}},"yaml":"annotations: {a: _1}"}
+{"document":"configuration","json":{"annotations":{"_1":"a"}},"yaml":"annotations: {_1: a}"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {0x_1: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: 0x_1"}
+{"document":"configuration","json":{"annotations":{"a":"0b"}},"yaml":"annotations: {a: 0b}"}
+{"document":"configuration","json":{"annotations":{"0b":"a"}},"yaml":"annotations: {0b: a}"}
+{"document":"configuration","json":{"annotations":{"a":"0x"}},"yaml":"annotations: {a: 0x}"}
+{"document":"configuration","json":{"annotations":{"0x":"a"}},"yaml":"annotations: {0x: a}"}
+{"document":"configuration","json":{"annotations":{"a":"0xg"}},"yaml":"annotations: {a: 0xg}"}
+{"document":"configuration","json":{"annotations":{"0xg":"a"}},"yaml":"annotations: {0xg: a}"}
+{"document":"configuration","json":{"annotations":{"a":"0b2"}},"yaml":"annotations: {a: 0b2}"}
+{"document":"configuration","json":{"annotations":{"0b2":"a"}},"yaml":"annotations: {0b2: a}"}
+{"document":"configuration","json":{"annotations":{"-1":"a"}},"yaml":"annotations: {0b-1: a}"}
+{"document":"status","json":{"shardIdGenerator":"-1"},"yaml":"shardIdGenerator: 0b-1"}
+{"document":"configuration","json":{"annotations":{"0":"a"}},"yaml":"annotations: {00: a}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: 00"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {0_1: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: 0_1"}
+{"document":"configuration","json":{"annotations":{"a":"012"}},"yaml":"annotations: {a: '012'}"}
+{"document":"configuration","json":{"annotations":{"012":"a"}},"yaml":"annotations: {'012': a}"}
+{"document":"configuration","json":{"annotations":{"a":"12"}},"yaml":"annotations: {a: \"12\"}"}
+{"document":"configuration","json":{"annotations":{"12":"a"}},"yaml":"annotations: {\"12\": a}"}
+{"document":"status","json":{"shardIdGenerator":"12"},"yaml":"shardIdGenerator: \"12\""}
+{"document":"configuration","json":{"annotations":{"a":"1.0"}},"yaml":"annotations: {a: '1.0'}"}
+{"document":"configuration","json":{"annotations":{"1.0":"a"}},"yaml":"annotations: {'1.0': a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: '1.0'"}
+{"document":"configuration","json":{"annotations":{"a":" 1"}},"yaml":"annotations: {a: ' 1'}"}
+{"document":"configuration","json":{"annotations":{" 1":"a"}},"yaml":"annotations: {' 1': a}"}
+{"document":"configuration","json":{"annotations":{"1":"a"}},"yaml":"annotations: {1.0: a}"}
+{"document":"status","json":{"shardIdGenerator":"1"},"yaml":"shardIdGenerator: 1.0"}
+{"document":"configuration","json":{"annotations":{"1.5":"a"}},"yaml":"annotations: {1.5: a}"}
+{"document":"configuration","json":{"annotations":{"1.1":"a"}},"yaml":"annotations: {1.10: a}"}
+{"document":"configuration","json":{"annotations":{"-1.5":"a"}},"yaml":"annotations: {-1.5: a}"}
+{"document":"configuration","json":{"annotations":{"0.5":"a"}},"yaml":"annotations: {.5: a}"}
+{"document":"configuration","json":{"annotations":{"-0.5":"a"}},"yaml":"annotations: {-.5: a}"}
+{"document":"configuration","json":{"annotations":{"5":"a"}},"yaml":"annotations: {5.: a}"}
+{"document":"status","json":{"shardIdGenerator":"5"},"yaml":"shardIdGenerator: 5."}
+{"document":"configuration","json":{"annotations":{"1000":"a"}},"yaml":"annotations: {1e3: a}"}
+{"document":"status","json":{"shardIdGenerator":"1000"},"yaml":"shardIdGenerator: 1e3"}
+{"document":"configuration","json":{"annotations":{"1000":"a"}},"yaml":"annotations: {1E3: a}"}
+{"document":"status","json":{"shardIdGenerator":"1000"},"yaml":"shardIdGenerator: 1E3"}
+{"document":"configuration","json":{"annotations":{"1000":"a"}},"yaml":"annotations: {1e+3: a}"}
+{"document":"status","json":{"shardIdGenerator":"1000"},"yaml":"shardIdGenerator: 1e+3"}
+{"document":"configuration","json":{"annotations":{"1.5e-07":"a"}},"yaml":"annotations: {1.5e-7: a}"}
+{"document":"configuration","json":{"annotations":{"1e+06":"a"}},"yaml":"annotations: {1e6: a}"}
+{"document":"status","json":{"shardIdGenerator":"1000000"},"yaml":"shardIdGenerator: 1e6"}
+{"document":"configuration","json":{"annotations":{"100000":"a"}},"yaml":"annotations: {100000.0: a}"}
+{"document":"status","json":{"shardIdGenerator":"100000"},"yaml":"shardIdGenerator: 100000.0"}
+{"document":"configuration","json":{"annotations":{"1e+21":"a"}},"yaml":"annotations: {1e21: a}"}
+{"document":"configuration","json":{"annotations":{"0.5":"a"}},"yaml":"annotations: {.5_0: a}"}
+{"document":"configuration","json":{"annotations":{"a":"12e4567"}},"yaml":"annotations: {a: 12e4567}"}
+{"document":"configuration","json":{"annotations":{"12e4567":"a"}},"yaml":"annotations: {12e4567: a}"}
+{"document":"configuration","json":{"annotations":{"a":"-12e4567"}},"yaml":"annotations: {a: -12e4567}"}
+{"document":"configuration","json":{"annotations":{"-12e4567":"a"}},"yaml":"annotations: {-12e4567: a}"}
+{"document":"configuration","json":{"annotations":{"0":"a"}},"yaml":"annotations: {1e-4567: a}"}
+{"document":"status","json":{},"yaml":"shardIdGenerator: 1e-4567"}
+{"document":"configuration","json":{"annotations":{"a":"."}},"yaml":"annotations: {a: .}"}
+{"document":"configuration","json":{"annotations":{".":"a"}},"yaml":"annotations: {.: a}"}
+{"document":"configuration","json":{"annotations":{"a":"-"}},"yaml":"annotations: {a: -}"}
+{"document":"configuration","json":{"annotations":{"-":"a"}},"yaml":"annotations: {-: a}"}
+{"document":"configuration","json":{"annotations":{"a":"+"}},"yaml":"annotations: {a: +}"}
+{"document":"configuration","json":{"annotations":{"+":"a"}},"yaml":"annotations: {+: a}"}
+{"document":"configuration","json":{"annotations":{"a":".e1"}},"yaml":"annotations: {a: .e1}"}
+{"document":"configuration","json":{"annotations":{".e1":"a"}},"yaml":"annotations: {.e1: a}"}
+{"document":"configuration","json":{"annotations":{"a":"1e"}},"yaml":"annotations: {a: 1e}"}
+{"document":"configuration","json":{"annotations":{"1e":"a"}},"yaml":"annotations: {1e: a}"}
+{"document":"configuration","json":{"annotations":{"a":"1.2.3"}},"yaml":"annotations: {a: 1.2.3}"}
+{"document":"configuration","json":{"annotations":{"1.2.3":"a"}},"yaml":"annotations: {1.2.3: a}"}
+{"document":"configuration","json":{"annotations":{"a":"1.5e3.2"}},"yaml":"annotations: {a: 1.5e3.2}"}
+{"document":"configuration","json":{"annotations":{"1.5e3.2":"a"}},"yaml":"annotations: {1.5e3.2: a}"}
+{"document":"configuration","json":{"annotations":{"9223372036854775807":"a"}},"yaml":"annotations: {9223372036854775807: a}"}
+{"document":"status","json":{"shardIdGenerator":"9223372036854775807"},"yaml":"shardIdGenerator: 9223372036854775807"}
+{"document":"configuration","json":{"annotations":{"1.8446744e+19":"a"}},"yaml":"annotations: {18446744073709551616: a}"}
+{"document":"configuration","json":{"annotations":{"-9223372036854775808":"a"}},"yaml":"annotations: {-9223372036854775808: a}"}
+{"document":"status","json":{"shardIdGenerator":"-9223372036854775808"},"yaml":"shardIdGenerator: -9223372036854775808"}
+{"document":"configuration","json":{"annotations":{"-9.223372e+18":"a"}},"yaml":"annotations: {-9223372036854775809: a}"}
+{"document":"configuration","json":{"annotations":{".inf":"a"}},"yaml":"annotations: {123456789012345678901234567890123456789012345: a}"}
+{"document":"configuration","json":{"annotations":{"a":"0xffffffffffffffffff"}},"yaml":"annotations: {a: 0xffffffffffffffffff}"}
+{"document":"configuration","json":{"annotations":{"0xffffffffffffffffff":"a"}},"yaml":"annotations: {0xffffffffffffffffff: a}"}
+{"document":"configuration","json":{"annotations":{"4294967295":"a"}},"yaml":"annotations: {4294967295: a}"}
+{"document":"status","json":{"shardIdGenerator":"4294967295"},"yaml":"shardIdGenerator: 4294967295"}
+{"document":"configuration","json":{"annotations":{"4294967296":"a"}},"yaml":"annotations: {4294967296: a}"}
+{"document":"status","json":{"shardIdGenerator":"4294967296"},"yaml":"shardIdGenerator: 4294967296"}
+{"document":"configuration","json":{"annotations":{".inf":"a"}},"yaml":"annotations: {.inf: a}"}
+{"document":"configuration","json":{"annotations":{".inf":"a"}},"yaml":"annotations: {.Inf: a}"}
+{"document":"configuration","json":{"annotations":{"-.inf":"a"}},"yaml":"annotations: {-.inf: a}"}
+{"document":"configuration","json":{"annotations":{".inf":"a"}},"yaml":"annotations: {+.INF: a}"}
+{"document":"configuration","json":{"annotations":{".nan":"a"}},"yaml":"annotations: {.nan: a}"}
+{"document":"configuration","json":{"annotations":{".nan":"a"}},"yaml":"annotations: {.NaN: a}"}
+{"document":"configuration","json":{"annotations":{"a":"inf"}},"yaml":"annotations: {a: inf}"}
+{"document":"configuration","json":{"annotations":{"inf":"a"}},"yaml":"annotations: {inf: a}"}
+{"document":"configuration","json":{"annotations":{"a":"nan"}},"yaml":"annotations: {a: nan}"}
+{"document":"configuration","json":{"annotations":{"nan":"a"}},"yaml":"annotations: {nan: a}"}
+{"document":"configuration","json":{"annotations":{"a":"-inf"}},"yaml":"annotations: {a: -inf}"}
+{"document":"configuration","json":{"annotations":{"-inf":"a"}},"yaml":"annotations: {-inf: a}"}
+{"document":"configuration","json":{"annotations":{"a":"Infinity"}},"yaml":"annotations: {a: Infinity}"}
+{"document":"configuration","json":{"annotations":{"Infinity":"a"}},"yaml":"annotations: {Infinity: a}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-01-01"}},"yaml":"annotations: {a: 2001-01-01}"}
+{"document":"configuration","json":{"annotations":{"2001-01-01":"a"}},"yaml":"annotations: {2001-01-01: a}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-1-1"}},"yaml":"annotations: {a: 2001-1-1}"}
+{"document":"configuration","json":{"annotations":{"2001-1-1":"a"}},"yaml":"annotations: {2001-1-1: a}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-01-01"}},"yaml":"annotations: {a: '2001-01-01'}"}
+{"document":"configuration","json":{"annotations":{"2001-01-01":"a"}},"yaml":"annotations: {'2001-01-01': a}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-12-14t21:59:43.10-05:00"}},"yaml":"annotations: {a: 2001-12-14t21:59:43.10-05:00}"}
+{"document":"configuration","json":{"annotations":{"2001-12-14t21:59:43.10-05:00":"a"}},"yaml":"annotations: {2001-12-14t21:59:43.10-05:00: a}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-01-01x"}},"yaml":"annotations: {a: 2001-01-01x}"}
+{"document":"configuration","json":{"annotations":{"2001-01-01x":"a"}},"yaml":"annotations: {2001-01-01x: a}"}
+{"document":"configuration","json":{"annotations":{"a":"1:30"}},"yaml":"annotations: {a: 1:30}"}
+{"document":"configuration","json":{"annotations":{"1:30":"a"}},"yaml":"annotations: {1:30: a}"}
+{"document":"configuration","json":{"annotations":{"a":"190:20:30.15"}},"yaml":"annotations: {a: 190:20:30.15}"}
+{"document":"configuration","json":{"annotations":{"190:20:30.15":"a"}},"yaml":"annotations: {190:20:30.15: a}"}
+{"document":"configuration","json":{"annotations":{"a":"="}},"yaml":"annotations: {a: =}"}
+{"document":"configuration","json":{"annotations":{"=":"a"}},"yaml":"annotations: {=: a}"}
+{"document":"configuration","json":{"annotations":{"a":"\u003c"}},"yaml":"annotations: {a: \u003c}"}
+{"document":"configuration","json":{"annotations":{"\u003c":"a"}},"yaml":"annotations: {\u003c: a}"}
+{"document":"configuration","json":{"annotations":{"a":"a"}},"yaml":"annotations: {a: a}"}
+{"document":"configuration","json":{"annotations":{"a":"a"}},"yaml":"annotations: {a: a}"}
+{"document":"configuration","json":{"annotations":{"a":"a b"}},"yaml":"annotations: {a: a b}"}
+{"document":"configuration","json":{"annotations":{"a b":"a"}},"yaml":"annotations: {a b: a}"}
+{"document":"configuration","json":{"annotations":{"a":"10.0.0.1:6648"}},"yaml":"annotations: {a: 10.0.0.1:6648}"}
+{"document":"configuration","json":{"annotations":{"10.0.0.1:6648":"a"}},"yaml":"annotations: {10.0.0.1:6648: a}"}
+{"document":"configuration","json":{"annotations":{"a":"SteadyState"}},"yaml":"annotations: {a: SteadyState}"}
+{"document":"configuration","json":{"annotations":{"SteadyState":"a"}},"yaml":"annotations: {SteadyState: a}"}
+{"document":"configuration","json":{"annotations":{"a":"Deleting"}},"yaml":"annotations: {a: Deleting}"}
+{"document":"configuration","json":{"annotations":{"Deleting":"a"}},"yaml":"annotations: {Deleting: a}"}
+{"document":"configuration","json":{"annotations":{"a":"é"}},"yaml":"annotations: {a: é}"}
+{"document":"configuration","json":{"annotations":{"é":"a"}},"yaml":"annotations: {é: a}"}
+{"document":"configuration","json":{"annotations":{"a":"😀"}},"yaml":"annotations: {a: 😀}"}
+{"document":"configuration","json":{"annotations":{"😀":"a"}},"yaml":"annotations: {😀: a}"}
+{"document":"configuration","json":{},"yaml":"{}"}
+{"document":"configuration","json":{},"yaml":"--- {}\n"}
+{"document":"configuration","json":{"annotations":{"a":"b"}},"yaml":"--- {annotations: {a: b}}\n--- {annotations: {c: d}}\n"}
+{"document":"configuration","json":{"namespaces":[{"initialShardCount":1,"name":"a","notificationsEnabled":false,"replicationFactor":2}]},"yaml":"namespaces: [{name: a, initial_shard_count: 1, replicationFactor: 2, notifications_enabled: off}]"}
+{"document":"configuration","json":{"namespaces":[{}]},"yaml":"namespaces: [{Name: a, INITIALSHARDCOUNT: 1}]"}
+{"document":"configuration","json":{"servers":[{"public":"a"}]},"yaml":"unknown: {a: [1, {b: c}]}\nservers: [{public: a, port: 1}]"}
+{"document":"configuration","json":{},"yaml":"namespaces:\nservers:\nloadBalancer:\nautoSplit:\nserverMetadata:\nannotations:\n"}
+{"document":"configuration","json":{"autoSplit":{},"namespaces":[{}]},"yaml":"namespaces: [{name: , notificationsEnabled: , antiAffinities: }]\nautoSplit: {enabled: , maxShardSizeMb: }"}
+{"document":"configuration","json":{"loadBalancer":{}},"yaml":"loadBalancer: {}"}
+{"document":"configuration","json":{"serverMetadata":{"a":{}}},"yaml":"serverMetadata: {a: {}}"}
+{"document":"configuration","json":{},"yaml":"servers: []"}
+{"document":"configuration","json":{"annotations":{"a":"it's","b":"Aé\n\t\\","c":"ab"}},"yaml":"annotations: {a: 'it''s', b: \"\\x41\\u00e9\\n\\t\\\\\", c: \"a\\\n  b\"}"}
+{"document":"configuration","json":{"annotations":{"a":"one\ntwo\n","b":"one\n\ntwo","c":"one two\nthree\n"}},"yaml":"annotations:\n  a: |\n    one\n    two\n  b: |-\n    one\n\n    two\n  c: \u003e\n    one\n    two\n\n    three\n"}
+{"document":"configuration","json":{"annotations":{"a":"one\n\n","b":"one two","c":"one two\nthree"}},"yaml":"annotations:\n  a: |+\n    one\n\n  b: \u003e-\n    one\n    two\n  c: one\n    two\n\n    three\n"}
+{"document":"configuration","json":{"annotations":{"a":" one\ntwo\n"}},"yaml":"annotations:\n  a: |2\n     one\n    two\n"}
+{"document":"configuration","json":{"annotations":{"012":"b","d":"e","yes":"a","~":"c"}},"yaml":"annotations: {'yes': a, \"012\": b, '~': c, ? d : e}"}
+{"document":"configuration","json":{"annotations":{"a":"b"}},"yaml":"annotations: {a: 1, a: b}"}
+{"document":"configuration","json":{"annotations":{"a":"c"}},"yaml":"annotations: {a: b, a: c}"}
+{"document":"configuration","json":{"annotations":{"a":"b","c":"b"}},"yaml":"annotations: {a: \u0026x b, c: *x}"}
+{"document":"configuration","json":{"servers":[{"internal":"b","public":"a"},{"internal":"b","public":"a"}]},"yaml":"servers: [\u0026x {public: a, internal: b}, *x]"}
+{"document":"configuration","json":{"annotations":{"\u003c\u003c":"a"}},"yaml":"annotations: {'\u003c\u003c': a}"}
+{"document":"configuration","json":{"annotations":{"a":"b"}},"yaml":"annotations: {\u003c\u003c: {a: b}}"}
+{"document":"configuration","json":{"autoSplit":{"maxShardSizeMb":12}},"yaml":"autoSplit: {maxShardSizeMb: !!int \"12\"}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: {enabled: !!bool \"yes\"}"}
+{"document":"configuration","json":{"annotations":{"a":"hi"}},"yaml":"annotations: {a: !!binary aGk=}"}
+{"document":"configuration","json":{"autoSplit":{"maxShardSizeMb":12}},"yaml":"autoSplit: {maxShardSizeMb: !!float \"12\"}"}
+{"document":"configuration","json":{"autoSplit":{"enabled":true}},"yaml":"autoSplit: !!map {enabled: true}"}
+{"document":"configuration","json":{"annotations":{"a":"2001-01-01"}},"yaml":"annotations: {a: !!timestamp 2001-01-01}"}
+{"document":"status","json":{},"yaml":"{}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{"split":{"phase":"Cutover"},"status":"Election"},"2":{"split":{"phase":"Finalize"},"status":"Election"}}}}},"yaml":"namespaces: {a: {shards: {1: {status: Election, split: {phase: Cutover}}, 2: {status: 2, split: {phase: 3}}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{"status":"Election"},"2":{"status":8},"3":{}}}}},"yaml":"namespaces: {a: {shards: {1: {status: 0x2}, 2: {status: 010}, 3: {status: ~}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{},"2":{"status":99},"3":{"status":-1}}}}},"yaml":"namespaces: {a: {shards: {1: {status: Unheard}, 2: {status: 99}, 3: {status: -1}}}}"}
+{"document":"status","json":{"dataServers":{"a":{"state":"DATA_SERVER_STATE_DRAINING","supportedFeatures":["FEATURE_DB_CHECKSUM","FEATURE_ORDERED_WRITES",99]}}},"yaml":"dataServers: {a: {state: DATA_SERVER_STATE_DRAINING, supportedFeatures: [1, FEATURE_ORDERED_WRITES, Unheard, 99]}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"-1":{"term":"4"},"1":{"term":"1"},"16":{"term":"2"},"8":{"term":"3"}}}}},"yaml":"namespaces: {a: {shards: {'1': {term: 1}, 0x10: {term: '2'}, 010: {term: '3.0'}, -1: {term: 4}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"9223372036854775807":{"term":"9223372036854775807"}}}}},"yaml":"namespaces: {a: {shards: {'9223372036854775807': {term: 9223372036854775807}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"-9223372036854775808":{"term":"-9223372036854775808"}}}}},"yaml":"namespaces: {a: {shards: {-9223372036854775808: {term: -9223372036854775808}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{"int32HashRange":{"max":4294967295}}}}}},"yaml":"namespaces: {a: {shards: {1: {int32HashRange: {min: 0, max: 4294967295}}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{"split":{"childLeadersAtBootstrap":{"2":"a","3":"b"},"childShardIds":["1","2","3"]}}}}}},"yaml":"namespaces: {a: {shards: {1: {split: {childShardIds: [1, '2', 0x3], childLeadersAtBootstrap: {2: a, '3': b}}}}}}"}
+{"document":"status","json":{"namespaces":{"a":{"shards":{"1":{"ensembleCaughtUp":true,"ensembleChange":{"from":{"name":""},"to":{}}}}}}},"yaml":"namespaces: {a: {shards: {1: {ensembleCaughtUp: yes, ensemble_change: {from: {name: ''}, to: {}}}}}}"}

@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A gRPC port of a data server.
+//! The configuration of a gRPC port.
 
 use oxia_auth::AuthOptions;
 use oxia_tls::TlsOptions;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
-/// A gRPC port of a data server, public or internal, as Go's `PublicServerOptions` and
+/// A gRPC port of a data server or of a coordinator, public or internal, as Go's `PublicServerOptions` and
 /// `InternalServerOptions`: its address, its authentication and its TLS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -36,7 +36,8 @@ pub struct GrpcPortConfig {
 }
 
 impl GrpcPortConfig {
-    pub(super) fn merge(&mut self, other: Self) {
+    /// Gives the keys that aren't set the values of `other`, as [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
         let Self {
             bind_address,
             auth,
@@ -49,7 +50,7 @@ impl GrpcPortConfig {
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`: the port listens on
     /// `port`, on every address of the host.
-    pub(super) fn fill_defaults(&mut self, port: u16) {
+    pub fn fill_defaults(&mut self, port: u16) {
         if self.bind_address.is_empty() {
             self.bind_address = format!("0.0.0.0:{port}");
         }
