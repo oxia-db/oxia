@@ -468,7 +468,8 @@ async fn a_load_whose_files_were_removed_is_no_snapshot() {
         for (name, content) in others {
             removed.add_chunk(name, 0, 1, content).await.unwrap();
         }
-        factory.remove_snapshots(1).await.unwrap();
+        // As `remove_snapshots` does, but this filesystem lists no directory
+        remove_all(&fs, removed.staged_dir()).await.unwrap();
         let mut next = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         removed.add_chunk(&last.0, 0, 1, &last.1).await.unwrap();
         for (name, content) in &files {
