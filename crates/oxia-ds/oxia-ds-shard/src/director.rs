@@ -75,11 +75,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> {
     /// A server that is dropped without its close, as by a panic or a simulated crash, gives back its
-    /// files and its memory. A state has a handle on its shard, which has the state: neither would ever
-    /// go, nor the runtime that their files keep.
+    /// files and its memory: its shards would stay, and with them the runtime that their files keep.
     fn drop(&mut self) {
         for shard in self.shards.get_mut().values().flatten() {
-            shard.become_closed();
+            shard.abandon();
         }
     }
 }

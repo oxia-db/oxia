@@ -202,6 +202,33 @@ async fn a_director_that_is_dropped_as_its_shards_close_leaves_nothing() {
     }
 }
 
+/// So does one that is dropped while a change of a shard runs, which goes on to its next state by itself.
+#[compio::test]
+async fn a_director_that_is_dropped_as_a_shard_changes_leaves_nothing() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let using = sd.db().await.unwrap();
+        let (db, shard) = (using.downgrade(), Rc::downgrade(&sd.inner));
+        let leaders = sd.inner.config.leaders.clone();
+        // It converts the database, which waits for whoever uses it
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        let mut fencing = Box::pin(async move { sd.new_term(Some(2), Some(config)).await });
+        assert!(poll_now(fencing.as_mut()).is_pending());
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+
+        drop(env);
+        drop(using);
+        // Whether the conversion fails or not
+        let _ = fencing.await;
+        wait_until(|| db.upgrade().is_none() && shard.strong_count() == 0).await;
+        assert_eq!(leaders.get(), 0);
+    })
+    .await;
+}
+
 /// Waits until `done`, which the tasks of the shards come to by themselves.
 async fn wait_until(done: impl Fn() -> bool) {
     let waiting = async {

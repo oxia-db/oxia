@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
 //! state is, for the calls that change it and for those who don't wait for them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io;
 use std::rc::Rc;
@@ -82,6 +82,8 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
+    /// Its director was dropped without a close: nobody closes a state any more, so none stays.
+    is_abandoned: Cell<bool>,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
@@ -185,6 +187,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ),
             control: Mutex::default(),
             state: RefCell::default(),
+            is_abandoned: Cell::default(),
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         };
@@ -344,6 +347,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.change_state(None);
     }
 
+    /// Drops the state of the shard, and each that a change still comes to, as its director is dropped without a
+    /// close. A state has a handle on its shard, which has the state: neither would ever go.
+    pub(crate) fn abandon(&self) {
+        self.inner.is_abandoned.set(true);
+        self.become_closed();
+    }
+
     /// The shard goes on, fenced, with what is on disk, after a failure closed its files, and still
     /// knows the commit offset that its leaders told it, `heard`. Without files if they don't open: the next
     /// change tries again.
@@ -370,7 +380,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// Puts `next` in the place of the state that the shard has, and counts the shard by it.
     fn change_state(&self, next: Option<ShardState<F, R>>) {
         let shard = &*self.inner;
-        let next = next.map(Rc::new);
+        // A change that still runs can come to its next state after that
+        let next = next.filter(|_| !shard.is_abandoned.get()).map(Rc::new);
         let before = shard.state.replace(next.clone());
         // The next one first: the ctl slot reads the leaders from its thread, and would see one too few
         for (state, change) in [(next, 1), (before, -1)] {
