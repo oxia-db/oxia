@@ -20,9 +20,9 @@ use std::future::Future;
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Tasks};
+use oxia_async::{CancellationToken, Tasks, Watch};
 use oxia_metrics::{Counter, KeyValue, SyncGauge, Unit, new_counter, new_sync_gauge};
-use oxia_proto::io::oxia::proto::v1::DataServerIdentity;
+use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardAssignments};
 use oxia_proto::replication::Feature;
 use tokio::sync::Notify;
 use tracing::info;
@@ -37,7 +37,8 @@ mod tests;
 /// What the coordinator knows of one data server, and does with it, as Go's `Controller` of a data server.
 ///
 /// It is unavailable until its first handshake. Its workers wait, each for one thing: `watch_health` for
-/// what the data server says of its health, and `ping_health` for its next probe.
+/// what the data server says of its health, `ping_health` for its next probe, and `push_assignments` for the
+/// next assignments.
 ///
 /// It ends by its [`close`](Self::close).
 pub struct DataServerController<C: CoordinationProvider> {
@@ -45,6 +46,8 @@ pub struct DataServerController<C: CoordinationProvider> {
     pub(super) identity: DataServerIdentity,
     pub(super) instance_id: String,
     pub(super) rpc: Rc<C>,
+    /// It never returned a version, so that a clone of it starts with the latest.
+    pub(super) assignments: Watch<Rc<ShardAssignments>>,
     pub(super) listener: Rc<dyn DataServerListener>,
     pub(super) policy: HealthCheckPolicy,
     tasks: Tasks,
@@ -66,13 +69,14 @@ pub struct DataServerController<C: CoordinationProvider> {
 }
 
 impl<C: CoordinationProvider> DataServerController<C> {
-    /// The controller of the data server `identity`, which starts to check its health. A handshake binds the
-    /// data server to the cluster `instance_id`.
+    /// The controller of the data server `identity`, which starts to check its health, and to send it the
+    /// `assignments`. A handshake binds the data server to the cluster `instance_id`.
     pub fn new(
         ctx: CancellationToken,
         identity: DataServerIdentity,
         instance_id: String,
         rpc: Rc<C>,
+        assignments: Watch<Rc<ShardAssignments>>,
         listener: Rc<dyn DataServerListener>,
         policy: HealthCheckPolicy,
     ) -> Rc<Self> {
@@ -83,6 +87,7 @@ impl<C: CoordinationProvider> DataServerController<C> {
             identity,
             instance_id,
             rpc,
+            assignments,
             listener,
             policy,
             tasks: Tasks::new(ctx),
@@ -107,6 +112,7 @@ impl<C: CoordinationProvider> DataServerController<C> {
         controller.running_gauge.record(0);
         controller.start(Rc::clone(&controller).watch_health());
         controller.start(Rc::clone(&controller).ping_health());
+        controller.start(Rc::clone(&controller).push_assignments());
         info!(
             data_server = controller.name,
             "Started data server controller"
@@ -134,7 +140,7 @@ impl<C: CoordinationProvider> DataServerController<C> {
         self.features.borrow().clone()
     }
 
-    /// Ends, once its workers have: it stops the health checks.
+    /// Ends, once its workers have: it stops the health checks and the stream of the assignments.
     pub async fn close(&self) {
         self.tasks.close().await;
         info!(data_server = self.name, "Closed data server controller");
