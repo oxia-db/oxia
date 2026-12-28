@@ -544,7 +544,7 @@ work, so the times say how large, and not how exact.
 
 | | Rust, 1 CPU | Go, 1 CPU | Rust, 0.1 CPU | Go, 0.1 CPU |
 |---|---|---|---|---|
-| All shards led after the start | 18 s | 200 s | 24 to 36 s | 14 min |
+| All shards led after the start | 18 s | 200 s | 25 to 36 s | 14 min |
 | The shards of the dead server led again | 3.1 s | 61 s | 1.6 s | more than 10 min, killed as it still came up |
 | Longest time between two renewals of the Lease | 2.0 s | not measured | 2.3 s | not measured |
 
