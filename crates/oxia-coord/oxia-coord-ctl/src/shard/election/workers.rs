@@ -14,6 +14,7 @@
 
 //! What goes on for a term once its leader leads, until the next one.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use futures_util::StreamExt;
@@ -45,9 +46,16 @@ mod tests;
 #[derive(Debug)]
 pub(in crate::shard) struct ElectedTerm {
     tasks: Tasks,
+    has_quorum_caught_up: Rc<Cell<bool>>,
 }
 
 impl ElectedTerm {
+    /// Whether a majority of the ensemble, the leader included, has committed the head entry that the leader
+    /// had at its election, as Go's `IsQuorumCaughtUp`: every quorum of a later election has one of them.
+    pub(in crate::shard) fn has_quorum_caught_up(&self) -> bool {
+        self.has_quorum_caught_up.get()
+    }
+
     /// Ends the workers, and waits until they have.
     pub(in crate::shard) async fn close(self) {
         self.tasks.close().await;
@@ -63,6 +71,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
     ) -> ElectedTerm {
         let term = ElectedTerm {
             tasks: Tasks::new(self.tasks.ctx().child_token()),
+            has_quorum_caught_up: Rc::default(),
         };
         let request = Rc::new(request);
         let members = choice.ensemble.iter();
@@ -89,6 +98,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             offset: choice.leader.head.offset,
             followers,
             has_change: choice.change.is_some(),
+            has_quorum_caught_up: Rc::clone(&term.has_quorum_caught_up),
         };
         let (controller, ctx) = (Rc::clone(self), term.tasks.ctx().clone());
         term.tasks.spawn(async move {
@@ -170,8 +180,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             .collect();
         // The leader has
         for count in 1..=members {
-            if count == majority(members) && wait.has_change && count < members {
-                self.store_catch_up(wait.term, false).await;
+            if count == majority(members) {
+                wait.has_quorum_caught_up.set(true);
+                if wait.has_change && count < members {
+                    self.store_catch_up(wait.term, false).await;
+                }
             }
             if count == members {
                 self.store_catch_up(wait.term, true).await;
@@ -276,4 +289,5 @@ struct CatchUp {
     offset: i64,
     followers: Vec<DataServerIdentity>,
     has_change: bool,
+    has_quorum_caught_up: Rc<Cell<bool>>,
 }

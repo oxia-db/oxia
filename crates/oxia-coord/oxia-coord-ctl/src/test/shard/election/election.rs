@@ -369,6 +369,51 @@ async fn test_election_store_leader_keeps_the_leader_of_another_coordinator() {
     assert!(paused.get("s2").become_leader.take_requests().is_empty());
 }
 
+/// What a coordinator leaves as it dies between the store of the leader and its `BecomeLeader`, in a change of the
+/// ensemble: the next one elects, with the member that the change removes in the fence, as only that one
+/// may have the last entries.
+#[compio::test]
+async fn test_election_continues_after_the_coordinator_dies_before_become_leader() {
+    let cluster = Cluster::new(steady_shard(5, &["s1", "s2", "s3"])).await;
+    let controller = cluster.steady_controller().await;
+    let died = async {
+        cluster.fences("s1", 5, 9);
+        cluster.fences("s2", 5, 8);
+        cluster.fences("s3", 5, 7);
+        cluster.fences("s4", -1, -1);
+        cluster.expect_leader("s1", 6, &["s3", "s4"]).await;
+        controller.close().await;
+    };
+    let (error, ()) = futures_util::join!(controller.change_ensemble("s2", "s4"), died);
+    assert!(matches!(error, Err(CtlError::ShardClosed)), "{error:?}");
+    let left = cluster.shard().await;
+    assert_eq!(
+        (left.status, left.term),
+        (ShardStatus::SteadyState.into(), 6)
+    );
+    assert_eq!(left.leader.name_or_default(), "s1");
+    assert_eq!(*left.ensemble_change, change("s2", "s4"));
+
+    // s1 is gone too: only s2 has the entry 8
+    for name in ["s1", "s2", "s3", "s4"] {
+        cluster.get(name).new_term.take_requests();
+    }
+    let next = cluster.take_over().await;
+    cluster.misses_fence("s1");
+    cluster.fences("s2", 5, 8);
+    cluster.fences("s3", 5, 7);
+    cluster.fences("s4", -1, -1);
+    cluster.leads("s2");
+    let controller = next.controller();
+    cluster.expect_fence(&["s1", "s2", "s3", "s4"], 7).await;
+    cluster.expect_leader("s2", 7, &["s3"]).await;
+    let shard = next.wait_for_leader("s2", 7).await;
+    assert_eq!(names(&shard.ensemble), ["s1", "s3", "s2"]);
+    assert!(!shard.ensemble_change.is_set());
+    assert_eq!(names(&shard.pending_delete_shard_nodes), ["s4"]);
+    controller.close().await;
+}
+
 /// The deletion of the namespace comes at each step of an election: the shard is deleted from its members, the
 /// status goes, and no later term brings it back.
 #[compio::test]
