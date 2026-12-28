@@ -21,10 +21,11 @@
 //! ```text
 //! the configuration            reconcile_changes: data servers join and drain, namespaces come and go
 //!   changed       ---------->  (`reconcile`, `data_servers`, `namespaces`)
-//!                 ---------->  rebalance: moves replicas and leaders, in rounds, every 30 s too
-//!                              (`rebalance`)
+//!                 ---------->  rebalance: moves replicas and leaders, and splits the shards that are too big
+//!                              or too busy, in rounds, every 30 s too (`rebalance`, `overshoot`, `split`)
 //! a leader was elected, a
-//!   shard was deleted  ----->  publish_assignments: which data server leads each shard, for the clients
+//!   shard was deleted, a
+//!   split has ended    ----->  publish_assignments: which data server leads each shard, for the clients
 //!                              (`assignments`)
 //! ```
 //!
@@ -37,8 +38,10 @@ mod cluster;
 mod controllers;
 mod data_servers;
 mod namespaces;
+mod overshoot;
 mod rebalance;
 mod reconcile;
+mod split;
 
 pub use self::cluster::{Cluster, ClusterPeriods};
 

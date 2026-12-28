@@ -176,7 +176,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let members = wait.followers.len() + 1;
         let followers = wait.followers.iter();
         let mut caught_up: FuturesUnordered<_> = followers
-            .map(|follower| self.wait_for_follower(follower, wait.offset))
+            .map(|follower| self.wait_for_follower(self.shard, follower, wait.offset))
             .collect();
         // The leader has
         for count in 1..=members {
@@ -193,10 +193,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         }
     }
 
-    /// Waits until `follower` has committed the entry `offset`. Its head entry says nothing, as it can be of a
-    /// diverging log, until the leader truncates it: its committed entries are those of the leader.
-    async fn wait_for_follower(&self, follower: &DataServerIdentity, offset: i64) {
-        let (shard, data_server) = (self.shard, follower.name_or_default());
+    /// Waits until `follower`, of this shard or of a child of its split, has committed the entry `offset`. Its
+    /// head entry says nothing, as it can be of a diverging log, until the leader truncates it: its committed
+    /// entries are those of the leader.
+    pub(in crate::shard) async fn wait_for_follower(
+        &self,
+        shard: i64,
+        follower: &DataServerIdentity,
+        offset: i64,
+    ) {
+        let data_server = follower.name_or_default();
         let request = GetStatusRequest {
             shard,
             ..Default::default()
