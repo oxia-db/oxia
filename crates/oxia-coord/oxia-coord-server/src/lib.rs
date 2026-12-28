@@ -14,3 +14,7 @@
 
 //! The Oxia coordinator, as `oxiad/coordinator` is in Go: its start, its close and where it keeps its
 //! metadata.
+
+mod configured_provider;
+
+pub use self::configured_provider::ConfiguredProvider;
