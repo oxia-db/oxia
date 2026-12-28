@@ -16,6 +16,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use buffa::Message;
+use compio::driver::{AsyncifyPool, DriverType, ProactorBuilder};
+use compio::runtime::RuntimeBuilder;
 use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
 use oxia_rt::{JoinHandle, spawn};
 use roble::{Access, Disk, ReadBuf};
@@ -385,6 +387,11 @@ pub(super) async fn run_on<F: Fs + 'static, T>(
 /// As [`run_on`], as one life of the process, on a runtime of its own: none of its tasks outlives
 /// it. The logs are in `wal_dir`, where the next life finds them: a crash of `fs` loses nothing of
 /// them.
+///
+/// The process dies as `test` returns: no task runs after it, so that nothing more starts on the disk.
+/// What the disk was asked already ends first, for the next life to find the logs at rest. It is a
+/// thread that asks the disk, not io_uring: as its runtime is dropped, compio frees the buffers of the
+/// operations that the kernel still works on, which then writes into memory of others.
 pub(super) fn run_a_life<F: Fs + 'static, T>(
     fs: F,
     base_dir: &Path,
@@ -393,8 +400,17 @@ pub(super) fn run_a_life<F: Fs + 'static, T>(
 ) -> T {
     let _logged = log_to_nowhere();
     let life = async { test(Env::with_log(fs, base_dir, Rc::clone(wal_dir))).await };
-    let runtime = compio::runtime::Runtime::new().unwrap();
-    runtime.block_on(life)
+    let disk = AsyncifyPool::new(1, Duration::from_secs(60));
+    let mut driver = ProactorBuilder::new();
+    driver.driver_type(DriverType::Poll);
+    driver.reuse_thread_pool(disk.clone());
+    let runtime = RuntimeBuilder::new().with_proactor(driver).build().unwrap();
+    let output = runtime.block_on(life);
+    // The one thread takes nothing until it has done what it took before
+    while disk.dispatch(|| {}).is_err() {
+        std::thread::yield_now();
+    }
+    output
 }
 
 pub(super) fn entry(term: i64, offset: i64) -> LogEntry {
