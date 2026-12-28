@@ -87,7 +87,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// it, and what an install of it waits for that leader in.
     ///
     /// The leader gave up on the snapshot that the shard installs, whose connection may be dead, which the
-    /// server only notices after two hours: this ends it, unless it may be of an earlier leader.
+    /// server only notices after two and a half minutes, as its TCP keep-alives go unanswered: this ends
+    /// it, unless it may be of an earlier leader.
     ///
     /// # Errors
     ///
