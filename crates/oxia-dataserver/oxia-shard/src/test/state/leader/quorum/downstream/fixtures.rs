@@ -14,7 +14,7 @@
 
 use crate::Shard;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
-use crate::log::{LogReader, WatchedOffset};
+use crate::log::{Log, WatchedOffset};
 use crate::state::leader::quorum::downstream::{
     Downstream, Sending, SnapshotMetrics, Target, split_metadata,
 };
@@ -55,7 +55,7 @@ pub(super) struct Env {
     /// The database of a leader of term 1.
     pub(super) db: Rc<Db<SimFs>>,
     shard: Shard<SimFs, FakeReplicationProvider>,
-    reader: LogReader,
+    reader: Log,
     committed: WatchedOffset,
     /// The one of a quorum without a worker: the test moves the log, and votes for the leader.
     state: Rc<RefCell<State>>,
@@ -127,7 +127,7 @@ impl Env {
         commit_offset: i64,
     ) -> Counted {
         let mut state = self.state.borrow_mut();
-        state.log.as_mut().unwrap().1.commit(commit_offset);
+        state.commit.as_mut().unwrap().commit(commit_offset);
         state.votes = Votes::new(replication_factor, durable_offset);
         Counted {
             state: Rc::clone(&self.state),
@@ -308,10 +308,10 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     let replication_provider = Rc::clone(&provider);
     let opened = open_files(fs.clone(), log_config, replication_provider, SHARD).await;
     let (shard, (log, db, commit)) = opened;
-    let (reader, committed) = (log.reader().clone(), commit.committed().clone());
+    let (reader, committed) = (log.clone(), commit.committed().clone());
     // Its gauges are apart from those of the quorums
     let labels = labels_for_shard("downstreams", SHARD);
-    let state = Rc::new(RefCell::new(State::new(&labels, (log, commit), 1)));
+    let state = Rc::new(RefCell::new(State::new(&labels, &log, commit, 1)));
     let db = Rc::new(db);
     test(Env {
         fs,
@@ -326,6 +326,5 @@ pub(super) async fn simulate_after(writes: &[WriteRequest], test: impl AsyncFnOn
     })
     .await;
     let db = Rc::into_inner(db).expect("the test has ended");
-    let (log, _) = state.borrow_mut().log.take().unwrap();
     close_files(log, db).await.unwrap();
 }

@@ -31,7 +31,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use crate::Shard;
 use crate::error::ShardError;
-use crate::log::{LogReader, WatchedOffset, to_offset};
+use crate::log::{Log, WatchedOffset, to_offset};
 use crate::state::leader::quorum::Committed;
 
 /// A write whose entry is in the log, and that waits to be applied. Dropped, whoever waits for it hears
@@ -68,7 +68,7 @@ impl PendingWrite {
 pub(crate) struct Applying<F: Fs, R> {
     shard: Shard<F, R>,
     term: i64,
-    log: LogReader,
+    log: Log,
     committed: WatchedOffset,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
@@ -86,7 +86,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     pub(crate) fn new(
         shard: &Shard<F, R>,
         term: i64,
-        log: &LogReader,
+        log: &Log,
         committed: &WatchedOffset,
     ) -> Self {
         Applying {

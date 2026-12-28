@@ -35,7 +35,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::director::CountedLeader;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::{Leader, Serving};
 use crate::state::{Outcome, ShardState};
@@ -112,7 +112,7 @@ pub(crate) struct ShardInner<F: Fs, R> {
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) files: RefCell<Option<(WeakDbReader<F>, LogReader)>>,
+    pub(crate) files: RefCell<Option<(WeakDbReader<F>, Log)>>,
 }
 
 /// The place of the state of a shard, which is empty if its files aren't open.
@@ -124,11 +124,7 @@ pub(crate) enum View<F: Fs, R> {
     /// The files of the shard aren't open: it has no member here.
     Closed,
     /// A member that doesn't lead, with its log.
-    Member {
-        role: Role,
-        term: i64,
-        log: LogReader,
-    },
+    Member { role: Role, term: i64, log: Log },
     /// The leader, which serves the clients.
     Leader {
         serving: Rc<Serving<F, R>>,
@@ -380,13 +376,13 @@ impl<F: Fs, R> Shard<F, R> {
     }
 
     /// The shard has no term yet, and has `log`.
-    pub(crate) fn become_not_member(&self, log: LogReader) {
+    pub(crate) fn become_not_member(&self, log: Log) {
         let (role, term) = (Role::NotMember, INVALID_TERM);
         self.show(View::Member { role, term, log });
     }
 
     /// The shard is fenced in `term`, with `log`.
-    pub(crate) fn become_fenced(&self, term: i64, log: LogReader) {
+    pub(crate) fn become_fenced(&self, term: i64, log: Log) {
         let role = Role::Fenced;
         self.show(View::Member { role, term, log });
     }

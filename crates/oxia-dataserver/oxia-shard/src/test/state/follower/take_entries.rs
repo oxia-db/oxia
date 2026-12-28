@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::Role;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::log::WatchedOffset;
 use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::replication::tests::FakeReplicationProvider;
@@ -227,10 +227,10 @@ async fn the_entries_in_flight_after_one_that_fails_are_dropped() {
             let append = taking.log.append(&entry(offset));
             taking.in_flight.push_back(InFlight { offset, append });
         }
-        let log = taking.take_entries(CancellationToken::new()).await;
+        let commit = taking.take_entries(CancellationToken::new()).await;
         assert!(leader.acks.recv().await.is_none());
         assert_eq!(env.reader.next_offset(), 0);
-        env.log.replace(Some(log));
+        env.log.replace(Some((env.reader.clone(), commit)));
     })
     .await;
 }
@@ -357,7 +357,8 @@ async fn the_acks_that_wait_hold_up_nothing() {
             term.run();
         }
         assert!(leader.acks().is_empty());
-        env.log.replace(Some(term.close().await));
+        env.log
+            .replace(Some((env.reader.clone(), term.close().await)));
     })
     .await;
 }
@@ -378,7 +379,8 @@ async fn one_cumulative_ack_is_for_all_those_that_wait() {
         assert_eq!(leader.acks(), [5]);
         term.run();
         assert!(leader.acks().is_empty());
-        env.log.replace(Some(term.close().await));
+        env.log
+            .replace(Some((env.reader.clone(), term.close().await)));
     })
     .await;
 }
@@ -400,7 +402,8 @@ async fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
             term.run();
         }
         assert_eq!(acks, [4, 2, 3, 4, 5]);
-        env.log.replace(Some(term.close().await));
+        env.log
+            .replace(Some((env.reader.clone(), term.close().await)));
     })
     .await;
 }
@@ -415,7 +418,7 @@ async fn the_future_of_the_worker_is_small() {
         let run = taking.take_entries(ctx);
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
-        env.log.replace(Some(run.await));
+        env.log.replace(Some((env.reader.clone(), run.await)));
     })
     .await;
 }
@@ -428,7 +431,7 @@ struct Env {
     shard: Shard<SimFs, FakeReplicationProvider>,
     /// The log, but while a worker has it.
     log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
-    reader: LogReader,
+    reader: Log,
     committed: WatchedOffset,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
@@ -438,6 +441,7 @@ struct Env {
 struct Serving {
     worker: EntriesWorker,
     ended: Promise<Result<(), ShardError>>,
+    kept: Log,
     log: Rc<RefCell<Option<(Log, CommitOffset)>>>,
 }
 
@@ -447,8 +451,8 @@ impl Serving {
     }
 
     async fn close(self) {
-        let log = self.worker.stop().await;
-        self.log.replace(Some(log));
+        let commit = self.worker.stop().await;
+        self.log.replace(Some((self.kept, commit)));
     }
 }
 
@@ -456,7 +460,7 @@ impl Serving {
 /// then, what the worker appends is in flight.
 struct Stepped {
     ctx: CancellationToken,
-    taking: Pin<Box<dyn Future<Output = (Log, CommitOffset)>>>,
+    taking: Pin<Box<dyn Future<Output = CommitOffset>>>,
 }
 
 impl Stepped {
@@ -465,8 +469,8 @@ impl Stepped {
         assert!(poll_now(self.taking.as_mut()).is_pending());
     }
 
-    /// Ends the worker, and gives back the log.
-    async fn close(self) -> (Log, CommitOffset) {
+    /// Ends the worker, and gives back what is committed.
+    async fn close(self) -> CommitOffset {
         self.ctx.cancel();
         self.taking.await
     }
@@ -494,13 +498,14 @@ impl Leader {
 
 impl Env {
     async fn serve(&self) -> Serving {
-        let log = self.log.take().unwrap();
+        let (log, commit) = self.log.take().unwrap();
         let stream = self.end.borrow_mut().take().unwrap();
         let (stream, ended) = LeaderStream::new(stream);
         let (ctx, shard) = (CancellationToken::new(), self.shard.clone());
         Serving {
-            worker: EntriesWorker::new(ctx, shard, 1, log, stream),
+            worker: EntriesWorker::new(ctx, shard, 1, log, commit, stream),
             ended,
+            kept: self.reader.clone(),
             log: Rc::clone(&self.log),
         }
     }
@@ -615,7 +620,7 @@ async fn simulate(test: impl AsyncFnOnce(Env)) {
     let _logged = log_to_nowhere();
     let wal_dir = TempDir::new("take-entries");
     let (shard, files) = open_in(&wal_dir.0, 0).await;
-    let (reader, committed) = (files.0.reader().clone(), files.2.committed().clone());
+    let (reader, committed) = (files.0.clone(), files.2.committed().clone());
     shard.become_fenced(1, reader.clone());
     let (log, db, commit) = files;
     let log = Rc::new(RefCell::new(Some((log, commit))));

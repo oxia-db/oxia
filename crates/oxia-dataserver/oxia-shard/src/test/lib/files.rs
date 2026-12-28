@@ -105,7 +105,7 @@ async fn commit_segments(log: &Log, commit: &mut CommitOffset) {
 /// Waits until the log has trimmed a segment, a second at most: whether it has.
 async fn is_trimmed(log: &Log) -> bool {
     let trimmed = async {
-        while log.reader().start_offset() == 0 {
+        while log.start_offset() == 0 {
             oxia_rt::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -127,7 +127,7 @@ async fn test_files_flush_the_database_before_the_log_trims() {
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
             applying.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -151,7 +151,7 @@ async fn test_files_close_the_database_while_the_log_is_open() {
         let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+        let mut applying = Applying::new(&shard, 1, &log, commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applying.apply_up_to(&mut db, 39).await.unwrap();
         drop(applying);

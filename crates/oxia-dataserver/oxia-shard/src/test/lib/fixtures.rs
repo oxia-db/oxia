@@ -30,7 +30,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::state::leader::quorum::Quorum;
 use crate::state::leader::session::Sessions;
@@ -131,7 +131,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// The database and the log.
-    async fn storage(&self) -> Option<(DbReader<F>, LogReader)> {
+    async fn storage(&self) -> Option<(DbReader<F>, Log)> {
         if !self.settle().await {
             return None;
         }
@@ -174,7 +174,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.db().await.unwrap().snapshot().await.unwrap()
     }
 
-    pub(crate) async fn log(&self) -> LogReader {
+    pub(crate) async fn log(&self) -> Log {
         self.storage().await.expect("the shard is open").1
     }
 

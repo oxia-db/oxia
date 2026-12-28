@@ -103,7 +103,7 @@ impl<F: Fs + 'static, R: 'static> Settling<F, R> {
         // The members say nothing more: this is all that they hold
         let mut state = self.state.borrow_mut();
         state.count();
-        state.settled_log = state.log.take();
+        state.settled_commit = state.commit.take();
     }
 
     /// A durable entry is a vote of the leader. The worker that applies has its write before it is

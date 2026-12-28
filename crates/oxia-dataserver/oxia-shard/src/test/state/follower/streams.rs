@@ -29,7 +29,7 @@ use oxia_stream::LocalClient;
 use super::fixtures::*;
 use crate::Shard;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
 use crate::state::Stream;
@@ -39,13 +39,13 @@ type Following = Follower<DirFs>;
 type Handle = Shard<DirFs, FakeReplicationProvider>;
 
 /// A follower in term 1, and what reads its log.
-async fn follower(env: &Env) -> (Handle, Following, LogReader) {
+async fn follower(env: &Env) -> (Handle, Following, Log) {
     let (shard, files) = env.open_files().await;
     let state = ShardState::new(&shard, files);
     let (state, fenced) = state.new_term(&shard, Some(1), None).await;
     fenced.unwrap();
     let files = state.unwrap().stop().await;
-    let reader = files.0.reader().clone();
+    let reader = files.0.clone();
     let follower = Follower::new(&shard, files, None);
     (shard, follower, reader)
 }

@@ -213,7 +213,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
         let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
         let (log, db, _) = stopped.expect("the leader waits for room");
         let last = MAX_UNAPPLIED_WRITES as i64 - 1;
-        assert_eq!(log.reader().last_offset(), last);
+        assert_eq!(log.last_offset(), last);
         let [first, second, third] = created;
         let err = first.await.unwrap().unwrap_err();
         assert!(

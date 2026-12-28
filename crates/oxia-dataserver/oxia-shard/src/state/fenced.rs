@@ -65,9 +65,9 @@ impl<F: Fs + 'static> Fenced<F> {
     ) -> Self {
         let (log, db, commit) = files;
         let term = db.reader().term().number;
-        shard.become_fenced(term, log.reader().clone());
+        shard.become_fenced(term, log.clone());
         let ctx = shard.inner.tasks.ctx().child_token();
-        let applying = Applying::new(shard, term, log.reader(), commit.committed());
+        let applying = Applying::new(shard, term, &log, commit.committed());
         let worker = ApplyWorker::new(ctx, applying, db);
         Fenced {
             log,
@@ -87,7 +87,7 @@ async fn head<F: Fs, R>(
     shard: &Shard<F, R>,
     (log, db, commit): &OpenFiles<F>,
 ) -> Result<FencedHead, ShardError> {
-    let (log, term) = (log.reader(), db.reader().term().number);
+    let term = db.reader().term().number;
     let mut head_entry_id = log.last_entry_id().await?;
     if head_entry_id.offset == INVALID_OFFSET {
         // A log without an entry, as after a snapshot, ends where the database does, at an
@@ -168,10 +168,10 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// it follow the leader that asked. It is fenced again if it fails.
 pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
-    mut files: OpenFiles<F>,
+    files: OpenFiles<F>,
     head_offset: i64,
 ) -> Outcome<F, R, i64> {
-    let truncated = truncate(&mut files.0, shard, head_offset).await;
+    let truncated = truncate(&files.0, shard, head_offset).await;
     if truncated.is_err() {
         return (Some(ShardState::new(shard, files)), truncated);
     }
@@ -190,18 +190,18 @@ pub(super) async fn truncate_to_follow<F: Fs + 'static, R: ReplicationProvider +
 /// - [`ShardError::ChangeFailed`]: the log failed, or refused to drop an entry that a
 ///   majority committed.
 pub(crate) async fn truncate<F: Fs, R>(
-    log: &mut Log,
+    log: &Log,
     shard: &Shard<F, R>,
     head_offset: i64,
 ) -> Result<i64, ShardError> {
-    let commit_offset = log.reader().applied_offset();
+    let commit_offset = log.applied_offset();
     if head_offset < commit_offset {
         return Err(ShardError::TruncateBelowCommitOffset {
             offset: head_offset,
             commit_offset,
         });
     }
-    let last_offset = log.reader().last_offset();
+    let last_offset = log.last_offset();
     if last_offset == INVALID_OFFSET {
         return Ok(INVALID_OFFSET);
     }
@@ -220,7 +220,7 @@ pub(crate) async fn truncate<F: Fs, R>(
             "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
         ))
     })?;
-    Ok(log.reader().last_offset())
+    Ok(log.last_offset())
 }
 
 /// Checks that the shard, whose term is `current`, can take `term`, with `config`, before anything of it

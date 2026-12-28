@@ -30,7 +30,7 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::log::LogReader;
+use crate::log::Log;
 #[cfg(not(target_env = "msvc"))]
 use crate::log::tests::open_log;
 use crate::replication::tests::FakeReplicationProvider;
@@ -580,7 +580,7 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
         let mut term = Term::new(&env, 1).await;
         let config = env.config().log_config;
         let opened = open_log(&config, "alone", SHARD, INVALID_OFFSET).await;
-        let mut log = opened.unwrap();
+        let log = opened.unwrap();
         let (mut in_quorum, mut alone) = (0, 1);
         // The first rounds grow the buffers
         for _ in 0..10 {
@@ -600,7 +600,7 @@ async fn a_proposal_allocates_nothing_more_in_the_quorum() {
             let mut appends = Vec::with_capacity(40);
             let (allocated, ()) = allocated_bytes(|| {
                 for proposal in made {
-                    let offset = log.reader().next_offset();
+                    let offset = log.next_offset();
                     let entry = LogEntry {
                         term: 1,
                         offset,
@@ -643,10 +643,10 @@ async fn the_future_of_the_worker_is_small() {
 async fn parts(env: &Env, replication_factor: u32) -> Parts {
     let (shard, (log, mut db, commit)) = env.open_files().await;
     record_term(&mut db, 1).await;
-    let head = log.reader().last_entry_id().await.unwrap();
+    let head = log.last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
     let (quorum, durable, settling) =
-        Quorum::with_worker_held_back(ctx, &shard, 1, (log, commit), head, replication_factor);
+        Quorum::with_worker_held_back(ctx, &shard, 1, &log, commit, head, replication_factor);
     (quorum, durable, settling, db)
 }
 
@@ -664,7 +664,7 @@ struct Term {
     quorum: Rc<Quorum<SimFs, Fake>>,
     settling: Pin<Box<dyn Future<Output = ()>>>,
     durable: mpsc::UnboundedReceiver<PendingWrite>,
-    reader: LogReader,
+    reader: Log,
     db: Db<SimFs>,
 }
 
@@ -673,7 +673,7 @@ impl Term {
     async fn new(env: &Env, replication_factor: u32) -> Self {
         let (quorum, durable, settling, db) = parts(env, replication_factor).await;
         Term {
-            reader: quorum.reader.clone(),
+            reader: quorum.log.clone(),
             quorum: Rc::new(quorum),
             settling: Box::pin(settling.settle_appends()),
             durable,
@@ -737,11 +737,12 @@ impl Term {
     }
 
     /// Ends the term, and closes its files. Returns what still tells how far the log went.
-    async fn close(self) -> LogReader {
+    async fn close(self) -> Log {
         // The quorum waits for the tasks that it started, and not for this one
         self.quorum.tasks.ctx().cancel();
         self.settling.await;
-        let (log, _) = self.quorum.close().await;
+        let log = self.quorum.log.clone();
+        self.quorum.close().await;
         // The test may have closed the log
         let _ = close_files(log, self.db).await;
         self.reader
