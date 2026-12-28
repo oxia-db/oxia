@@ -23,7 +23,7 @@ use oxia_backoff::backoff::new_back_off;
 use oxia_error::{LeaderHint, ProtocolError, Status};
 use oxia_metadata::{Metadata, MetadataProvider};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::cluster::{Cluster, ClusterPeriods};
 use crate::rpc::CoordinationProvider;
@@ -71,7 +71,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
     /// one goes on as a standby, and tries again.
     pub(crate) async fn lead(self: Rc<Self>, ctx: CancellationToken) {
         let mut back_off = new_back_off();
-        loop {
+        while !ctx.is_cancelled() {
             let mut leading = pin!(self.metadata.become_leader());
             let Some(leads) = ctx.run_until_cancelled(leading.as_mut()).await else {
                 // The close ends the wait. A leadership that came all the same is given up with it
@@ -94,6 +94,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
                 }
             }
         }
+        self.metadata.close().await;
     }
 
     /// Manages the cluster `instance_id` for as long as this coordinator leads.
@@ -115,7 +116,6 @@ impl<P: MetadataProvider, C: CoordinationProvider> Leadership<P, C> {
         self.cluster.take();
         cluster.close().await;
         provider.close();
-        info!(coordinator = self.name, "Closed the cluster");
     }
 
     /// The cluster that this coordinator leads, as Go's `getRuntime`.
