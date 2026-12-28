@@ -39,8 +39,8 @@ pub struct Blocked {
 /// Why a replica can't move to a data server, as Go's filters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Obstacle {
-    /// The data server is removed, or already has a replica of the shard. Of a [`Blocked`] replica: every
-    /// data server is so.
+    /// The data server already has a replica of the shard. Of a [`Blocked`] replica: every data server of
+    /// the configuration does.
     NoDataServer,
     /// The shard has a single replica: once it is replaced, no member has the data.
     SingleReplica,

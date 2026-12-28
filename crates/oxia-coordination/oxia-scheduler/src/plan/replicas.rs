@@ -77,7 +77,7 @@ fn best_replacement<'a>(
     shards: &[ShardRef<'a>],
     targets: &[usize],
 ) -> Option<Replacement<'a>> {
-    // The scores of a namespace and a source, which are the same for each shard
+    // By namespace and source: the score of a move is the same for each shard
     let servers = stats.data_servers.len();
     let mut scores = vec![None; stats.namespaces.len() * servers];
     let mut best: Option<Replacement<'_>> = None;

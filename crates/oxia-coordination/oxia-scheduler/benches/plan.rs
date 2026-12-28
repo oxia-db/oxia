@@ -18,8 +18,6 @@
 //! cargo bench -p oxia-scheduler
 //! ```
 
-#![allow(clippy::print_stdout, reason = "it prints what it measures")]
-
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};

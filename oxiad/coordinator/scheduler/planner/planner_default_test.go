@@ -485,8 +485,8 @@ func zonedCluster(zones, perZone, used, namespaces, shards int) *stats.ClusterSt
 
 var updateGolden = flag.Bool("update", false, "write testdata/plan.golden from the planner")
 
-const goldenHeader = `# The plans of random clusters, which the Rust port of the planner reads to check that it plans the same
-# (crates/oxia-coordination/oxia-scheduler). Written by TestPlannerPlanGolden:
+const goldenHeader = `# The plans of random clusters, which the Rust port of the planner reads to check that it plans
+# the same (crates/oxia-coordination/oxia-scheduler). Written by TestPlannerPlanGolden:
 #
 #   go test ./oxiad/coordinator/scheduler/planner -run TestPlannerPlanGolden -update
 #
@@ -563,11 +563,11 @@ func randomGoldenCluster(random *rand.Rand) goldenCluster {
 					shard.Ensemble = append(shard.Ensemble, member)
 				}
 			}
-			if !oneIn(12) {
+			if !oneIn(8) {
 				shard.Leader = &shard.Ensemble[random.IntN(len(shard.Ensemble))]
 			}
 			if oneIn(4) {
-				shard.Overshoot = float64(random.IntN(300)) / 100
+				shard.Overshoot = []float64{0.9, 1.1, 2.302, 2.308}[random.IntN(4)]
 			}
 			ns.Shards = append(ns.Shards, shard)
 		}

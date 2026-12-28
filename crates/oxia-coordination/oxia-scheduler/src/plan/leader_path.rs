@@ -34,14 +34,15 @@ mod tests;
 /// fewer, through others whose counts it leaves as they are, if there is one. The last transfer of the
 /// path comes first. As Go's `LeaderGraph.FindPath`.
 ///
-/// It evens out the leaders of a namespace, or if no path does, those of all of them together.
+/// It evens out the leaders of a namespace, or if no path does, those of all of them together. A round
+/// may make only a part of it, so no transfer of the path, alone, leaves the leaders less even: neither
+/// those of its namespace nor, as no one of `transfers` improves a tier alone, the total.
 pub(super) fn shortest_path<'a>(
     stats: &ClusterStats,
     load: &Load<'_>,
     transfers: &[Transfer<'a>],
 ) -> Option<(Vec<Transfer<'a>>, Tier)> {
-    // By their source, those that leave their namespace as even as it is, each alone: a round may make
-    // only a part of the path
+    // By their source, those that leave their namespace as even as it is
     let mut graph = vec![Vec::new(); stats.data_servers.len()];
     for transfer in transfers {
         let counts = &load.namespaces[transfer.shard.namespace_index];
@@ -82,9 +83,8 @@ fn search<'a>(
             for transfer in &graph[from] {
                 let to = transfer.to;
                 if is_reached[to]
-                    || namespace.is_some_and(|namespace| namespace != transfer.shard.namespace_index)
-                    // Alone, it would give its target more leaders than its source had
-                    || counts[from] > counts[to] + 1
+                    || namespace
+                        .is_some_and(|namespace| namespace != transfer.shard.namespace_index)
                 {
                     continue;
                 }

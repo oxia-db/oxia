@@ -16,8 +16,8 @@
 //!
 //! The cluster is the two documents of the coordinator. Each round plans on a snapshot of them, and its
 //! moves change them as the shards would: a replacement keeps the leader if it is still a member, and
-//! makes the first member lead otherwise. A share of the moves fail: a replacement then leaves the shard as it was, and a
-//! transfer too, or another member is elected.
+//! makes the first member lead otherwise. A share of the moves fail: a replacement then leaves the shard
+//! as it was, and a transfer does too, or elects another member.
 
 use std::collections::{BTreeMap, BTreeSet};
 
