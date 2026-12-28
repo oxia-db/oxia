@@ -14,6 +14,7 @@
 
 //! What the tests ask a shard, and the reads and the writes of a client.
 
+use crate::state::ShardLifecycle;
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
@@ -30,12 +31,13 @@ use roble::Fs;
 
 use crate::director::RoleCounts;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::ReplicationProvider;
-use crate::state::leader::quorum::Quorum;
-use crate::state::leader::session::Sessions;
-use crate::{DirectorConfig, LeaderCount, Shard};
-use crate::{Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardWriter};
+use crate::{DirectorConfig, LeaderCount, Leadership, Shard};
+use crate::{
+    Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter, SplitRange,
+};
+use oxia_stream::{Replies, Requests};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -123,15 +125,33 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.inner.id
     }
 
-    /// Waits for the changes asked for before, with one that every shard refuses, and that opens none.
-    /// Returns whether the files of the shard are open.
+    /// Waits for the changes asked for before, and opens nothing. Returns whether the files of the shard are open.
     pub(crate) async fn settle(&self) -> bool {
-        let _ = self.remove_observer(i64::MIN, "", 0).await;
-        self.inner.state.borrow().status().is_ok()
+        drop(self.inner.control.lock().await);
+        self.inner.state.borrow().is_some()
+    }
+
+    /// Leads as the slot has it: no longer than this call lasts.
+    pub async fn lead(&self, leadership: Leadership) -> Result<(), ShardError> {
+        let ctx = CancellationToken::new();
+        let _ends_with_the_call = ctx.clone().drop_guard();
+        self.become_leader(&ctx, leadership).await
+    }
+
+    /// Serves the stream of a leader until it ends, with how it does.
+    pub async fn append_until_end(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError> {
+        let started = self.append_entries(term, split, requests, replies).await?;
+        started.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
     /// The database and the log.
-    async fn storage(&self) -> Option<(DbReader<F>, LogReader)> {
+    async fn storage(&self) -> Option<(DbReader<F>, Log)> {
         if !self.settle().await {
             return None;
         }
@@ -159,14 +179,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.role()
     }
 
-    /// The role that the others see now.
-    pub fn role(&self) -> Role {
-        self.inner.state.borrow().role()
-    }
-
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        self.shown().0.unwrap_or(INVALID_TERM)
+        self.inner
+            .state
+            .borrow()
+            .as_ref()
+            .map_or(INVALID_TERM, |state| state.term())
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.
@@ -179,7 +198,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         self.db().await.unwrap().snapshot().await.unwrap()
     }
 
-    pub(crate) async fn log(&self) -> LogReader {
+    pub(crate) async fn log(&self) -> Log {
         self.storage().await.expect("the shard is open").1
     }
 
@@ -197,18 +216,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub async fn has_feature(&self, feature: Feature) -> bool {
         let db = self.db().await;
         db.is_some_and(|db| db.features().contains(feature))
-    }
-
-    /// The quorum of the term that the shard leads.
-    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
-        self.settle().await;
-        Rc::clone(&self.leader().expect("the shard leads").quorum)
-    }
-
-    /// The sessions of the term that the shard leads.
-    pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
-        self.settle().await;
-        Rc::clone(&self.leader().expect("the shard leads").sessions)
     }
 
     pub(crate) async fn flush_db(&self) {
@@ -254,11 +261,11 @@ pub fn count_leader(leaders: &LeaderCount) -> impl Sized + use<> {
 
     impl Drop for Leads {
         fn drop(&mut self) {
-            self.0.change(Some(Role::Leader), None);
+            self.0.change(Some(true), None);
         }
     }
 
     let counts = RoleCounts::new(leaders.clone());
-    counts.change(None, Some(Role::Leader));
+    counts.change(None, Some(true));
     Leads(counts)
 }

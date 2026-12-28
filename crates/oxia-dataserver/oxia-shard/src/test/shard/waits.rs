@@ -124,17 +124,13 @@ async fn a_term_that_is_not_later_waits_for_the_change() {
     .await;
 }
 
-/// A later term ends what the calls before it wait for another server for, whether they have started or
-/// not. The others have their turn, as in Go, and so has each of two new terms.
+/// A later term ends the change that runs. The calls that wait before it have their turn, as in Go, and so
+/// has each of two new terms.
 #[compio::test]
-async fn a_later_term_ends_the_waits_of_the_calls_before_it() {
+async fn a_later_term_leaves_the_calls_before_it_their_turn() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
-        // The leader of term 2 sends no chunk
-        let (_leader, requests, replies) = LocalClient::open(1);
-        let mut installing = Box::pin(lc.install_snapshot(2, None, requests, replies));
-        assert!(poll_now(installing.as_mut()).is_pending());
         let mut leading = Box::pin(become_leader(&lc, 2, 1, &[]));
         assert!(poll_now(leading.as_mut()).is_pending());
         let mut truncating = Box::pin(lc.truncate(2, 0));
@@ -142,15 +138,11 @@ async fn a_later_term_ends_the_waits_of_the_calls_before_it() {
         let mut third = Box::pin(new_term(&lc, 3));
         assert!(poll_now(third.as_mut()).is_pending());
 
-        // Each waits for its turn in its own call
-        let (installed, led, truncated, third, fourth) =
-            tokio::join!(installing, leading, truncating, third, new_term(&lc, 4));
+        let (led, truncated, third, fourth) =
+            tokio::join!(leading, truncating, third, new_term(&lc, 4));
         let err = electing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::Cancelled), "{err}");
-        let err = installed.unwrap_err();
-        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
-        let err = led.unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        led.unwrap();
         assert_eq!(truncated.unwrap(), 0);
         assert_eq!((third.unwrap().term, fourth.unwrap().term), (3, 4));
         assert_eq!(
@@ -171,7 +163,7 @@ async fn a_later_term_ends_the_calls_without_a_term_around_it() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut streaming = pin!(lc.append_entries(INVALID_TERM, None, requests, replies));
+        let mut streaming = pin!(lc.append_until_end(INVALID_TERM, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
         let mut installing = pin!(lc.install_snapshot(INVALID_TERM, None, requests, replies));
@@ -179,7 +171,7 @@ async fn a_later_term_ends_the_calls_without_a_term_around_it() {
         let mut fencing = pin!(new_term(&lc, 3));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let late_stream = lc.append_entries(INVALID_TERM, None, requests, replies);
+        let late_stream = lc.append_until_end(INVALID_TERM, None, requests, replies);
         let (_deposed, requests, replies) = LocalClient::open(1);
         let late_install = lc.install_snapshot(INVALID_TERM, None, requests, replies);
         let (streamed, installed, fenced, late_stream, late_install) =
@@ -258,50 +250,27 @@ async fn a_deletion_ends_a_change_that_waits_for_another_server() {
     .await;
 }
 
-/// An install that starts with the next one of its leader behind it ends at once: they waited
-/// together, and the leader gave up on the first, which would wait for ever for its chunk.
+/// An install waits only so long for a chunk of its leader, which may be gone: the calls behind it, as the
+/// next install of the leader, have their turn then.
 #[compio::test]
-async fn an_install_ends_for_the_next_one_that_waits_already() {
+async fn an_install_gives_up_on_a_leader_that_sends_no_chunk() {
     simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        let electing = elect(&env, &lc).await;
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
         let (_dead, requests, replies) = LocalClient::open(1);
-        let mut first = pin!(lc.install_snapshot(2, None, requests, replies));
+        let mut first = pin!(lc.install_snapshot(1, None, requests, replies));
         assert!(poll_now(first.as_mut()).is_pending());
         let (last, requests, replies) = LocalClient::open(1);
-        let mut second = pin!(lc.install_snapshot(2, None, requests, replies));
-        assert!(poll_now(second.as_mut()).is_pending());
-        commit(&env);
-        electing.await.unwrap().unwrap();
-
-        let err = first.await.unwrap_err();
-        assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
         // The leader ends the stream of the second without a chunk
         last.finish().await;
-        second.await.unwrap();
-        lc.close().await;
-    })
-    .await;
-}
+        let second = lc.install_snapshot(1, None, requests, replies);
 
-/// A deletion ends an install that waits before it: that would wait for its leader, which may be gone, once
-/// it has its turn, and the deletion for it.
-#[compio::test]
-async fn a_deletion_ends_an_install_that_waits_before_it() {
-    simulate(async |env| {
-        let lc = uncommitted(&env).await;
-        let electing = elect(&env, &lc).await;
-        let (_leader, requests, replies) = LocalClient::open(1);
-        let mut installing = pin!(lc.install_snapshot(2, None, requests, replies));
-        assert!(poll_now(installing.as_mut()).is_pending());
-        // Each waits for its turn in its own call
-        let ended = async { tokio::join!(installing, lc.delete(2)) };
-        let ended = oxia_rt::timeout(Duration::from_secs(10), ended).await;
-        let (installed, deleted) = ended.expect("the deletion waits for the install");
-        deleted.unwrap();
-        let err = installed.unwrap_err();
+        let ended = async { tokio::join!(first, second) };
+        let ended = oxia_rt::timeout(Duration::from_secs(30), ended).await;
+        let (first, second) = ended.expect("the first never ends");
+        let err = first.unwrap_err();
         assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
-        electing.await.unwrap().unwrap_err();
+        second.unwrap();
         lc.close().await;
     })
     .await;
@@ -333,11 +302,11 @@ async fn a_term_that_is_repeated_after_it_failed_ends_an_install() {
 }
 
 /// A member without a term doesn't know the one of the snapshot that it installs until that is whole. A call
-/// of an earlier leader or coordinator that comes late ends the install, as nothing says that it is late,
+/// of an earlier coordinator that comes late ends the install, as nothing says that it is late,
 /// and does what it would have done before the snapshot. The leader sends another.
 #[compio::test]
 async fn a_late_call_ends_the_install_of_a_member_without_a_term() {
-    for late in ["new_term", "delete", "install_snapshot"] {
+    for late in ["new_term", "delete"] {
         simulate(async |env| {
             let lc = env.open().await;
             let (_leader, requests, replies) = LocalClient::open(1);
@@ -363,19 +332,10 @@ async fn a_late_call_ends_the_install_of_a_member_without_a_term() {
                         "{err}"
                     );
                 }
-                "delete" => {
+                _ => {
                     lc.delete(3).await.unwrap();
                     // The director then makes the next one
                     assert_eq!(env.open().await.term().await, INVALID_TERM);
-                }
-                _ => {
-                    let (earlier, requests, replies) = LocalClient::open(1);
-                    earlier.finish().await;
-                    lc.install_snapshot(3, None, requests, replies)
-                        .await
-                        .unwrap();
-                    // It had no chunk: the member has no term still, and takes the next snapshot
-                    assert_eq!(lc.term().await, INVALID_TERM);
                 }
             }
             let err = installing.await.unwrap_err();

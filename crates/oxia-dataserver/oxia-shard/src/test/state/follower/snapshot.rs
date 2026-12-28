@@ -22,15 +22,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use oxia_async::CancellationToken;
 use oxia_error::Code;
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::{TempDir, assert_v1, copy_go_wal, shard_dir};
-use crate::state::ShardState;
-use crate::state::Stream;
-use crate::state::follower::snapshot::SnapshotStream;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
@@ -592,7 +588,10 @@ async fn test_follower_controller_install_snapshot_keeps_the_database_on_disk() 
         let chunks = env.snapshot_chunks(1).await;
         for failing in [Op::List, Op::Mkdir, Op::Create, Op::SyncDir, Op::Rename] {
             env.fs.fail_when(move |op, path| {
-                op == failing && path.iter().any(|dir| dir == "install")
+                op == failing
+                    && path
+                        .iter()
+                        .any(|dir| dir.to_string_lossy().starts_with("install-"))
             });
             env.install_snapshot(&fc, &chunks).await.unwrap_err();
             env.fs.heal();
@@ -639,29 +638,22 @@ fn crash_as_it_installs(last: i64) {
             env.write_log(1, 0..6).await;
             env.write_db(1, 0..2).await;
             let (shard, files) = env.open_files().await;
-            let reader = files.0.reader().clone();
-            let state = ShardState::new(&shard, files);
+            let reader = files.0.clone();
+            shard.begin(files);
             let (leader, requests, replies) = LocalClient::open(AHEAD);
-            let stream = Stream { requests, replies };
-            let (state, streaming) = state.replicate(&shard, 1, None, stream).await;
-            let state = state.unwrap();
+            let streaming = shard.append_entries(1, None, requests, replies).await;
             leader.send(advertisement(3).encode_to_vec()).await;
             env.eventually(async || reader.applied_offset() == 3).await;
             leader.finish().await;
             streaming.unwrap().await.unwrap().unwrap();
 
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let stream = SnapshotStream {
-                ctx: CancellationToken::new(),
-                requests,
-                replies,
-            };
-            let install = state.install_snapshot(&shard, INVALID_TERM, None, stream);
+            let install = shard.install_snapshot(INVALID_TERM, None, requests, replies);
             let installed = env.fs.stop_at(n, install).await;
             acknowledged = installed.is_some();
             env.fs.crash();
-            if let Some((state, installed)) = installed {
-                std::mem::forget(state);
+            std::mem::forget(shard);
+            if let Some(installed) = installed {
                 installed.unwrap();
             }
         });

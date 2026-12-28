@@ -17,18 +17,15 @@
 use crate::director::tests::Env;
 use crate::shard::*;
 
-/// A shard whose files aren't open has no member here, whatever the stream of a leader, or a freeze,
-/// says of it as it ends.
+/// A shard whose files aren't open has no member here.
 #[compio::test]
 async fn a_shard_whose_files_are_closed_has_no_member() {
     let env = Env::new();
     let sd = env.shard(1);
-    sd.become_follower();
-    sd.set_frozen(true);
     assert_eq!(sd.role(), Role::NotMember);
-    let err = sd.status().unwrap_err();
+    let err = sd.get_status().await.unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");
-    let err = sd.leader().err().unwrap();
+    let err = sd.leader(None).err().unwrap();
     let role = Role::NotMember;
     assert!(
         matches!(err, ShardError::NotLeader { role: r } if r == role),

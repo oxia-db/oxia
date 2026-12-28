@@ -37,7 +37,7 @@ async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
         let mut fencing = pin!(sd.new_term(Some(2), None));
         assert!(poll_now(fencing.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
+        let stream = sd.append_until_end(INVALID_TERM, None, requests, replies);
         let mut stream = pin!(stream);
         assert!(poll_now(stream.as_mut()).is_pending());
         fencing.await.unwrap();
@@ -45,7 +45,7 @@ async fn a_stream_without_a_term_ends_with_the_term_that_it_came_in() {
         assert!(matches!(err, ShardError::StreamEnded), "{err}");
 
         let (_leader, requests, replies) = LocalClient::open(1);
-        let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
+        let stream = sd.append_until_end(INVALID_TERM, None, requests, replies);
         let mut stream = pin!(stream);
         assert!(poll_now(stream.as_mut()).is_pending());
         let err = sd.truncate(2, INVALID_OFFSET).await.unwrap_err();
@@ -67,7 +67,7 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
             let mut fencing = pin!(sd.new_term(Some(term), None));
             assert!(poll_now(fencing.as_mut()).is_pending());
             let (_leader, requests, replies) = LocalClient::open(1);
-            let stream = sd.append_entries(INVALID_TERM, None, requests, replies);
+            let stream = sd.append_until_end(INVALID_TERM, None, requests, replies);
             let mut stream = pin!(stream);
             assert!(poll_now(stream.as_mut()).is_pending());
             assert_eq!(fencing.await.is_ok(), term == 2);
@@ -107,7 +107,7 @@ async fn a_stream_without_a_term_that_comes_before_the_answer_ends() {
             let (leader, requests, replies) = LocalClient::open(1);
             let sd = sd.clone();
             let stream = async move {
-                sd.append_entries(INVALID_TERM, None, requests, replies)
+                sd.append_until_end(INVALID_TERM, None, requests, replies)
                     .await
             };
             streams.push((leader, oxia_rt::spawn(stream)));

@@ -142,5 +142,5 @@ async fn lead(sd: &Shard<FaultFs, GrpcReplicationProvider>, term: i64) {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await.unwrap();
+    sd.lead(leadership).await.unwrap();
 }

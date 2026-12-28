@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FollowerHead, Leadership, NewTermConfig, Role, ShardControl};
+use crate::{FollowerHead, Leadership, NewTermConfig, Role};
 use oxia_rt::spawn;
 
 use buffa::EnumValue;
@@ -504,7 +504,7 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
             }],
             ..Leadership::default()
         };
-        let err = fc.become_leader(too_many).await.unwrap_err();
+        let err = fc.lead(too_many).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
         fc.close().await;
@@ -547,8 +547,12 @@ async fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_f
     on_disk("follower-told-install", async |env| {
         let fc = follower_told(&env, 5).await;
         let chunks = env.snapshot_chunks(1).await;
-        env.fs
-            .fail_when(|op, path| op == Op::Rename && path.iter().any(|dir| dir == "install"));
+        env.fs.fail_when(|op, path| {
+            op == Op::Rename
+                && path
+                    .iter()
+                    .any(|dir| dir.to_string_lossy().starts_with("install-"))
+        });
         let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
         assert!(
             err.to_string().starts_with("failed to complete snapshot: "),

@@ -33,7 +33,7 @@ use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
 use crate::replication::tests::FakeReplicationProvider;
-use crate::state::OpenFiles;
+use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
 use crate::{
     DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardControl, ShardReplication,
@@ -187,7 +187,7 @@ impl<F: Fs + 'static> Env<F> {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = fc.clone();
         let handler = spawn(async move {
-            let ended = fc.append_entries(term, split, requests, replies);
+            let ended = fc.append_until_end(term, split, requests, replies);
             ended.await
         });
         ReplicateStream { caller, handler }
@@ -589,9 +589,9 @@ pub(super) fn split_test_range() -> Option<SplitRange> {
     })
 }
 
-/// Whether an install has a file of its snapshot on disk, beside the database.
+/// Whether the first install of the server has a file of its snapshot on disk, beside the database.
 pub(super) async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
-    let staged = format!("data/snapshots/shard-{SHARD}/install");
+    let staged = format!("data/snapshots/shard-{SHARD}/install-1");
     let files = env.fs.list(Path::new(&staged)).await;
     files.is_ok_and(|files| !files.is_empty())
 }

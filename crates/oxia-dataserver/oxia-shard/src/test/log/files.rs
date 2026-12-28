@@ -157,17 +157,10 @@ pub async fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(PathBuf) 
     test(dir.0.clone()).await;
 }
 
-impl LogReader {
+impl Log {
     /// fanwal's own handle, for a test that does with the log what no part of the shard does.
     pub(crate) fn wal(&self) -> &Wal {
         &self.wal
-    }
-}
-
-impl Log {
-    /// As [`LogReader::wal`].
-    pub(crate) fn wal(&self) -> &Wal {
-        self.reader.wal()
     }
 }
 
@@ -382,14 +375,14 @@ async fn test_shard_log_truncate_keeps_the_committed_entries() {
         let opened = Log::open(
             &config, &buffer, NAMESPACE, 0, &applied, &committed, nothing,
         );
-        let mut log = opened.await.unwrap();
+        let log = opened.await.unwrap();
         append_all(log.wal(), (0..10).map(|o| entry(1, o, 10))).await;
         committed.set(5);
         let below = log.truncate(3).await.unwrap_err();
         assert!(matches!(below, fanwal::Error::BelowCommit { commit: 5 }));
-        assert_eq!(log.reader().last_offset(), 9);
+        assert_eq!(log.last_offset(), 9);
         log.truncate(6).await.unwrap();
-        assert_eq!(log.reader().last_offset(), 6);
+        assert_eq!(log.last_offset(), 6);
         let past = log.truncate(9).await.unwrap_err();
         assert!(matches!(past, fanwal::Error::OutOfRange { .. }));
         log.close().await.unwrap();
@@ -427,17 +420,17 @@ async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
             );
             let log = opened.await.unwrap();
             append_all(log.wal(), (0..40).map(|offset| entry(1, offset, 8 * 1024))).await;
-            assert_eq!((log.reader().start_offset(), calls.get()), (0, 0));
+            assert_eq!((log.start_offset(), calls.get()), (0, 0));
             committed.set(39);
             applied.set(39);
             for _ in 0..100 {
-                if log.reader().start_offset() > 0 {
+                if log.start_offset() > 0 {
                     break;
                 }
                 oxia_rt::sleep(Duration::from_millis(10)).await;
             }
             assert!(calls.get() > 0);
-            assert_eq!(log.reader().start_offset() > 0, !fails, "{:?}", log.wal());
+            assert_eq!(log.start_offset() > 0, !fails, "{:?}", log.wal());
             log.close().await.unwrap();
         })
         .await;
@@ -534,7 +527,7 @@ async fn test_shard_log_append_refuses_another_offset_than_the_next() {
     run("out-of-order", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
-        let mut log = opened.unwrap();
+        let log = opened.unwrap();
         let error = log.append(&entry(1, 1, 10)).await.unwrap_err();
         let expected = fanwal::Error::OutOfOrder {
             offset: 1,
@@ -542,7 +535,7 @@ async fn test_shard_log_append_refuses_another_offset_than_the_next() {
         };
         assert_eq!(error.to_string(), expected.to_string());
         log.append(&entry(1, 0, 10)).await.unwrap();
-        assert_eq!(log.reader().last_offset(), 0);
+        assert_eq!(log.last_offset(), 0);
         log.close().await.unwrap();
     })
     .await;
@@ -604,10 +597,7 @@ async fn a_log_that_ends_before_the_database_says_so() {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let log = open_log(&config, NAMESPACE, 0, 9).await.unwrap();
         assert_eq!((log.wal().first_offset(), log.wal().head()), (10, 10));
-        assert_eq!(
-            (log.reader().applied_offset(), log.reader().applied().get()),
-            (9, 9)
-        );
+        assert_eq!((log.applied_offset(), log.applied().get()), (9, 9));
         log.close().await.unwrap();
     })
     .await;

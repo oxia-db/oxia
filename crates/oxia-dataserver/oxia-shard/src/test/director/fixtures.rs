@@ -14,6 +14,7 @@
 
 //! The director of a slot that the tests run on, and what fills its shards.
 
+use crate::director::RoleCounts;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -49,7 +50,7 @@ pub(crate) async fn follow_with_entry(sd: &Sd) {
     let replicating = {
         let sd = sd.clone();
         spawn(async move {
-            let ended = sd.append_entries(1, None, requests, replies);
+            let ended = sd.append_until_end(1, None, requests, replies);
             ended.await
         })
     };
@@ -82,7 +83,7 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await.unwrap();
+    sd.lead(leadership).await.unwrap();
     sd
 }
 
@@ -154,10 +155,17 @@ pub fn new_director<F: Fs>(
     Rc::new(director)
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
+impl RoleCounts {
     /// How many shards the slot says to lead.
     pub(crate) fn leaders(&self) -> usize {
         self.leaders.get()
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
+    /// How many shards the slot says to lead.
+    pub(crate) fn leaders(&self) -> usize {
+        self.role_counts.leaders()
     }
 
     pub fn databases(&self) -> &Factory<F> {

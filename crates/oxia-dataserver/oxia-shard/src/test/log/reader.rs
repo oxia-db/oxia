@@ -24,17 +24,14 @@ async fn test_shard_log_offsets_of_an_empty_log() {
     run("empty", async |dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
-        let mut log = opened.unwrap();
+        let log = opened.unwrap();
         log.reset(42, 0).await.unwrap();
         // What is before it is on the disk of the member all the same, in the database
-        assert_eq!(
-            (log.reader().start_offset(), log.reader().durable_offset()),
-            (42, 41)
-        );
-        assert_eq!(log.reader().first_offset(), INVALID_OFFSET);
-        assert_eq!(log.reader().last_offset(), INVALID_OFFSET);
-        assert_eq!(log.reader().next_offset(), 42);
-        let last = log.reader().last_entry_id().await.unwrap();
+        assert_eq!((log.start_offset(), log.durable_offset()), (42, 41));
+        assert_eq!(log.first_offset(), INVALID_OFFSET);
+        assert_eq!(log.last_offset(), INVALID_OFFSET);
+        assert_eq!(log.next_offset(), 42);
+        let last = log.last_entry_id().await.unwrap();
         assert_eq!(last, entry_id(INVALID_TERM, INVALID_OFFSET));
         log.close().await.unwrap();
     })
@@ -51,15 +48,15 @@ async fn test_shard_log_offsets_of_a_go_wal() {
             let opened = open_log(&config, NAMESPACE, shard, INVALID_OFFSET).await;
             let log = opened.unwrap();
             assert_eq!(
-                (log.reader().start_offset(), log.reader().durable_offset()),
+                (log.start_offset(), log.durable_offset()),
                 (0, entries - 1),
                 "shard {shard}"
             );
-            assert_eq!(log.reader().first_offset(), 0, "shard {shard}");
-            assert_eq!(log.reader().last_offset(), entries - 1, "shard {shard}");
-            assert_eq!(log.reader().next_offset(), entries, "shard {shard}");
-            assert_eq!(log.reader().entry_id(9).await.unwrap(), entry_id(1, 9));
-            let last = log.reader().last_entry_id().await.unwrap();
+            assert_eq!(log.first_offset(), 0, "shard {shard}");
+            assert_eq!(log.last_offset(), entries - 1, "shard {shard}");
+            assert_eq!(log.next_offset(), entries, "shard {shard}");
+            assert_eq!(log.entry_id(9).await.unwrap(), entry_id(1, 9));
+            let last = log.last_entry_id().await.unwrap();
             assert_eq!(last, entry_id(2, entries - 1));
             log.close().await.unwrap();
         }
@@ -75,7 +72,7 @@ async fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let log = opened.unwrap();
         log.wal().append(0, &[0xff]).await.unwrap();
-        let error = log.reader().last_entry_id().await.unwrap_err();
+        let error = log.last_entry_id().await.unwrap_err();
         assert!(
             matches!(error, ShardError::EntryInvalid { offset: 0, .. }),
             "{error}"

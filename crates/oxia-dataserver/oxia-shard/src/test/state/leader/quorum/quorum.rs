@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::replication::ReplicationProvider;
 use std::pin::pin;
 
 use buffa::MessageView;
@@ -27,7 +28,7 @@ use crate::state::leader::tests::{SHARD, simulate};
 use crate::tests::files::{close_files, record_term};
 
 /// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
-pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
+pub(crate) async fn append_value<F: Fs + 'static, R: ReplicationProvider + 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
 ) -> Promise<Committed> {
@@ -35,7 +36,7 @@ pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
     quorum.append(value, Instant::now(), None).unwrap()
 }
 
-impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// How many writes it has room for.
     pub(in crate::state::leader::quorum) fn room(&self) -> usize {
         self.room.available_permits()
@@ -59,11 +60,11 @@ async fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
         let lc = env.leader(1).await;
         let quorum = lc.quorum().await;
         for _ in 0..2 {
-            let offset = quorum.reader.next_offset();
+            let offset = quorum.log.next_offset();
             let written = quorum.write(request()).await.unwrap();
             assert_eq!(written.await.unwrap().offset, offset);
 
-            let read = entry_at(quorum.reader.wal(), offset).await;
+            let read = entry_at(quorum.log.wal(), offset).await;
             let entry = LogEntryView::decode_view(&read).unwrap();
             assert_eq!((entry.term, entry.offset), (1, offset));
             assert_ne!(entry.timestamp, 0);
@@ -105,10 +106,10 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
     simulate(async |env| {
         let (shard, (log, mut db, commit)) = env.open_files().await;
         record_term(&mut db, 1).await;
-        let (ctx, reader) = (CancellationToken::new(), log.reader().clone());
+        let (ctx, reader) = (CancellationToken::new(), log.clone());
         let head = reader.last_entry_id().await.unwrap();
         let (quorum, _writes, settling) =
-            Quorum::with_worker_held_back(ctx.clone(), &shard, 1, (log, commit), head.clone(), 3);
+            Quorum::with_worker_held_back(ctx.clone(), &shard, 1, &log, commit, head.clone(), 3);
         let follower = FollowerHead {
             name: "f1".to_owned(),
             head_entry_id: head,
@@ -134,7 +135,7 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
 
         quorum.ctx().cancel();
         settling.await;
-        let (log, _) = quorum.close().await;
+        quorum.close().await.unwrap();
         close_files(log, db).await.unwrap();
     })
     .await;

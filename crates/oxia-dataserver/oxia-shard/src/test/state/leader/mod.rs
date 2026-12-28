@@ -31,7 +31,6 @@ mod status;
 mod term;
 mod write;
 
-pub(super) use self::fixtures::leader_of;
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, panicking_waker, simulate};
 pub(super) use self::requests::entries;
 pub(crate) use self::requests::{

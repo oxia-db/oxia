@@ -94,15 +94,15 @@ async fn test_leader_controller_get_status() {
 async fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let (log, quorum) = (lc.log().await, lc.quorum().await);
+        let log = lc.log().await;
         let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
         while log.next_offset() == 0 {
             yield_now().await;
         }
-        let head_offset = || quorum.shard().status().unwrap().head_offset;
-        assert_eq!(head_offset(), INVALID_OFFSET);
+        let head_offset = async || lc.get_status().await.unwrap().head_offset;
+        assert_eq!(head_offset().await, INVALID_OFFSET);
         written.await.unwrap();
-        assert_eq!(head_offset(), 0);
+        assert_eq!(head_offset().await, 0);
         lc.close().await;
     })
     .await;

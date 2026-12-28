@@ -115,7 +115,7 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
         let replicate = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.append_entries(term, None, requests, replies);
+            let ended = sd.append_until_end(term, None, requests, replies);
             ended.await
         };
         let install = async |term| {
@@ -172,7 +172,7 @@ async fn it_counts_the_shards_that_lead() {
             lead_again(&sd, term).await.unwrap_err();
             assert_eq!(director.leaders(), 1);
             // As a call that goes on after the term
-            let held = sd.leader().unwrap();
+            let held = sd.leader(None).unwrap();
             sd.new_term(Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
             drop(held);
@@ -454,7 +454,7 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await
+    sd.lead(leadership).await
 }
 
 /// A shard stays in the namespace of the call that made it. A call that names another one is logged,

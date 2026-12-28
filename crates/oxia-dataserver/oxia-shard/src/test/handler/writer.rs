@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ShardWriter;
 use std::cell::Cell;
 use std::pin::pin;
 use std::task::Poll;
@@ -38,7 +39,7 @@ async fn lead_without_a_majority(env: &Env) -> Sd {
         replication_factor: 2,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await.unwrap();
+    sd.lead(leadership).await.unwrap();
     sd
 }
 

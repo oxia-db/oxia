@@ -30,7 +30,6 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::state::ShardState;
-use crate::state::Stream;
 use crate::tests::files::close_files;
 use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
@@ -70,25 +69,22 @@ async fn test_follower_restore_commit_offset() {
 async fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
         let (shard, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(&shard, files)
-            .new_term(&shard, Some(1), None)
-            .await;
-        fenced.unwrap();
+        shard.begin(files);
+        new_term(&shard, 1).await.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
-        let stream = Stream { requests, replies };
-        let (state, replicated) = state.unwrap().replicate(&shard, 1, None, stream).await;
-        let ended = replicated.unwrap();
+        let started = shard.append_entries(1, None, requests, replies).await;
+        let ended = started.unwrap();
         let append = add_request(1, 0, &[("a", "0")], 0);
         leader.send(append.encode_to_vec()).await;
         assert!(leader.next().await.is_some(), "no ack");
-        let state = state.unwrap();
-        assert!(matches!(&state, ShardState::Follower(f) if f.is_streaming()));
-        let db = format!("{:?}", state.reader());
-        assert_eq!(db, "DbReader { handles: 2, .. }");
+        let state = shard.state(None).await.unwrap();
+        assert!(matches!(&*state, ShardState::Follower(f) if f.is_streaming()));
+        let db = format!("{:?}", shard.db().await.unwrap());
+        assert_eq!(db, "DbReader { handles: 3, .. }", "with this one");
 
-        let (log, db, _) = state.stop().await;
+        let (log, db, _) = shard.close_state().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
-        assert_eq!(log.reader().last_offset(), 0);
+        assert_eq!(log.last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         close_files(log, db).await.unwrap();
     })
@@ -316,7 +312,7 @@ async fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
                 spawn(async move {
                     match call {
-                        0 => fc.append_entries(1, None, requests, replies).await,
+                        0 => fc.append_until_end(1, None, requests, replies).await,
                         1 => new_term(&fc, 2).await.map(drop),
                         2 => truncate(&fc, 1, 0).await.map(drop),
                         _ => install(&fc, None, requests, replies).await,

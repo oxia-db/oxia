@@ -61,7 +61,7 @@ fn started(
     commit: &CommitOffset,
     db: Db<SimFs>,
 ) -> ApplyWorker<SimFs> {
-    let applying = Applying::new(shard, 1, log.reader(), commit.committed());
+    let applying = Applying::new(shard, 1, log, commit.committed());
     ApplyWorker::new(CancellationToken::new(), applying, db)
 }
 
@@ -101,7 +101,7 @@ async fn a_worker_goes_on_after_the_one_before() {
         let worker = started(&shard, &log, &commit, db);
         commit.commit(1);
         eventually(|| worker.reader.applied_offset() == 1).await;
-        let db = worker.stop().await;
+        let db = worker.close().await.unwrap();
 
         commit.commit(3);
         oxia_rt::sleep(Duration::from_millis(50)).await;
@@ -109,8 +109,8 @@ async fn a_worker_goes_on_after_the_one_before() {
 
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 3).await;
-        let db = worker.stop().await;
-        assert_eq!(log.reader().applied_offset(), 3);
+        let db = worker.close().await.unwrap();
+        assert_eq!(log.applied_offset(), 3);
         close_files(log, db).await.unwrap();
     })
     .await;
@@ -126,7 +126,7 @@ async fn a_worker_that_stopped_has_no_handle_on_the_database() {
             let worker = started(&shard, &log, &commit, db);
             let handles = format!("{:?}", worker.reader);
             assert_eq!(handles, "DbReader { handles: 2, .. }");
-            db = worker.stop().await;
+            db = worker.close().await.unwrap();
             let handles = format!("{:?}", db.reader());
             assert_eq!(handles, "DbReader { handles: 1, .. }");
         }
@@ -158,7 +158,9 @@ async fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let kept = kept.next().await.unwrap();
             let offsets: Vec<_> = kept.iter().map(|(offset, _)| offset).collect();
             assert_eq!(offsets, Vec::from_iter(50..100), "cached: {cached}");
-            close_files(log, worker.stop().await).await.unwrap();
+            close_files(log, worker.close().await.unwrap())
+                .await
+                .unwrap();
         })
         .await;
     }
@@ -181,7 +183,9 @@ async fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
         // The next one trims the batch, once it decodes
         put_raw(&worker.reader, &batch_key(0), &batch(0)).await;
         eventually(|| worker.reader.trimmed_notifications_offset() == 1).await;
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
     let error = DbError::CorruptedRecord {
@@ -215,7 +219,9 @@ async fn test_notifications_trimmer_goes_ahead_of_the_entries() {
 
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.applied_offset() == 99).await;
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
     let lines = logs.lines(" oxia_shard::state::apply_committed: ");
@@ -240,7 +246,9 @@ async fn test_notifications_trimmer_goes_on_while_an_entry_fails() {
         let worker = started(&shard, &log, &commit, db);
         eventually(|| worker.reader.trimmed_notifications_offset() == 0).await;
         assert_eq!(worker.reader.applied_offset(), 0);
-        close_files(log, worker.stop().await).await.unwrap();
+        close_files(log, worker.close().await.unwrap())
+            .await
+            .unwrap();
     })
     .await;
 }
@@ -259,8 +267,7 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         let (shard, (log, shard_db, commit)) = open(&dir).await;
         let ctx = CancellationToken::new();
         let mut task = pin!(
-            Applying::new(&shard, 1, log.reader(), commit.committed())
-                .apply_committed(ctx.clone(), db)
+            Applying::new(&shard, 1, &log, commit.committed()).apply_committed(ctx.clone(), db)
         );
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
@@ -293,14 +300,14 @@ async fn an_entry_allocates_nothing_in_the_task() {
             let (shard, (log, shard_db, mut commit)) = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(log.wal(), entries).await;
-            let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
             // The first ones grow the buffers
             commit.commit(9);
             let allocated = if in_task {
                 let ctx = CancellationToken::new();
                 let mut task = pin!(applying.apply_committed(ctx.clone(), db));
                 assert!(poll_now(task.as_mut()).is_pending());
-                assert_eq!(log.reader().applied_offset(), 9);
+                assert_eq!(log.applied_offset(), 9);
                 commit.commit(19);
                 let (allocated, applied) = allocated_bytes(|| poll_now(task.as_mut()));
                 assert!(applied.is_pending());
@@ -317,7 +324,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
                 drop(applying);
                 allocated
             };
-            assert_eq!(log.reader().applied_offset(), 19);
+            assert_eq!(log.applied_offset(), 19);
             db.close().await.unwrap();
             close_files(log, shard_db).await.unwrap();
             allocated

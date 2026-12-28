@@ -21,15 +21,14 @@ use std::task::Context;
 
 use super::fixtures::{for_each_failing_op, panicking_waker, simulate};
 use super::requests::{
-    become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
+    become_leader, become_leader_request, become_leader_with, delete_shard, follower_head, get,
+    new_term, write,
 };
 use crate::error::ShardError;
-use crate::state::ShardState;
 use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
 use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
-use oxia_async::CancellationToken;
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -62,21 +61,15 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         *env.replication_provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.replication_provider.block_snapshot.set(true);
         let (shard, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
-        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
-        fenced.unwrap();
+        shard.begin(files);
+        new_term(&shard, 1).await.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
         let leadership = Leadership {
             features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
         };
-        let (state, led) = state
-            .unwrap()
-            .become_leader(&shard, &ctx, &leadership)
-            .await;
-        led.unwrap();
-        let state = state.unwrap();
-        let leader = leader_of(&state);
+        become_leader_with(&shard, &leadership).await.unwrap();
+        let leader = leader_of(&shard);
         let quorum = Rc::clone(leader.quorum());
         let write = Proposal::Write(puts(vec![put("a", "a")]));
         quorum.write(write).await.unwrap().await.unwrap();
@@ -89,15 +82,15 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(&ctx, &observer).await.unwrap();
+        leader.add_follower(observer).await.unwrap();
         env.eventually(async || env.replication_provider.snapshot_sends.get() == 1)
             .await;
         // The leader, its worker, what the clients see, the records of the checksum, and the two
         // members
-        let db = format!("{:?}", state.reader());
+        let db = format!("{:?}", leader.db().unwrap());
         assert_eq!(db, "DbReader { handles: 6, .. }");
 
-        let (log, db, _) = state.stop().await;
+        let (log, db, _) = shard.close_state().await;
         assert_eq!(format!("{:?}", db.reader()), "DbReader { handles: 1, .. }");
         assert_eq!(env.replication_provider.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), close_files(log, db)).await;
@@ -113,17 +106,11 @@ async fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
     simulate(async |env| {
         let (shard, files) = env.open_files().await;
-        let (state, ctx) = (ShardState::new(&shard, files), CancellationToken::new());
-        let (state, fenced) = state.new_term(&shard, Some(1), None).await;
-        fenced.unwrap();
+        shard.begin(files);
+        new_term(&shard, 1).await.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
-        let (state, led) = state
-            .unwrap()
-            .become_leader(&shard, &ctx, &leadership)
-            .await;
-        led.unwrap();
-        let state = state.unwrap();
-        let leader = leader_of(&state);
+        become_leader_with(&shard, &leadership).await.unwrap();
+        let leader = leader_of(&shard);
         leader.quorum().ctx().cancel();
         let follower = NewFollower {
             term: 1,
@@ -131,13 +118,13 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             ..NewFollower::default()
         };
         for refused in [
-            leader.add_follower(&ctx, &follower).await,
-            leader.freeze(true).await.map(drop),
+            leader.add_follower(follower).await,
+            leader.freeze(1, true).await.map(drop),
         ] {
             let err = refused.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         }
-        let (log, db, _) = state.stop().await;
+        let (log, db, _) = shard.close_state().await;
         close_files(log, db).await.unwrap();
     })
     .await;
@@ -151,27 +138,19 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
         simulate(async move |env| {
             env.append_writes(0..1).await;
             let (shard, files) = env.open_files().await;
-            let (state, fenced) = ShardState::new(&shard, files)
-                .new_term(&shard, Some(2), None)
-                .await;
-            fenced.unwrap();
-            let state = state.unwrap();
-            let ctx = shard.inner.tasks.ctx().child_token();
+            shard.begin(files);
+            new_term(&shard, 2).await.unwrap();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);
-            let mut leading = pin!(state.become_leader(&shard, &ctx, &leadership));
+            let mut leading = pin!(become_leader_with(&shard, &leadership));
             for _ in 0..turns {
                 assert!(poll_now(leading.as_mut()).is_pending());
                 yield_now().await;
             }
             assert!(poll_now(leading.as_mut()).is_pending());
-            shard.inner.tasks.ctx().cancel();
-            yield_now().await;
-            let (state, led) = leading.await;
-            let err = led.unwrap_err();
+            shard.close().await;
+            let err = leading.await.unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{turns}: {err}");
-            let (log, db, _) = state.unwrap().stop().await;
-            close_files(log, db).await.unwrap();
         })
         .await;
     }
@@ -184,36 +163,29 @@ async fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
 async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
     simulate(async |env| {
         let (shard, files) = env.open_files().await;
-        let (state, fenced) = ShardState::new(&shard, files)
-            .new_term(&shard, Some(1), None)
-            .await;
-        fenced.unwrap();
+        shard.begin(files);
+        new_term(&shard, 1).await.unwrap();
         // No other member holds its entries
-        let (leadership, ctx) = (become_leader_request(1, 2, &[]), CancellationToken::new());
-        let (state, led) = state
-            .unwrap()
-            .become_leader(&shard, &ctx, &leadership)
-            .await;
-        led.unwrap();
-        let state = state.unwrap();
-        let leader = leader_of(&state);
+        let leadership = become_leader_request(1, 2, &[]);
+        become_leader_with(&shard, &leadership).await.unwrap();
+        let leader = leader_of(&shard);
         let quorum = Rc::clone(leader.quorum());
         let mut in_the_log = Vec::new();
         for _ in 1..MAX_UNAPPLIED_WRITES {
             in_the_log.push(quorum.write(Proposal::NoOp).await.unwrap());
         }
         let created = [(); 3].map(|()| {
-            let sessions = Rc::clone(&leader.sessions);
-            spawn(async move { sessions.create_session(5000, b"client").await })
+            let leader = leader.clone();
+            spawn(async move { leader.sessions().create_session(5000, b"client").await })
         });
         for _ in 0..10 {
             yield_now().await;
         }
 
-        let stopped = oxia_rt::timeout(Duration::from_secs(10), state.stop()).await;
+        let stopped = oxia_rt::timeout(Duration::from_secs(10), shard.close_state()).await;
         let (log, db, _) = stopped.expect("the leader waits for room");
         let last = MAX_UNAPPLIED_WRITES as i64 - 1;
-        assert_eq!(log.reader().last_offset(), last);
+        assert_eq!(log.last_offset(), last);
         let [first, second, third] = created;
         let err = first.await.unwrap().unwrap_err();
         assert!(

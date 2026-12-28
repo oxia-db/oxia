@@ -15,6 +15,7 @@
 //! The tests of a shard's close, and of the calls to a closed shard.
 
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_db::tests::{CapturedLogs, poll_now, put, puts};
@@ -149,15 +150,15 @@ async fn a_close_goes_on_without_its_caller_behind_a_change() {
 async fn a_shard_refuses_its_calls_as_its_director_is_dropped() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let leaders = sd.inner.leaders.clone();
+        let role_counts = Rc::clone(&sd.inner.role_counts);
         drop(sd);
         let sd = env.director.get(1, Some(Role::Leader)).unwrap();
         let written = sd.write_and_wait(puts(vec![put("k", "v")]));
         written.await.unwrap();
-        assert_eq!(leaders.get(), 1);
+        assert_eq!(role_counts.leaders(), 1);
 
         drop(env);
-        assert_eq!(leaders.get(), 0);
+        assert_eq!(role_counts.leaders(), 0);
         for err in [
             sd.reading().await.unwrap_err(),
             sd.new_term(Some(2), None).await.unwrap_err(),

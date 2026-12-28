@@ -24,36 +24,42 @@ use oxia_db::tests::poll_now;
 use oxia_db::{Database, INVALID_OFFSET};
 use oxia_proto::replication::Ack;
 use oxia_rt::yield_now;
-use oxia_stream::LocalClient;
+use oxia_stream::{LocalClient, Replies, Requests};
 
 use super::fixtures::*;
-use crate::Shard;
 use crate::error::ShardError;
-use crate::log::LogReader;
+use crate::log::Log;
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::ShardState;
-use crate::state::Stream;
-use crate::state::follower::Follower;
+use crate::{Shard, ShardControl, ShardReplication};
 
-type Following = Follower<DirFs>;
 type Handle = Shard<DirFs, FakeReplicationProvider>;
+type Entries = (Requests, Replies);
 
-/// A follower in term 1, and what reads its log.
-async fn follower(env: &Env) -> (Handle, Following, LogReader) {
+/// A shard in term 1, and its log.
+async fn follower(env: &Env) -> (Handle, Log) {
     let (shard, files) = env.open_files().await;
-    let state = ShardState::new(&shard, files);
-    let (state, fenced) = state.new_term(&shard, Some(1), None).await;
-    fenced.unwrap();
-    let files = state.unwrap().stop().await;
-    let reader = files.0.reader().clone();
-    let follower = Follower::new(&shard, files, None);
-    (shard, follower, reader)
+    let log = files.0.clone();
+    shard.begin(files);
+    shard.new_term(Some(1), None).await.unwrap();
+    (shard, log)
+}
+
+/// Has the shard follow the leader of `stream`, and gives how that ends.
+async fn follow(shard: &Handle, (requests, replies): Entries) -> Promise<Result<(), ShardError>> {
+    let started = shard.append_entries(1, None, requests, replies).await;
+    started.unwrap()
+}
+
+async fn is_streaming(shard: &Handle) -> bool {
+    let state = shard.state(None).await.unwrap();
+    matches!(&*state, ShardState::Follower(follower) if follower.is_streaming())
 }
 
 /// The next stream of the leader, and the leader's end of it.
-fn stream() -> (LocalClient, Stream) {
+fn stream() -> (LocalClient, Entries) {
     let (leader, requests, replies) = LocalClient::open(16);
-    (leader, Stream { requests, replies })
+    (leader, (requests, replies))
 }
 
 async fn send(leader: &LocalClient, offset: i64) {
@@ -73,8 +79,8 @@ fn ended(end: &mut Promise<Result<(), ShardError>>) -> Option<Result<(), ShardEr
     }
 }
 
-async fn close(follower: Following) {
-    let (log, db, _) = follower.stop().await;
+async fn close(shard: &Handle) {
+    let (log, db, _) = shard.close_state().await;
     // A test may have closed it
     let _ = log.close().await;
     db.close().await.unwrap();
@@ -85,9 +91,9 @@ async fn close(follower: Following) {
 #[compio::test]
 async fn the_next_stream_waits_for_the_entries_in_flight() {
     simulate(async |env| {
-        let (shard, follower, reader) = follower(&env).await;
+        let (shard, reader) = follower(&env).await;
         let (first, requests) = stream();
-        let (follower, mut first_end) = follower.follow(&shard, requests).await;
+        let mut first_end = follow(&shard, requests).await;
         for offset in 0..3 {
             send(&first, offset).await;
         }
@@ -100,20 +106,20 @@ async fn the_next_stream_waits_for_the_entries_in_flight() {
         for offset in 0..4 {
             send(&next, offset).await;
         }
-        let mut following = pin!(follower.follow(&shard, requests));
+        let mut following = pin!(follow(&shard, requests));
         assert!(poll_now(following.as_mut()).is_pending());
-        let (follower, mut next_end) = following.await;
+        let mut next_end = following.await;
         assert!(matches!(
             ended(&mut first_end),
             Some(Err(ShardError::StreamEnded))
         ));
         assert_eq!((reader.durable_offset(), reader.next_offset()), (2, 3));
-        assert!(follower.is_streaming());
+        assert!(is_streaming(&shard).await);
         for offset in 0..4 {
             assert_eq!(ack(&next).await, offset);
         }
         assert!(ended(&mut next_end).is_none());
-        close(follower).await;
+        close(&shard).await;
         assert!(matches!(
             ended(&mut next_end),
             Some(Err(ShardError::StreamEnded))
@@ -127,21 +133,21 @@ async fn the_next_stream_waits_for_the_entries_in_flight() {
 #[compio::test]
 async fn a_stream_ends_before_its_last_entries_are_durable() {
     simulate(async |env| {
-        let (shard, follower, reader) = follower(&env).await;
+        let (shard, reader) = follower(&env).await;
         let (first, requests) = stream();
-        let (follower, first_end) = follower.follow(&shard, requests).await;
+        let first_end = follow(&shard, requests).await;
         send(&first, 0).await;
         first.finish().await;
         first_end.await.unwrap().unwrap();
-        assert!(!follower.is_streaming());
+        assert!(!is_streaming(&shard).await);
         assert_eq!(reader.next_offset(), 1);
 
         let (next, requests) = stream();
-        let (follower, _next_end) = follower.follow(&shard, requests).await;
+        let _next_end = follow(&shard, requests).await;
         assert_eq!(reader.durable_offset(), 0);
         send(&next, 1).await;
         assert_eq!(ack(&next).await, 1);
-        close(follower).await;
+        close(&shard).await;
     })
     .await;
 }
@@ -151,21 +157,21 @@ async fn a_stream_ends_before_its_last_entries_are_durable() {
 #[compio::test]
 async fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
-        let (shard, follower, reader) = follower(&env).await;
+        let (shard, reader) = follower(&env).await;
         let (first, requests) = stream();
-        let (follower, first_end) = follower.follow(&shard, requests).await;
+        let first_end = follow(&shard, requests).await;
         // The log takes no more entries
         reader.wal().clone().close().await.unwrap();
         send(&first, 0).await;
         first_end.await.unwrap().unwrap_err();
         let (_next, requests) = stream();
-        let (follower, mut next_end) = follower.follow(&shard, requests).await;
+        let mut next_end = follow(&shard, requests).await;
         for _ in 0..10 {
             yield_now().await;
         }
         assert!(ended(&mut next_end).is_none());
-        assert!(follower.is_streaming());
-        close(follower).await;
+        assert!(is_streaming(&shard).await);
+        close(&shard).await;
     })
     .await;
 }

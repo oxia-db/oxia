@@ -559,8 +559,10 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     }
     loader.finish().await.unwrap();
     let range = split_range();
-    let split = databases.split_snapshot(NAMESPACE, CHILD_SHARD, &range, 0);
-    split.await.unwrap();
+    let opened = databases.open_snapshot(NAMESPACE, CHILD_SHARD, &loader);
+    let mut child = opened.await.unwrap();
+    child.keep_range(&range, 0).await.unwrap();
+    child.close().await.unwrap();
     loader.complete().await.unwrap();
     loader.close().await.unwrap();
     // The child has no log yet

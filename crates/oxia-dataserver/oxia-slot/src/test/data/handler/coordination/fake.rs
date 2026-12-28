@@ -15,6 +15,7 @@
 //! A director whose one shard keeps what the calls give it, and answers what the test chose: the
 //! messages of the calls are checked against it, whole.
 
+use oxia_async::CancellationToken;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -108,7 +109,11 @@ impl ShardControl for FakeShard {
         self.head.borrow().clone().ok_or(ShardError::NotMember)
     }
 
-    async fn become_leader(&self, _: &CancellationToken, leadership: Leadership) -> Result<(), ShardError> {
+    async fn become_leader(
+        &self,
+        _: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
         self.leadership.replace(Some(leadership));
         Ok(())
     }
@@ -200,7 +205,7 @@ impl ShardReplication for FakeShard {
         _: Option<SplitRange>,
         _: Requests,
         _: Replies,
-    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+    ) -> Result<oxia_async::Promise<Result<(), ShardError>>, ShardError> {
         unimplemented!()
     }
 }

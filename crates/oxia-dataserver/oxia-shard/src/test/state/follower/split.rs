@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ShardReplication;
 use std::path::Path;
 use std::rc::Rc;
 
 use buffa::Message;
-use oxia_async::CancellationToken;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
@@ -32,8 +32,6 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::TempDir;
-use crate::state::ShardState;
-use crate::state::follower::snapshot::SnapshotStream;
 use crate::state::leader::tests::become_leader;
 use crate::{Role, ShardControl, SplitRange};
 
@@ -274,19 +272,14 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
         let (shard, files) = env.open_files().await;
-        let state = ShardState::new(&shard, files);
+        shard.begin(files);
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let stream = SnapshotStream {
-            ctx: CancellationToken::new(),
-            requests,
-            replies,
-        };
-        let install = state.install_snapshot(&shard, INVALID_TERM, split_test_range(), stream);
+        let install = shard.install_snapshot(INVALID_TERM, split_test_range(), requests, replies);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
+        std::mem::forget(shard);
         let completed = installed.is_some();
-        if let Some((state, installed)) = installed {
-            std::mem::forget(state);
+        if let Some(installed) = installed {
             installed.unwrap();
         }
         completed

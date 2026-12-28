@@ -110,7 +110,7 @@ impl Started {
             let streaming = oxia_rt::spawn({
                 let sd = sd.clone();
                 async move {
-                    let ended = sd.append_entries(2, None, requests, replies);
+                    let ended = sd.append_until_end(2, None, requests, replies);
                     let _ = ended.await;
                 }
             });
@@ -164,7 +164,7 @@ async fn lead(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(leadership).await
+    sd.lead(leadership).await
 }
 
 /// The reason of `error`, of a shard that has `role`, which it says too.
@@ -202,7 +202,7 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         "Replicate" => {
             let (_client, requests, replies) = LocalClient::open(1);
-            let mut streaming = pin!(sd.append_entries(term, None, requests, replies));
+            let mut streaming = pin!(sd.append_until_end(term, None, requests, replies));
             assert!(poll_now(streaming.as_mut()).is_pending());
             // It waits for its turn in its own call
             tokio::select! {

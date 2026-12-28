@@ -124,7 +124,7 @@ async fn test_shard_director_get_checks_the_role() {
             replication_factor: 1,
             ..Leadership::default()
         };
-        shard.become_leader(leadership).await.unwrap();
+        shard.lead(leadership).await.unwrap();
         check(Role::Leader);
         shard.truncate(1, INVALID_OFFSET).await.unwrap();
         check(Role::Follower);

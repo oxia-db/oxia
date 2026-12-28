@@ -15,6 +15,11 @@
 //! The files that the tests of a shard's parts run on, its log and its database, and how the two open and
 //! close together. The tests of the states have what becomes of them.
 
+use crate::replication::ReplicationProvider;
+use crate::state::ShardLifecycle;
+use crate::state::Storage;
+use crate::state::leader::Leader;
+use crate::state::leader::quorum::Quorum;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,9 +37,12 @@ use crate::log::tests::{
 };
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::apply_committed::Applying;
-use crate::state::{CommitOffset, OpenFiles, now_millis};
+use crate::state::{CommitOffset, now_millis};
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LogConfig, Shard};
+
+/// The log, the database and what is committed, which a test takes apart.
+pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
 
 /// What a state has of a shard.
 pub(crate) type Files = (Shard<SimFs, FakeReplicationProvider>, OpenFiles<SimFs>);
@@ -88,6 +96,43 @@ pub(crate) async fn open_in(dir: &Path, shard: i64) -> Files {
     open_files(SimFs::new(), log_config, Rc::default(), shard).await
 }
 
+/// What the tests of the parts of a shard do with it.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// The log, the database and what is committed, for a test of a state of its own.
+    pub(crate) async fn open_files(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<OpenFiles<F>, ShardError> {
+        let Storage { log, db, commit } = Storage::open(self, key_sorting).await?;
+        Ok((log, db, commit))
+    }
+
+    /// Has the shard, whose files aren't open, go on with these.
+    pub(crate) fn begin(&self, (log, db, commit): OpenFiles<F>) {
+        self.become_fenced(Storage { log, db, commit });
+    }
+
+    /// Closes the state of the shard, and takes the files out of it. The shard is of no use then.
+    pub(crate) async fn close_state(&self) -> OpenFiles<F> {
+        let state = self.state(None).await.unwrap();
+        let Storage { log, db, commit } = state.close().await.unwrap();
+        (log, db, commit)
+    }
+
+    /// The quorum of the term that the shard leads.
+    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
+        self.settle().await;
+        let leader = self.leader(None).expect("the shard leads");
+        Rc::clone(leader.quorum())
+    }
+
+    /// The leader of the term that the shard leads.
+    pub(crate) async fn leading(&self) -> Leader<F, R> {
+        self.settle().await;
+        self.leader(None).expect("the shard leads")
+    }
+}
+
 /// Closes the log, then the database, as a shard does.
 pub(crate) async fn close_files<F: Fs + 'static>(log: Log, db: Db<F>) -> Result<(), ShardError> {
     let log = log.close().await;
@@ -105,7 +150,7 @@ async fn commit_segments(log: &Log, commit: &mut CommitOffset) {
 /// Waits until the log has trimmed a segment, a second at most: whether it has.
 async fn is_trimmed(log: &Log) -> bool {
     let trimmed = async {
-        while log.reader().start_offset() == 0 {
+        while log.start_offset() == 0 {
             oxia_rt::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -127,7 +172,7 @@ async fn test_files_flush_the_database_before_the_log_trims() {
             if fails {
                 fs.fail_at(1);
             }
-            let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+            let mut applying = Applying::new(&shard, 1, &log, commit.committed());
             applying.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -151,7 +196,7 @@ async fn test_files_close_the_database_while_the_log_is_open() {
         let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applying = Applying::new(&shard, 1, log.reader(), commit.committed());
+        let mut applying = Applying::new(&shard, 1, &log, commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applying.apply_up_to(&mut db, 39).await.unwrap();
         drop(applying);
