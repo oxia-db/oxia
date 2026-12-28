@@ -330,8 +330,8 @@ coroutine that waits, then calls a method. It is named for what it does, as `tak
 
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
-server may be gone, and its connection can seem alive for two hours
-([routing](3-routing.md) §8). So they wait in a context of the shard (`waits`), or an install in a child of it
+server may be gone, and its connection can seem alive for two and a half minutes, until its TCP
+keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So they wait in a context of the shard (`waits`), or an install in a child of it
 (`installs`), which ends that wait and nothing else. A call that ends one puts the next one there, for
 those that come from then on. What can't be cut, such as a flush, runs to its end. These cancel it:
 
