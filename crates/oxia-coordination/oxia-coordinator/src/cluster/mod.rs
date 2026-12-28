@@ -41,3 +41,7 @@ mod rebalance;
 mod reconcile;
 
 pub use self::cluster::{Cluster, ClusterPeriods};
+
+#[cfg(test)]
+#[path = "../test/cluster/mod.rs"]
+mod tests;

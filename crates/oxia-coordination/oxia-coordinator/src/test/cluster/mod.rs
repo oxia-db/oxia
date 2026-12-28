@@ -12,7 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the calls to the ports of a whole coordinator.
-
-mod admin;
-mod health;
+pub(super) mod fixtures;

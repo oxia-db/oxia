@@ -17,7 +17,6 @@
 //! same settings, as those of the data server.
 
 use std::convert::Infallible;
-use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -215,13 +214,5 @@ impl<P: MetadataProvider, C: CoordinationProvider> Mailbox for CoordinatorSlot<P
     /// Waits until the leadership has ended, with its cluster, and is given up.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.tasks.close().await;
-    }
-}
-
-impl<P: MetadataProvider, C: CoordinationProvider> fmt::Debug for CoordinatorSlot<P, C> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CoordinatorSlot")
-            .field("closing", &self.tasks.is_closing())
-            .finish_non_exhaustive()
     }
 }
