@@ -72,6 +72,8 @@ async fn test_client_reports_what_the_server_says() {
         error.contains("/configmaps/config: 403 Forbidden: configmaps \"config\" is forbidden"),
         "{error}"
     );
+    let error = text(client.watch_config_map("config").await);
+    assert!(error.contains("403 Forbidden"), "{error}");
 
     // Something in front of the API server
     api.fail(|_| Some(Fault::Answer(502, "<html>")));
