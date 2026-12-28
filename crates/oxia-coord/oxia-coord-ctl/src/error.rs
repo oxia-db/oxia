@@ -14,6 +14,7 @@
 
 //! The error of the coordinator's core.
 
+use oxia_coord_metadata::error::MetadataError;
 use oxia_error::{Code, ProtocolError, Status};
 
 use crate::feature::Features;
@@ -48,6 +49,9 @@ pub enum CtlError {
     #[error("{0}")]
     CallFailed(Status),
 
+    /// The documents can't be read or changed, or the shard isn't in them.
+    #[error(transparent)]
+    MetadataFailed(#[from] MetadataError),
     /// The controller of the shard closes.
     #[error("the controller of the shard is closed")]
     ShardClosed,

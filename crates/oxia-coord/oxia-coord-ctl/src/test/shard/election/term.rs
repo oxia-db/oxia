@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_coord_metadata::error::MetadataError;
 use oxia_proto::io::oxia::proto::v1::{DataServerState, DataServerStatus, SplitMetadata};
 
 use super::*;
@@ -157,6 +158,45 @@ fn test_election_new_term_refuses_deletion_and_split() {
     let mut parent = parent(SplitPhase::Bootstrap);
     start_term(&mut parent, None, &config, &status).unwrap();
     assert_eq!(parent.term, 3);
+}
+
+/// The new term is stored with the addresses that the members have now, those of the member that the pending
+/// change removes too.
+#[compio::test]
+async fn test_election_new_term_refreshes_removed_data_server_address() {
+    let cluster = Cluster::new(ShardMetadata {
+        ensemble_change: EnsembleChangeMetadata {
+            from: old_server("s2").into(),
+            to: server("s1").into(),
+            ..Default::default()
+        }
+        .into(),
+        ..steady_shard(2, &["s1"])
+    })
+    .await;
+    let controller = cluster.controller();
+    // The start waits for its turn
+    let turn = controller.turn().await.unwrap();
+    let (shard, options) = controller.new_term(None).await.unwrap();
+    assert_eq!(*shard.ensemble_change, change("s2", "s1"));
+    assert_eq!(cluster.shard().await, shard);
+    assert!(options.enable_notifications);
+    drop(turn);
+    controller.close().await;
+}
+
+/// The election of a shard that was removed meanwhile fails, and doesn't bring it back.
+#[compio::test]
+async fn test_election_new_term_fails_when_shard_is_removed() {
+    let cluster = Cluster::with_shards([(SHARD + 1, steady_shard(1, &["s1"]))]).await;
+    let controller = cluster.controller();
+    let error = controller.new_term(None).await.unwrap_err();
+    assert!(matches!(
+        error,
+        CtlError::MetadataFailed(MetadataError::ShardMissing { id: SHARD, .. })
+    ));
+    assert_eq!(cluster.find(SHARD).await, None);
+    controller.close().await;
 }
 
 /// The change of the ensemble was checked on what was stored then: another coordinator may have made it, or

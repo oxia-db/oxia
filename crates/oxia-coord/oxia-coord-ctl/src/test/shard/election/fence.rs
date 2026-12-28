@@ -61,7 +61,7 @@ fn is_fenced(shard: &ShardMetadata, fenced: &[&str]) -> bool {
 /// features that they have enabled.
 #[compio::test]
 async fn test_election_fence_quorum_returns_head_entries() {
-    let cluster = Cluster::new();
+    let cluster = Cluster::with_shards([]).await;
     let controller = cluster.controller();
     cluster.fences_with("s1", 1, 100, &[Feature::FEATURE_DB_CHECKSUM]);
     cluster.fences("s2", 1, 95);
@@ -73,11 +73,12 @@ async fn test_election_fence_quorum_returns_head_entries() {
     assert_eq!(heads(&fence), [("s1", 100), ("s2", 95), ("s4", 101)]);
     assert_eq!(fence.enabled_features, [Feature::FEATURE_DB_CHECKSUM]);
     cluster.expect_fence(&["s1", "s2", "s3", "s4"], 2).await;
+    controller.close().await;
 }
 
 #[compio::test]
 async fn test_election_fence_quorum_fails_without_quorum() {
-    let cluster = Cluster::new();
+    let cluster = Cluster::with_shards([]).await;
     let controller = cluster.controller();
     cluster.fences("s1", 1, 0);
     cluster.misses_fence("s2");
@@ -90,13 +91,14 @@ async fn test_election_fence_quorum_fails_without_quorum() {
     let error = error.to_string();
     assert!(error.contains("a quorum of the members"), "{error}");
     assert!(error.contains("unreachable"), "{error}");
+    controller.close().await;
 }
 
 /// A majority of the fenced data servers that has a single member of the ensemble isn't enough: the
 /// election waits for another member, longer than its grace.
 #[compio::test]
 async fn test_election_fence_quorum_waits_for_ensemble_majority() {
-    let cluster = Cluster::new();
+    let cluster = Cluster::with_shards([]).await;
     let controller = cluster.controller();
     cluster.fences("s1", 1, 0);
     cluster.fences("s4", 1, 0);
@@ -109,13 +111,14 @@ async fn test_election_fence_quorum_waits_for_ensemble_majority() {
     let (request, shard) = (new_term(2), changing_shard(&["s1", "s2"], "s4", "s2"));
     let (fence, ()) = futures_util::join!(controller.fence(&request, &shard), late);
     assert_eq!(heads(&fence.unwrap()), [("s1", 0), ("s2", 0), ("s4", 0)]);
+    controller.close().await;
 }
 
 /// Once a quorum is fenced, the election waits a little for the others, and goes on without those that don't
 /// answer in time.
 #[compio::test]
 async fn test_election_fence_quorum_waits_for_grace_period() {
-    let mut cluster = Cluster::new();
+    let mut cluster = Cluster::with_shards([]).await;
     cluster.periods.fence_grace = Duration::from_millis(100);
     let controller = cluster.controller();
     for name in ["s1", "s2", "s3", "s4"] {
@@ -135,6 +138,7 @@ async fn test_election_fence_quorum_waits_for_grace_period() {
     let expected = [("s1", 0), ("s2", 0), ("s3", 0), ("s4", 0), ("s6", 0)];
     assert_eq!(heads(&fence), expected);
     assert_eq!(fence.enabled_features, [Feature::FEATURE_DB_CHECKSUM]);
+    controller.close().await;
 }
 
 /// With the member that the change removes, a majority of the ensemble must still be fenced.

@@ -14,17 +14,52 @@
 
 //! The new term, which is stored before any data server hears of it.
 
+use std::rc::Rc;
+
+use oxia_coord_metadata::{MetadataProvider, Outcome};
 use oxia_proto::io::oxia::proto::v1::{
     ClusterConfiguration, ClusterStatus, DataServerIdentity, EnsembleChangeMetadata, ShardMetadata,
     ShardStatus, SplitPhase,
 };
+use oxia_proto::replication::NewTermOptions;
 
 use crate::error::CtlError;
+use crate::shard::ShardController;
 use crate::shard::ensemble::is_same;
 
 #[cfg(test)]
 #[path = "../../test/shard/election/term.rs"]
 mod tests;
+
+impl<P: MetadataProvider, C> ShardController<P, C> {
+    /// Stores the next term of the shard, which has no leader yet, with the addresses that the members have
+    /// now. Returns the shard in that term, and the options of the term, without its features.
+    ///
+    /// A store that fails may have been applied all the same: the next election takes the term after it.
+    pub(super) async fn new_term(
+        &self,
+        change: Option<&EnsembleChangeMetadata>,
+    ) -> Result<(ShardMetadata, NewTermOptions), CtlError> {
+        // Before the store: a load that fails takes no term
+        let config = self.metadata.config().await?;
+        // One that is older than what is stored would take a member back to the addresses that it had then
+        let registrations = if self.metadata.is_config_current() {
+            Rc::clone(&config)
+        } else {
+            Rc::default()
+        };
+        let status = self.metadata.status().await?;
+        let shard = self
+            .metadata
+            .patch_shard_status(&self.namespace, self.shard, |shard| {
+                match start_term(shard, change, &registrations, &status) {
+                    Ok(()) => Outcome::Changed(Ok(shard.clone())),
+                    Err(error) => Outcome::Unchanged(Err(error)),
+                }
+            });
+        Ok((shard.await??, config.term_options(&self.namespace)))
+    }
+}
 
 /// Takes `shard` to its next term, for an election that makes `change`, if any. What is wrong with it
 /// is seen here, in the change of the status, as another change may have come before it.
