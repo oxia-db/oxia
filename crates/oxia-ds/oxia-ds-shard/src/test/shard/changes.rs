@@ -42,7 +42,7 @@ use oxia_stream::LocalClient;
 async fn the_calls_that_wait_start_in_their_order() {
     simulate(async |env| {
         let lc = env.open().await;
-        // It converts the database, which waits for the reader, and no later term ends that
+        // It converts the database, which waits for the reader
         let using = lc.db().await.unwrap();
         let converting = spawn({
             let lc = lc.clone();

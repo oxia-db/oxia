@@ -80,10 +80,6 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// `handler::replication`. The clients and the status never take it, and nor do the parts of the shard,
     /// which the changes wait for.
     pub(crate) control: Mutex<()>,
-    /// The context of the last election that had the `control`. Alone of the changes, an election waits for other
-    /// servers, which may be gone, so a later term cancels it as it comes. Nothing has it once the election has
-    /// ended.
-    pub(crate) election: RefCell<CancellationToken>,
     /// The state of the shard, or none if its files aren't open. One that a change has closed stays here until
     /// the change has the shard become the next one.
     pub(crate) state: RefCell<Option<Rc<ShardState<F, R>>>>,
@@ -167,7 +163,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "The number of follower controller in a dataserver",
             ),
             control: Mutex::default(),
-            election: RefCell::default(),
             state: RefCell::default(),
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
@@ -203,18 +198,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             }
         });
         closed.await;
-    }
-
-    /// Ends the election that runs, if `term`, whose call comes, is later than the one that the shard shows, which is
-    /// that of the election. Without a number, it is the next one. While the election opens the files, the shard shows
-    /// none, and any call ends it. The shard is then fenced in its own term, with
-    /// all that it has. The election waits for no other server any more, but goes on with what it does on its own
-    /// disk, as to apply the committed entries.
-    pub(crate) fn end_election(&self, term: Option<i64>) {
-        let shown = self.inner.state.borrow().as_ref().map(|state| state.term());
-        if term.is_none() || term > shown {
-            self.inner.election.borrow().cancel();
-        }
     }
 
     /// The control of the shard, for a change, once those that came before have ended.

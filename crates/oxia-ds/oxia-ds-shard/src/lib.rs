@@ -232,8 +232,8 @@ pub trait ShardControl {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
     /// and its commit offset, for the election. Without a `term`, it is the one after the shard's,
-    /// for a server that has no coordinator to number them. An election of an earlier term ends as the call comes,
-    /// and any election without a `term`, unless the shard would refuse the features.
+    /// for a server that has no coordinator to number them. It waits for an election that runs, which can take until
+    /// the caller of that is gone.
     ///
     /// # Errors
     ///
@@ -268,7 +268,7 @@ pub trait ShardControl {
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::EnsembleFeaturesMissing`]: the database enabled features that the ensemble doesn't
     ///   support.
-    /// - [`ShardError::Cancelled`]: `ctx` was cancelled, or a later term came, as it waited for its followers.
+    /// - [`ShardError::Cancelled`]: `ctx` was cancelled as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,

@@ -42,12 +42,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let pinned = config.iter().flat_map(|config| &config.features);
-        let unsupported = feature::unsupported(pinned.copied());
-        // A term that the shard would refuse ends nothing
-        if unsupported.is_empty() {
-            self.end_election(term);
-        }
         let shard = self.clone();
         let fenced = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
@@ -66,6 +60,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
                 );
                 return Err(ShardError::TermInvalid { term, current });
             }
+            let pinned = config.iter().flat_map(|config| &config.features);
+            let unsupported = feature::unsupported(pinned.copied());
             if !unsupported.is_empty() {
                 tracing::error!(
                     namespace,
@@ -87,24 +83,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         ctx: &CancellationToken,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        let (shard, caller, term) = (self.clone(), ctx.clone(), leadership.term);
+        let (shard, ctx, term) = (self.clone(), ctx.clone(), leadership.term);
         let led = self.inner.tasks.run(async move {
             let _control = shard.control().await?;
             // Its call is gone. A leader that steps down for it would do so for nothing
-            if caller.is_cancelled() {
+            if ctx.is_cancelled() {
                 return Err(ShardError::Cancelled);
             }
-            // A later term ends the election, and not what else its caller does. Before the files open, as any
-            // term can end it then: the shard shows none yet
-            let ctx = caller.child_token();
-            shard.inner.election.replace(ctx.clone());
             let state = shard.state(None).await?;
             // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
             // of a stack without optimizations
             let led = Box::pin(state.become_leader(&ctx, leadership)).await;
             // Its caller logs a failure, but this one has gone
             if let Err(error) = &led
-                && caller.is_cancelled()
+                && ctx.is_cancelled()
             {
                 let (namespace, shard) = (&shard.inner.namespace, shard.inner.id);
                 tracing::warn!(namespace, shard, term, %error, "BecomeLeader failed");
@@ -169,7 +161,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
-        self.end_election(Some(term));
         let shard = self.clone();
         let deleted = self.inner.tasks.run(async move {
             let _control = shard.control().await?;

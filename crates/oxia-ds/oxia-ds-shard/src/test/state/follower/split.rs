@@ -13,12 +13,9 @@
 // limitations under the License.
 
 use std::path::Path;
-use std::pin::pin;
 use std::rc::Rc;
-use std::time::Duration;
 
 use buffa::Message;
-use oxia_async::CancellationToken;
 use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
@@ -34,8 +31,8 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::TempDir;
-use crate::state::leader::tests::{become_leader, follower_head};
-use crate::{Leadership, Role, ShardControl, ShardReplication, SplitRange};
+use crate::state::leader::tests::become_leader;
+use crate::{Role, ShardControl, ShardReplication, SplitRange};
 
 #[compio::test]
 async fn test_follower_split_hash_range_filtering() {
@@ -522,48 +519,6 @@ async fn test_follower_split_hash_range_starts_with_the_stream() {
             .await;
         assert_split_test_keys(&fc, &[("a", "wal-a"), ("d", "wal-d")]).await;
         stream.end().await.unwrap();
-        fc.close().await;
-    })
-    .await;
-}
-
-/// The election of a member of a split child has no time limit: its caller waits for as long as it takes. A later
-/// term ends it all the same, and the member keeps its range and what it has.
-#[compio::test]
-async fn a_later_term_ends_the_election_of_a_split_child() {
-    simulate(async |env| {
-        let fc = env.open().await;
-        new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
-            .await;
-        // An entry that no majority holds yet
-        let stream = env.append_entries_of(&fc, 1, split_test_range());
-        stream
-            .add_request(add_request(1, 6, &[("a", "v")], INVALID_OFFSET))
-            .await;
-        assert_eq!(stream.get_response().await, 6);
-        stream.end().await.unwrap();
-        new_term(&fc, 2).await.unwrap();
-        let provider = Rc::clone(&fc.inner.config.replication_provider);
-        provider.block_truncate.set(true);
-        let leadership = Leadership {
-            term: 2,
-            replication_factor: 2,
-            followers: vec![follower_head("f1", (1, 9), None)],
-            ..Leadership::default()
-        };
-        let caller = CancellationToken::new();
-        let mut electing = pin!(fc.become_leader(&caller, leadership));
-        let elected = oxia_rt::timeout(Duration::from_millis(50), electing.as_mut()).await;
-        elected.expect_err("the follower answered");
-        assert_eq!(provider.truncates.borrow().len(), 1);
-
-        let fenced = oxia_rt::timeout(Duration::from_secs(5), new_term(&fc, 3)).await;
-        let fenced = fenced.expect("it waits for the election").unwrap();
-        assert_eq!((fenced.term, head(&fenced)), (3, (1, 6)));
-        let err = electing.await.unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
-        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("snapshot-a"));
         fc.close().await;
     })
     .await;
