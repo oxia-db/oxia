@@ -26,7 +26,7 @@ readonly ALLOWED=(
   # `Tasks` itself
   crates/oxia-share/oxia-async/src/tasks.rs
   # The tasks of a store of roble, which waits for them as it closes
-  crates/oxia-dataserver/oxia-db/src/kvstore/open.rs
+  crates/oxia-ds/oxia-ds-db/src/kvstore/open.rs
 )
 
 found=$(git grep --untracked -nE '(\.|::)detach\b' -- 'crates/*.rs' ':!crates/**/src/test/**' ':!crates/**/tests/**') || [ $? -eq 1 ]

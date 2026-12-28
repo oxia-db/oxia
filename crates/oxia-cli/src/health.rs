@@ -17,7 +17,7 @@ use std::io;
 use buffa::EnumValue;
 use clap::{ArgAction, Args};
 use grpc_compio::Request;
-use oxia_config::DEFAULT_INTERNAL_PORT;
+use oxia_ds_config::DEFAULT_INTERNAL_PORT;
 use oxia_proto::grpc::health::v1::HealthCheckRequest;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::services::health::health_client::HealthClient;

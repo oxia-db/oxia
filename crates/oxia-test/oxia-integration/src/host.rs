@@ -23,9 +23,9 @@ use bytes::Bytes;
 use compio_sim::machine::{self, Datacenter, Machine};
 use compio_sim::process::{self, Process};
 use http::HeaderMap;
+use oxia_ds_server::{CancellationToken, Lifecycle};
 use oxia_rpc::client::ClientPool;
 use oxia_rt::{sleep, spawn, timeout};
-use oxia_server::{CancellationToken, Lifecycle};
 use tokio::sync::oneshot;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";

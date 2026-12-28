@@ -349,7 +349,7 @@ In `crates/oxia-coord/`:
 The dependencies go one way. `oxia-coord-config`, `oxia-coord-metadata` and
 `oxia-coord-balancer` use none of the others. `oxia-coord-ctl` is on the last two, and
 `oxia-coord-reconciler` on `oxia-coord-ctl`. `oxia-coord-slot` is on both of these and on the
-configuration, and `oxia-coord-server` is on top, as `oxia-slot` and `oxia-server` are for the
+configuration, and `oxia-coord-server` is on top, as `oxia-ds-slot` and `oxia-ds-server` are for the
 data server.
 
 `Coordinator` has the life of the data server's `DataServer`, by the same trait,

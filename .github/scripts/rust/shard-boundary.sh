@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Checks that the shards, oxia-shard and the crates of its storage, see no
+# Checks that the shards, oxia-ds-shard and the crates of its storage, see no
 # message of the coordinator (docs/rust/2-architecture.md §1): the service of
-# OxiaCoordination, in oxia-slot, decodes its calls and passes the shard
+# OxiaCoordination, in oxia-ds-slot, decodes its calls and passes the shard
 # plain arguments. The messages share the protobuf package
 # `replication` with those of the replication, which the shards use, so
 # the check is on their names, in the code, the tests and the comments alike.
@@ -27,8 +27,8 @@ cd "$(git rev-parse --show-toplevel)"
 
 # The crates of the shards
 readonly CRATES=(
-  crates/oxia-dataserver/oxia-shard
-  crates/oxia-dataserver/oxia-db
+  crates/oxia-ds/oxia-ds-shard
+  crates/oxia-ds/oxia-ds-db
   crates/oxia-share/oxia-key
   crates/oxia-share/oxia-crc
   crates/oxia-share/oxia-stream
@@ -66,7 +66,7 @@ rc=0
 grep -nwE "$pattern" -- "${files[@]}" || rc=$?
 case "$rc" in
   0)
-    echo "the shards use the coordinator's messages above: oxia-slot decodes them," \
+    echo "the shards use the coordinator's messages above: oxia-ds-slot decodes them," \
       "and calls the shard with its own types" >&2
     exit 1
     ;;
