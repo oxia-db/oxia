@@ -339,12 +339,12 @@ coroutine that waits, then calls a method. It is named for what it does, as `rep
 half minutes, until its TCP keep-alives have gone unanswered (`oxia_rpc::grpc::TCP_KEEPALIVE_IDLE`). So as
 little as can be holds up a change:
 
-  - **A snapshot** loads beside the state, and takes the `control` only once it is whole (§3.4). A leader that
+- **A snapshot** loads beside the state, and takes the `control` only once it is whole (§3.4). A leader that
   sends nothing more holds up neither a later term, nor its own next snapshot. It has files as it comes, before
   its first chunk. They stay until its connection ends, or until the shard closes, or is deleted. Both end the
   snapshots that load, and wait for them: the deletion once it has succeeded, so that one that fails leaves them
-  to go on. - **A follower that joins** is waited for beside the changes, as long as the term lasts, and 30 s at
-  most. One
+  to go on.
+- **A follower that joins** is waited for beside the changes, as long as the term lasts, and 30 s at most. One
   member at a time joins, or is removed. A join goes on without its caller, as the follower truncates its log
   all the same, and would refuse to do it again.
 - **An election** alone waits for its followers with the `control`: the shard gives its log and its database

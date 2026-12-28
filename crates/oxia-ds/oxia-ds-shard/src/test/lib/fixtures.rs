@@ -47,7 +47,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         &'a self,
         requests: impl Stream<Item = Result<WriteRequest, E>> + 'a,
     ) -> LocalBoxStream<'a, Result<WriteResponse, E>> {
-        let written = async move { Ok(self.write_stream(requests).await?) };
+        let written = async move { self.write_stream(requests).await };
         Box::pin(stream::once(written).try_flatten())
     }
 

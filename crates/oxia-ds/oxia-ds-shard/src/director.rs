@@ -139,7 +139,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
     }
 
     async fn close(&self) {
-        for shard in self.shards.borrow().values().flatten().cloned() {
+        for shard in self.shards.borrow().values().flatten() {
+            let shard = shard.clone();
             self.tasks.spawn(async move { shard.close().await });
         }
         // This cancels the context before the first of them runs: every shard refuses its calls by then

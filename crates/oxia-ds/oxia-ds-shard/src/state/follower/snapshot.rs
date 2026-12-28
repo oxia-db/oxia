@@ -102,7 +102,10 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
             };
             let chunk =
                 SnapshotChunkView::decode_view(&chunk).map_err(ShardError::MessageInvalid)?;
-            check_term(chunk.term, term)?;
+            // A member without a term takes any
+            if came.term() != INVALID_TERM {
+                check_term(chunk.term, term)?;
+            }
             let name = String::from_utf8_lossy(chunk.name);
             tracing::info!(
                 namespace,
