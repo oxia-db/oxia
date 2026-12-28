@@ -107,6 +107,12 @@ impl<'c> Coordinators<'c> {
         self.hosts[i].machine
     }
 
+    /// The address of the public port of coordinator `i`, which the admins call.
+    #[must_use]
+    pub fn public_address(&self, i: usize) -> String {
+        self.hosts[i].address(PUBLIC_PORT)
+    }
+
     /// Data server `i` of the cluster, as the configuration has it.
     #[must_use]
     pub fn data_server(&self, i: usize) -> DataServerIdentity {
