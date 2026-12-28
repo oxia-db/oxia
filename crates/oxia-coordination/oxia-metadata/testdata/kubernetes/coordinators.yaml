@@ -1,0 +1,130 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Two pods for coordinators, `go` and `rust`, whose service account has the Role that the Helm chart
+# gives a coordinator, with a data server, and the configuration of its cluster. See README.md.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oxia-coordinator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oxia-coordinator
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["*"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oxia-coordinator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oxia-coordinator
+subjects:
+  - kind: ServiceAccount
+    name: oxia-coordinator
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rust
+spec:
+  serviceAccountName: oxia-coordinator
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: coordinator
+      image: oxia/oxia:chaos-rust-e7d92663
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 256Mi}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: work
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: go
+spec:
+  serviceAccountName: oxia-coordinator
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: coordinator
+      image: oxia/oxia:chaos-rust-e7d92663
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 256Mi}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: work
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+spec:
+  clusterIP: None
+  selector: {app: server}
+  publishNotReadyAddresses: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: server
+  labels: {app: server}
+spec:
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: server
+      image: oxia/oxia:chaos-rust-e7d92663
+      imagePullPolicy: Never
+      command: ["oxia", "server", "--data-dir=/work/db", "--wal-dir=/work/wal"]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 512Mi}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: work
+      emptyDir: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oxia-cluster-config
+data:
+  config.yaml: |
+    namespaces:
+      - name: default
+        initialShardCount: 3
+        replicationFactor: 1
+    servers:
+      - public: server.oxia-coordinator.svc.cluster.local:6648
+        internal: server.oxia-coordinator.svc.cluster.local:6649
