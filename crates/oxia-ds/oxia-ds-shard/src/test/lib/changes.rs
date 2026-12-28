@@ -69,13 +69,13 @@ Replicate 3            |member No  |member     |term       |term       |term    
 InstallSnapshot 1      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
 InstallSnapshot 2      |ok No      |ok         |ok         |stream     |ok         |stream     |ok         |ok
 InstallSnapshot 3      |ok No      |ok         |term       |stream     |term       |stream     |term       |term
-AddFollower 1          |leader     |leader     |term       |term       |term       |term       |term       |term
+AddFollower 1          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 AddFollower 2          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |full
 AddFollower 3          |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
-RemoveObserver 1       |leader     |leader     |term       |term       |term       |term       |term       |term
+RemoveObserver 1       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 RemoveObserver 2       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |ok
 RemoveObserver 3       |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
-Freeze 1               |leader     |leader     |term       |term       |term       |term       |term       |term
+Freeze 1               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 Freeze 2               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |ok
 Freeze 3               |leader     |leader     |leader     |leader     |leader     |leader     |leader     |term
 Delete 1               |ok gone    |ok gone    |term       |term       |term       |term       |term       |term

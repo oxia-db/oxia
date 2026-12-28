@@ -25,8 +25,8 @@ use super::fixtures::{ASSIGNED, NAMESPACE, Sd, lead, simulate};
 use crate::ShardReader;
 use crate::error::ShardError;
 use crate::{
-    INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardSession,
-    ShardWriter,
+    INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole,
+    ShardSession, ShardWriter,
 };
 
 /// The slot runs a shard once: it stays as its calls left it.
@@ -139,7 +139,7 @@ async fn test_shard_director_get_checks_the_role() {
 async fn refusals(shard: &Sd) -> Vec<ShardError> {
     let write = || puts(vec![put("a", "v")]);
     let writes = stream::iter([Ok::<_, ShardError>(write())]);
-    let written = pin!(shard.write_stream(writes)).next().await.unwrap();
+    let written = pin!(shard.write_each(writes)).next().await.unwrap();
     [
         shard.write(write()).await.map(drop),
         written.map(drop),
@@ -229,7 +229,7 @@ async fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
         let reading = first.reading().await.unwrap();
-        let mut streaming = pin!(second.write_stream(stream::pending::<Result<_, ShardError>>()));
+        let mut streaming = pin!(second.write_each(stream::pending::<Result<_, ShardError>>()));
         assert!(poll_now(streaming.next()).is_pending());
         let mut closing = pin!(env.director.close());
         assert!(poll_now(closing.as_mut()).is_pending());

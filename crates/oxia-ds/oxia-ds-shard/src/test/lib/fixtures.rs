@@ -17,6 +17,8 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
+use futures_util::stream::LocalBoxStream;
+use futures_util::{Stream, TryStreamExt, stream};
 use oxia_async::CancellationToken;
 use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_ds_key::compare::Encoder;
@@ -34,11 +36,21 @@ use crate::log::Log;
 use crate::replication::ReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
-    Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardWriter, SplitRange,
+    Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardRole, ShardWriter,
+    SplitRange,
 };
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
+    /// The responses to `requests`, or the error that the shard refuses them with.
+    pub fn write_each<'a, E: From<ShardError> + 'a>(
+        &'a self,
+        requests: impl Stream<Item = Result<WriteRequest, E>> + 'a,
+    ) -> LocalBoxStream<'a, Result<WriteResponse, E>> {
+        let written = async move { Ok(self.write_stream(requests).await?) };
+        Box::pin(stream::once(written).try_flatten())
+    }
+
     pub async fn read_each(
         &self,
         request: &ReadRequestView<'_>,

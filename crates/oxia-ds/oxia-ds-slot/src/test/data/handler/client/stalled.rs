@@ -26,7 +26,8 @@ use oxia_ds_shard::error::ShardError;
 use oxia_ds_shard::replication::GrpcReplicationProvider;
 use oxia_ds_shard::tests::{new_director, simulate};
 use oxia_ds_shard::{
-    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector, ShardReplication,
+    Director, Leadership, NewTermConfig, Role, Shard, ShardControl, ShardDirector,
+    ShardReplication, ShardRole,
 };
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::DEFAULT_NAMESPACE;

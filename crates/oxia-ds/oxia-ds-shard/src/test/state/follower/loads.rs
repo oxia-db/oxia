@@ -31,7 +31,7 @@ use roble::Fs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
 struct Loading {
@@ -273,6 +273,39 @@ async fn a_snapshot_replaces_entries_of_an_earlier_term() {
         let chunks = chunks_after(&env, 2, 0..5).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
         assert_eq!(get_status(&fc).await.unwrap().head_offset, 4);
+        fc.close().await;
+    })
+    .await;
+}
+
+/// A snapshot has files as it comes, before its first chunk. They go with the stream of a leader that sends none.
+#[compio::test]
+async fn the_files_of_a_snapshot_without_a_chunk_go_with_its_stream() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        for (n, is_gone) in [(1, false), (2, true)] {
+            let (leader, requests, replies) = LocalClient::open(AHEAD);
+            let installing = spawn({
+                let fc = fc.clone();
+                async move { fc.install_snapshot(1, None, requests, replies).await }
+            });
+            env.eventually(async || has_files(&env, n).await).await;
+            if is_gone {
+                drop(leader);
+                let err = installing.await.unwrap().unwrap_err();
+                assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+            } else {
+                leader.finish().await;
+                installing.await.unwrap().unwrap();
+                assert!(leader.next().await.is_none(), "it has no answer");
+            }
+            assert!(!has_files(&env, n).await);
+        }
+        assert_eq!(
+            (fc.settled_role().await, fc.term().await),
+            (Role::Fenced, 1)
+        );
         fc.close().await;
     })
     .await;

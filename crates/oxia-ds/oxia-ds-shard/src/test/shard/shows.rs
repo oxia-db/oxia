@@ -14,6 +14,7 @@
 
 //! The tests of what a shard shows, and of what it has, before its files open.
 
+use crate::ShardControl;
 use crate::director::tests::Env;
 use crate::shard::*;
 
@@ -25,7 +26,7 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
     assert_eq!(sd.role(), Role::NotMember);
     let err = sd.get_status().await.unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");
-    let err = sd.leader(None).err().unwrap();
+    let err = sd.reading().await.unwrap_err();
     let role = Role::NotMember;
     assert!(
         matches!(err, ShardError::NotLeader { role: r } if r == role),

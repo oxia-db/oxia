@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use buffa::Message;
 use oxia_ds_config::InitialShards;
-use oxia_ds_shard::{Leadership, Role, ShardControl, ShardDirector};
+use oxia_ds_shard::{Leadership, Role, ShardControl, ShardDirector, ShardRole};
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
 use tokio::sync::oneshot;

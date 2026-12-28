@@ -43,6 +43,7 @@ use crate::log::tests::{
 use crate::replication::tests::FakeReplicationProvider;
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
+use crate::tests::files::Leading;
 use crate::tests::new_shard;
 use crate::{DirectorConfig, LeaderCount, LogConfig, Shard};
 
@@ -65,17 +66,17 @@ pub(crate) struct Env {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
     pub(crate) fn quorum(&self) -> &Rc<Quorum<F, R>> {
-        &self.inner.quorum
+        &self.quorum
     }
 
     pub(crate) fn sessions(&self) -> &Sessions {
-        &self.inner.sessions
+        &self.sessions
     }
 }
 
 /// The leader that `shard` is.
-pub(in crate::state::leader) fn leader_of(shard: &Lc) -> Leader<SimFs, FakeReplicationProvider> {
-    shard.leader(None).unwrap()
+pub(in crate::state::leader) fn leader_of(shard: &Lc) -> Leading<SimFs, FakeReplicationProvider> {
+    shard.leader()
 }
 
 impl Env {

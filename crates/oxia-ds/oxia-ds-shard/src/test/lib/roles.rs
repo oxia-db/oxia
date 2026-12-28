@@ -31,7 +31,6 @@ use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
 use crate::{
     Leadership, NewTermConfig, Role, ShardControl, ShardDirector, ShardReader, ShardReplication,
-    ShardWriter,
 };
 
 /// A new term without a number is the one after the shard's, for a server without a coordinator: also
@@ -171,7 +170,7 @@ async fn it_counts_the_shards_that_lead() {
             lead_again(&sd, term).await.unwrap_err();
             assert_eq!(director.leaders(), 1);
             // As a call that goes on after the term
-            let held = sd.leader(None).unwrap();
+            let held = sd.current().unwrap();
             sd.new_term(Some(term + 1), None).await.unwrap();
             assert_eq!(director.leaders(), 0);
             drop(held);
@@ -222,7 +221,7 @@ fn streams(sd: &Sd) -> [Stream<'_>; 3] {
         Ok(())
     };
     let writes = async {
-        let responses = sd.write_stream(stream::pending::<Result<_, ShardError>>());
+        let responses = sd.write_each(stream::pending::<Result<_, ShardError>>());
         responses.try_for_each(async |_| Ok(())).await
     };
     [Box::pin(notifications), Box::pin(updates), Box::pin(writes)]

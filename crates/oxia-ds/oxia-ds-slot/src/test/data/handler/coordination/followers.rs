@@ -152,17 +152,20 @@ async fn test_internal_add_follower_to_the_leader() {
     .await;
 }
 
-/// A shard that doesn't lead tells a call to its leader that its term is over, if it is: the
-/// call isn't to be tried again. Not in the Go tests.
+/// A shard that doesn't lead says so to the calls to its leader, of whatever term. The leader itself tells
+/// one of an earlier term that this is over. Not in the Go tests.
 #[compio::test]
 async fn test_internal_calls_to_the_leader_of_an_earlier_term() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
-        env.call(NEW_TERM, &new_term(1, 2)).await;
-        for (term, expected) in [
-            (1, ProtocolError::InvalidTerm),
-            (2, ProtocolError::NodeIsNotLeader),
+        for (leads, term, expected) in [
+            (true, 0, ProtocolError::InvalidTerm),
+            (false, 1, ProtocolError::NodeIsNotLeader),
+            (false, 2, ProtocolError::NodeIsNotLeader),
         ] {
+            if !leads {
+                env.call(NEW_TERM, &new_term(1, 2)).await;
+            }
             let add_follower = AddFollowerRequest {
                 shard: 1,
                 term,

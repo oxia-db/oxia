@@ -29,7 +29,10 @@ use crate::error::ShardError;
 use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
-use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardReplication, ShardWriter};
+use crate::{
+    Leadership, NewFollower, Observer, Role, ShardControl, ShardLifecycle, ShardReplication,
+    ShardWriter,
+};
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_ds_key::compare::Encoder;
@@ -117,7 +120,10 @@ async fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             head: follower_head("f1", (INVALID_TERM, INVALID_OFFSET), None),
             ..NewFollower::default()
         };
-        let err = leader.joining(&CancellationToken::new()).await.unwrap_err();
+        let err = leader
+            .joining(1, &CancellationToken::new())
+            .await
+            .unwrap_err();
         let role = Role::Fenced;
         assert!(
             matches!(err, ShardError::NotLeader { role: r } if r == role),
@@ -178,7 +184,7 @@ async fn test_leader_controller_closes_with_sessions_that_wait_for_room() {
             in_the_log.push(quorum.write(Proposal::NoOp).await.unwrap());
         }
         let created = [(); 3].map(|()| {
-            let leader = leader.clone();
+            let leader = leader_of(&shard);
             spawn(async move { leader.sessions().create_session(5000, b"client").await })
         });
         for _ in 0..10 {

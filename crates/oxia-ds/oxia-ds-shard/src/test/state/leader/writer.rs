@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::ShardWriter;
 use std::cell::Cell;
 use std::pin::pin;
 use std::task::Poll;
@@ -48,11 +47,11 @@ async fn lead_without_a_majority(env: &Env) -> Sd {
 async fn it_answers_the_writes_in_their_order() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let versions = sd.write_stream(writes(5));
+        let versions = sd.write_each(writes(5));
         let versions = versions.map_ok(|response| response.puts[0].version.version_id);
         let versions: Vec<_> = versions.try_collect().await.unwrap();
         assert_eq!(versions, [0, 1, 2, 3, 4]);
-        assert!(pin!(sd.write_stream(writes(0))).next().await.is_none());
+        assert!(pin!(sd.write_each(writes(0))).next().await.is_none());
         sd.close().await;
     })
     .await;
@@ -66,7 +65,7 @@ async fn it_takes_a_write_that_waits_for_room_once() {
         let sd = lead(&env, 1, 1, None).await;
         let count = 3 * MAX_WRITE_STREAM_PENDING_WRITES;
         let stream = async || -> Vec<i64> {
-            let versions = sd.write_stream(writes(count));
+            let versions = sd.write_each(writes(count));
             let versions = versions.map_ok(|response| response.puts[0].version.version_id);
             versions.try_collect().await.unwrap()
         };
@@ -92,7 +91,7 @@ async fn it_gives_way_between_the_writes() {
         let count = 4 * MAX_WRITE_STREAM_PENDING_WRITES;
         let taken = Cell::new(0);
         let requests = writes(count).inspect(|_| taken.set(taken.get() + 1));
-        let mut stream = pin!(sd.write_stream(requests));
+        let mut stream = pin!(sd.write_each(requests));
         let (mut given, mut before) = (0, 0);
         while given < count {
             match poll_now(pin!(stream.next())) {
@@ -119,7 +118,7 @@ async fn it_ends_with_the_first_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let refused = writes(0).chain(stream::iter([Err(ShardError::SessionNotFound)]));
-        let mut stream = pin!(sd.write_stream(refused.chain(writes(1))));
+        let mut stream = pin!(sd.write_each(refused.chain(writes(1))));
         let ended = stream.next().await;
         assert!(
             matches!(ended, Some(Err(ShardError::SessionNotFound))),
@@ -128,7 +127,7 @@ async fn it_ends_with_the_first_error() {
         assert!(stream.next().await.is_none());
 
         sd.new_term(Some(2), None).await.unwrap();
-        let mut stream = pin!(sd.write_stream(writes(1)));
+        let mut stream = pin!(sd.write_each(writes(1)));
         let ended = stream.next().await;
         assert!(
             matches!(ended, Some(Err(ShardError::NotLeader { .. }))),
@@ -146,7 +145,7 @@ async fn it_ends_with_an_error_before_the_responses_that_wait() {
     simulate(async |env| {
         let sd = lead_without_a_majority(&env).await;
         let requests = writes(3).chain(stream::iter([Err(ShardError::SessionNotFound)]));
-        let mut stream = pin!(sd.write_stream(requests));
+        let mut stream = pin!(sd.write_each(requests));
         let ended = oxia_rt::timeout(Duration::from_secs(10), stream.next()).await;
         let ended = ended.expect("it waits for no response");
         assert!(
@@ -164,7 +163,7 @@ async fn it_leaves_its_writes_to_the_shard_as_it_is_dropped() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         {
-            let mut stream = pin!(sd.write_stream(writes(5).chain(stream::pending())));
+            let mut stream = pin!(sd.write_each(writes(5).chain(stream::pending())));
             assert!(poll_now(stream.next()).is_pending());
         }
         while sd.applied_offset().await < 4 {
@@ -182,7 +181,7 @@ async fn it_takes_the_writes_up_to_the_limit() {
     simulate(async |env| {
         let sd = lead_without_a_majority(&env).await;
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
-        let mut stream = pin!(sd.write_stream(writes(total)));
+        let mut stream = pin!(sd.write_each(writes(total)));
         let last = i64::try_from(MAX_WRITE_STREAM_PENDING_WRITES).unwrap() - 1;
         let head = async || sd.get_status().await.unwrap().head_offset;
         while head().await < last {
@@ -215,7 +214,7 @@ async fn it_takes_the_writes_up_to_the_limit() {
 async fn it_answers_the_writes_that_the_term_applied_before_it_ends() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let mut stream = pin!(sd.write_stream(writes(3).chain(stream::pending())));
+        let mut stream = pin!(sd.write_each(writes(3).chain(stream::pending())));
         assert!(poll_now(stream.next()).is_pending());
         while sd.applied_offset().await < 2 {
             oxia_rt::sleep(Duration::from_millis(1)).await;

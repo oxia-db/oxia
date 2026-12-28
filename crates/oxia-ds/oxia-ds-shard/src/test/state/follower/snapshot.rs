@@ -228,7 +228,16 @@ async fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledg
                 }
                 leader.finish().await;
                 let err = installing.await.unwrap().unwrap_err();
-                assert!(matches!(err, ShardError::StreamEnded), "{err}");
+                assert!(
+                    matches!(
+                        err,
+                        ShardError::TermInvalid {
+                            term: 1,
+                            current: 2
+                        }
+                    ),
+                    "{err}"
+                );
             } else {
                 let err = installing.await.unwrap().unwrap_err();
                 assert!(
@@ -712,7 +721,7 @@ async fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails(
             matches!(
                 &err,
                 ShardError::ChangeFailed { context, .. }
-                    if context == "failed to read first snapshot chunk"
+                    if context == "failed to read snapshot chunk"
             ),
             "{err}"
         );

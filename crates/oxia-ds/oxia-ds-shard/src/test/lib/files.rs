@@ -15,6 +15,7 @@
 //! The files that the tests of a shard's parts run on, its log and its database, and how the two open and
 //! close together. The tests of the states have what becomes of them.
 
+use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,13 +33,14 @@ use crate::log::tests::{
 };
 use crate::replication::ReplicationProvider;
 use crate::replication::tests::FakeReplicationProvider;
+use crate::shard::Storage;
 use crate::state::CommitOffset;
-use crate::state::Storage;
+use crate::state::ShardState;
 use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
 use crate::tests::new_shard;
-use crate::{DirectorConfig, LeaderCount, LogConfig, Shard, ShardLifecycle};
+use crate::{DirectorConfig, LeaderCount, LogConfig, Role, Shard, ShardLifecycle, ShardRole};
 
 /// The log, the database and what is committed, which a test takes apart.
 pub(crate) type OpenFiles<F> = (Log, Db<F>, CommitOffset);
@@ -122,14 +124,34 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// The quorum of the term that the shard leads.
     pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
         self.settle().await;
-        let leader = self.leader(None).expect("the shard leads");
-        Rc::clone(leader.quorum())
+        Rc::clone(self.leader().quorum())
     }
 
     /// The leader of the term that the shard leads.
-    pub(crate) async fn leading(&self) -> Leader<F, R> {
+    pub(crate) async fn leading(&self) -> Leading<F, R> {
         self.settle().await;
-        self.leader(None).expect("the shard leads")
+        self.leader()
+    }
+
+    /// The leader that the shard is now.
+    pub(crate) fn leader(&self) -> Leading<F, R> {
+        let state = self.current().unwrap();
+        assert_eq!(state.role(), Role::Leader);
+        Leading(state)
+    }
+}
+
+/// A state that leads.
+pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(Rc<ShardState<F, R>>);
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Deref for Leading<F, R> {
+    type Target = Leader<F, R>;
+
+    fn deref(&self) -> &Leader<F, R> {
+        match &*self.0 {
+            ShardState::Leader(leader) => leader,
+            _ => unreachable!("it was checked"),
+        }
     }
 }
 

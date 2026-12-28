@@ -212,3 +212,25 @@ async fn wait_until(done: impl Fn() -> bool) {
     let ended = oxia_rt::timeout(Duration::from_secs(5), waiting).await;
     ended.expect("something of the shards stays");
 }
+
+/// A call that goes on with the state of the shard keeps its files open no longer than the close, or the deletion,
+/// takes.
+#[compio::test]
+async fn a_state_that_a_call_holds_has_no_file_once_the_shard_is_closed() {
+    for deletes in [false, true] {
+        simulate(async |env| {
+            let sd = lead(&env, 1, 1, None).await;
+            let held = sd.current().unwrap();
+            let db = sd.db().await.unwrap().downgrade();
+            if deletes {
+                sd.delete(1).await.unwrap();
+            } else {
+                sd.close().await;
+            }
+            assert!(db.upgrade().is_none());
+            assert_eq!(env.director.leaders(), 0);
+            drop(held);
+        })
+        .await;
+    }
+}

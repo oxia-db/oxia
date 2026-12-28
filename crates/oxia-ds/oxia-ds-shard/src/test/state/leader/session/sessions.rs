@@ -177,7 +177,7 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             let created = quorum.write(Proposal::CreateSession(metadata)).await;
             let id = created.unwrap().await.unwrap().offset;
             lead_again(&lc, 2).await;
-            let leader = lc.leader(None).unwrap();
+            let leader = lc.leader();
             let sessions = leader.sessions();
             assert_eq!(sessions.ids(), [id]);
             // It is due, and nothing else runs before the term ends

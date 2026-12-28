@@ -20,6 +20,7 @@ use std::pin::pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures_util::stream;
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_ds_key::compare::Encoder;
@@ -32,7 +33,8 @@ use crate::state::leader::tests::{
     become_leader_with, freeze, new_term, panicking_waker, simulate, write,
 };
 use crate::{
-    NewTermConfig, ShardControl, ShardReplication, ShardSession, ShardStatus, ShardWriter,
+    NewTermConfig, ShardControl, ShardReader, ShardReplication, ShardSession, ShardStatus,
+    ShardWriter,
 };
 use oxia_stream::LocalClient;
 
@@ -249,6 +251,51 @@ async fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         // The disk of these tests renames no directory
         let err = fencing.await.unwrap().unwrap_err();
         assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
+        lc.close().await;
+    })
+    .await;
+}
+
+/// A client that comes as a leader ends hears that the shard is fenced, whatever it asks, and goes elsewhere.
+#[compio::test]
+async fn the_clients_of_a_leader_that_ends_hear_that_it_does_not_lead() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        let using = lc.db().await.unwrap();
+        // It converts the database, which waits for whoever uses it
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        let fencing = spawn({
+            let lc = lc.clone();
+            async move { lc.new_term(Some(2), Some(config)).await }
+        });
+        env.eventually(async || lc.reading().await.is_err()).await;
+        let requests = stream::pending::<Result<_, ShardError>>();
+        for refused in [
+            lc.reading().await.map(drop),
+            lc.sequence_updates(b"a").await.map(drop),
+            // The term has none, which it doesn't say then
+            lc.notifications(None).await.map(drop),
+            lc.write(puts(vec![put("a", "a")])).await.map(drop),
+            lc.write_stream(requests).await.map(drop),
+            lc.create_session(60_000, b"").await.map(drop),
+            lc.keep_alive(session).await,
+            lc.close_session(session).await,
+            lc.freeze(1, true).await.map(drop),
+            lc.remove_observer(1, "f1", 1).await,
+            add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None).await,
+        ] {
+            let (err, role) = (refused.unwrap_err(), Role::Fenced);
+            assert!(
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err:?}"
+            );
+        }
+        drop(using);
+        let _ = fencing.await.unwrap();
         lc.close().await;
     })
     .await;

@@ -16,7 +16,7 @@
 
 use crate::log::tests::entry_at;
 use crate::tests::files::close_files;
-use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardWriter};
+use crate::{Leadership, NewTermConfig, Role, ShardControl, ShardRole, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_ds_db::tests::{
