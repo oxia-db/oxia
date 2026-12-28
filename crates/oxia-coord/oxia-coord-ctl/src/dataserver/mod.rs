@@ -24,14 +24,11 @@ mod data_server_controller;
 mod drain;
 mod health;
 mod policy;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod stored;
 
 pub use self::data_server_controller::DataServerController;
 pub use self::policy::HealthCheckPolicy;
+pub use self::stored::stored_data_servers;
 
 #[cfg(test)]
 #[path = "../test/dataserver/mod.rs"]

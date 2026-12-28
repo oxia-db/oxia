@@ -13,14 +13,35 @@
 // limitations under the License.
 
 //! What the coordinator that leads runs, as `oxiad/coordinator/runtime` is in Go, with the rounds of its
-//! `scheduler`.
+//! `scheduler`. Its reconciler, which applies the configuration, is `oxia-coord-reconciler`, as Go's
+//! `reconciler` is beside its runtime: it calls the public methods of the [`Cluster`].
+//!
+//! A [`Cluster`] has a controller for each data server and for each shard, and is the owner that they report
+//! to. It has no event loop: what a controller tells it is a method call, and a worker waits.
+//!
+//! ```text
+//! a leader was elected, the
+//!   reconciler ran     ----->  publish_assignments: which data server leads each shard, for the clients
+//!                              (`assignments`)
+//! ```
+//!
+//! The elections and the health of the data servers go on while the configuration can't be read.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "what uses it comes in the next patches")
-)]
 mod assignments;
+mod cluster;
+mod controllers;
+mod data_servers;
 
-#[cfg(test)]
+pub use self::cluster::{Cluster, ClusterPeriods};
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::new_without_default
+)]
 #[path = "../test/cluster/mod.rs"]
-mod tests;
+pub mod tests;

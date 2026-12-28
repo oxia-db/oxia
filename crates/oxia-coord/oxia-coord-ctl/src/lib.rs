@@ -15,6 +15,8 @@
 //! The core of the Oxia coordinator, as `oxiad/coordinator` is in Go: the cluster that it manages while it
 //! leads, with a controller for each shard and for each data server, their elections and splits, the rounds
 //! that even out the shards, and the calls to the data servers.
+//!
+//! The [`Cluster`](cluster::Cluster) exists only while the coordinator leads: `oxia-coord-slot` makes it.
 
 pub mod cluster;
 pub mod dataserver;
