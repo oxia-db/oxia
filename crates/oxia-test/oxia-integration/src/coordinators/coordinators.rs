@@ -19,7 +19,7 @@ use std::time::Duration;
 use compio_sim::machine;
 use oxia_coord_config::Config;
 use oxia_coord_ctl::rpc::GrpcCoordinationProvider;
-use oxia_coord_metadata::{MemoryProvider, MemoryStore, MetadataProvider};
+use oxia_coord_metadata::{Document, MemoryProvider, MemoryStore, MetadataProvider};
 use oxia_coord_server::Coordinator;
 use oxia_coord_server::error::ServerError;
 use oxia_proto::io::oxia::proto::v1::{
@@ -49,7 +49,7 @@ const INTERNAL_PORT: u16 = 6649;
 /// They reach these documents over a network, as with Kubernetes. Each step that changes the cluster is recorded, for the
 /// [`check`](Self::check) of a scenario.
 pub struct Coordinators<'c> {
-    cluster: &'c Cluster,
+    pub(super) cluster: &'c Cluster,
     hosts: Vec<Host<ServerError>>,
     store: MemoryStore,
     /// Changes the documents from the outside, and never leads.
@@ -100,6 +100,18 @@ impl<'c> Coordinators<'c> {
             internal: self.cluster.internal_address(i),
             ..DataServerIdentity::default()
         }
+    }
+
+    /// The number of the data server `server` of the cluster.
+    ///
+    /// # Panics
+    ///
+    /// The cluster has no such one.
+    #[must_use]
+    pub fn number(&self, server: &DataServerIdentity) -> usize {
+        let mut servers = 0..self.cluster.len();
+        let number = servers.find(|i| self.cluster.machine(*i).name() == server.name_or_default());
+        number.expect("a data server of the cluster")
     }
 
     /// Starts coordinator `i`, as a new process on its machine, and waits until its ports answer, whether it
@@ -181,11 +193,36 @@ impl<'c> Coordinators<'c> {
         leader.ok_or_else(|| "the coordinator lost its lease at once".to_owned())
     }
 
+    /// The configuration that is stored.
+    ///
+    /// # Panics
+    ///
+    /// Nothing can be wrong with it, but for a bug.
+    pub async fn config(&self) -> ClusterConfiguration {
+        self.stored().await
+    }
+
+    /// The status that is stored.
+    ///
+    /// # Panics
+    ///
+    /// As [`config`](Self::config).
+    pub async fn status(&self) -> ClusterStatus {
+        self.stored().await
+    }
+
+    async fn stored<D: Document>(&self) -> D {
+        let loaded = self.operator.load().await;
+        loaded
+            .expect("a document that a coordinator stored")
+            .document
+    }
+
     /// Makes `change` on the configuration that is stored, as an operator that edits it does. Nothing checks it.
     ///
     /// # Panics
     ///
-    /// Nothing can be wrong with what is stored, but for a bug.
+    /// As [`config`](Self::config).
     pub async fn configure(&self, change: impl FnOnce(&mut ClusterConfiguration)) {
         // Nothing waits between the two: no coordinator changes it meanwhile
         let loaded = self.operator.load::<ClusterConfiguration>().await;
@@ -193,6 +230,22 @@ impl<'c> Coordinators<'c> {
         change(&mut loaded.document);
         let stored = self.operator.store(&loaded.document, &loaded.version).await;
         stored.expect("nobody else changed it");
+    }
+
+    /// Makes `change` on the status that is stored, as a coordinator does that nobody knows of, such as one of Go that
+    /// hasn't heard that it lost the leadership: it loads the status right before.
+    ///
+    /// # Panics
+    ///
+    /// As [`config`](Self::config).
+    pub async fn change_status(&self, change: impl FnOnce(&mut ClusterStatus)) {
+        let loaded = self.operator.load::<ClusterStatus>().await;
+        let mut loaded = loaded.expect("a status");
+        change(&mut loaded.document);
+        let stored = self.operator.store(&loaded.document, &loaded.version).await;
+        stored.expect("nobody else changed it");
+        self.record
+            .change(|state| state.statuses.push(loaded.document));
     }
 
     /// Waits until the status that is stored is as `is` asks.
