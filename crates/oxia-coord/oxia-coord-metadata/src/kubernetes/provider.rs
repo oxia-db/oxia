@@ -21,7 +21,7 @@ use oxia_async::{CancellationToken, Tasks};
 use oxia_metrics::{SyncGauge, Unit, new_sync_gauge};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::api_server::ApiServer;
 use super::client::Client;
@@ -150,8 +150,14 @@ impl MetadataProvider for KubernetesProvider {
         let stored = self.stored_document(D::KIND);
         let loaded = self.client.config_map(&stored.config_map).await?;
         let found = loaded.and_then(|mut config_map| {
-            let yaml = config_map.data.remove(stored.key)?;
-            Some((yaml, config_map.metadata.resource_version))
+            let yaml = config_map.data.remove(stored.key);
+            if yaml.is_none() {
+                let StoredDocument {
+                    config_map, key, ..
+                } = stored;
+                warn!(config_map, key, "The ConfigMap is there without its key");
+            }
+            Some((yaml?, config_map.metadata.resource_version))
         });
         let Some((yaml, version)) = found else {
             // `kubectl replace --force` deletes the ConfigMap before it creates it again, and an edit may
