@@ -479,7 +479,7 @@ async fn test_shard_log_truncate_keeps_the_committed_entries() {
 }
 
 /// The entries that the database applied stay in the log for the retention, whatever is applied after them,
-/// and then go with their segment. Those that it hasn't applied stay, however old they are.
+/// and then go with their segment. Those that aren't committed stay, however old they are.
 #[compio::test]
 async fn test_shard_log_keeps_the_applied_entries_for_the_retention() {
     run("retention", async |dir| {
@@ -502,11 +502,13 @@ async fn test_shard_log_keeps_the_applied_entries_for_the_retention() {
             ..entry(1, offset, 8 * 1024)
         });
         append_all(log.wal(), entries).await;
-        committed.set(39);
 
+        // The second segment has entries that aren't committed yet, and so not applied
+        committed.set(9);
         applied.set(9);
         eventually(|| log.start_offset() > 0).await;
         assert_eq!(log.start_offset(), 7);
+        committed.set(39);
         applied.set(39);
         eventually(|| log.start_offset() > 7).await;
         assert_eq!(log.start_offset(), 14);
