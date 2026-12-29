@@ -270,8 +270,8 @@ twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"]
 # as nanometer patches them: patching only the SDK pulls in a second copy of the
 # API crate.
 [patch.crates-io]
-roble = { git = "https://github.com/mattisonchao/roble", branch = "perf/batch-get-into" }
-roble-format = { git = "https://github.com/mattisonchao/roble", branch = "perf/batch-get-into" }
+roble = { git = "https://github.com/mattisonchao/roble", rev = "9b2104387e4e1b9c3b8f387b1d02bb9a08324deb" }
+roble-format = { git = "https://github.com/mattisonchao/roble", rev = "9b2104387e4e1b9c3b8f387b1d02bb9a08324deb" }
 opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 

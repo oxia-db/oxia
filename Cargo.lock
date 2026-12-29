@@ -3867,7 +3867,7 @@ dependencies = [
 [[package]]
 name = "roble"
 version = "0.0.0-dev"
-source = "git+https://github.com/mattisonchao/roble?branch=perf%2Fbatch-get-into#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
+source = "git+https://github.com/mattisonchao/roble?rev=9b2104387e4e1b9c3b8f387b1d02bb9a08324deb#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
 dependencies = [
  "compio",
  "libc",
@@ -3880,7 +3880,7 @@ dependencies = [
 [[package]]
 name = "roble-format"
 version = "0.0.0-dev"
-source = "git+https://github.com/mattisonchao/roble?branch=perf%2Fbatch-get-into#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
+source = "git+https://github.com/mattisonchao/roble?rev=9b2104387e4e1b9c3b8f387b1d02bb9a08324deb#9b2104387e4e1b9c3b8f387b1d02bb9a08324deb"
 dependencies = [
  "crc-fast",
  "snap",
