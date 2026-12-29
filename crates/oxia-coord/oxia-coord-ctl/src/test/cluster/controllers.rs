@@ -137,6 +137,33 @@ async fn test_the_children_of_a_split_have_no_controller() {
     leader.close().await;
 }
 
+/// Go's coordinator leaves the children behind as it deletes a namespace in the middle of a split: only its next
+/// start deletes them. The one that takes over may be this one, whose parent has no controller any more.
+#[compio::test]
+async fn test_children_of_a_split_without_parent_are_deleted() {
+    let child = ShardMetadata {
+        status: ShardStatus::Deleting.into(),
+        split: SplitMetadata {
+            parent_shard_id: 1,
+            ..Default::default()
+        }
+        .into(),
+        ..shard(&["s1"])
+    };
+    let status = status(&[("ns", &[(2, child.clone()), (3, child)])]);
+    let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    fixture
+        .wait_for(|status| status.namespaces.is_empty())
+        .await;
+    let deletions = fixture.server("s1").delete_shard.take_requests();
+    let mut deleted: Vec<_> = deletions.iter().map(|request| request.shard).collect();
+    deleted.sort_unstable();
+    assert_eq!(deleted, [2, 3]);
+    eventually(|| leader.shard_ids().is_empty()).await;
+    leader.close().await;
+}
+
 /// A data server that the coordinator doesn't have isn't one whose features aren't known yet.
 #[compio::test]
 async fn test_runtime_find_data_server_features_omits_unknown_nodes() {
