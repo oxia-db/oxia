@@ -23,6 +23,7 @@ use oxia_coord_server::{Coordinator, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 
+use crate::common::open_files;
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
@@ -124,6 +125,7 @@ impl Cmd {
         let tasks = Tasks::new(CancellationToken::new());
         let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
+        open_files::raise_limit();
         let mut coordinator = Coordinator::new(signalled, config);
         let served = async {
             coordinator.bootstrap().await.map_err(io::Error::other)?;

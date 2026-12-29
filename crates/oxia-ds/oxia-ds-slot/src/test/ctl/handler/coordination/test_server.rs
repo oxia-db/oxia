@@ -159,10 +159,17 @@ impl TestServer {
 
     /// Opens a stream that pushes assignments.
     pub(super) fn push(&self) -> Push {
+        self.push_of("cluster-a")
+    }
+
+    /// The same, as a coordinator of the instance `id`.
+    pub(super) fn push_of(&self, id: &'static str) -> Push {
         let (requests, mut sent) = mpsc::unbounded_channel();
         let client = self.client.clone();
         let answer = spawn(async move {
-            let requests = of_instance(poll_fn(move |cx| sent.poll_recv(cx)));
+            let mut requests = of_instance(poll_fn(move |cx| sent.poll_recv(cx)));
+            let id = id.parse().unwrap();
+            requests.metadata_mut().insert("instance-id", id);
             let path = "/replication.OxiaCoordination/PushShardAssignments";
             let response = client.client_streaming(requests, path, BytesCodec).await?;
             Ok(response.into_inner())

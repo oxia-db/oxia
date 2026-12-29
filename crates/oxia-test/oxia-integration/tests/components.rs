@@ -150,9 +150,10 @@ fn test_internal_handshake_from_two_coordinators() {
 }
 
 /// Two coordinators that push at once, each on a connection of its own, as
-/// one does that doesn't know yet that another was elected: every core ends
-/// up with the same assignments, which the clients read on the public port,
-/// though each core hears of them at times of its own.
+/// one does that doesn't know yet that another was elected: the newest stream
+/// ends the other, and every core ends up with its last assignments, which the
+/// clients read on the public port, though each core hears of them at times of
+/// its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
     oxia_integration::test("test_push_shard_assignments_in_one_order", || async move {
@@ -171,19 +172,28 @@ fn test_push_shard_assignments_in_one_order() {
                         .open(PUSH, instance(INSTANCE), None)
                         .await
                         .expect("the push opens");
+                    let mut leader = String::new();
                     for i in 0..5 {
                         pause().await;
-                        let leader = format!("{name}{i}");
-                        let pushed = stream.send_message(assignments(&leader, &public)).await;
-                        pushed.expect("the push goes through");
+                        leader = format!("{name}{i}");
+                        // It fails once the other stream has ended this one
+                        let _ = stream.send_message(assignments(&leader, &public)).await;
                     }
                     stream.close_send();
-                    while stream.message().await.expect("the push ends").is_some() {}
+                    match stream.single().await {
+                        Ok(_) => Some(leader),
+                        Err(status) => {
+                            assert_eq!(status.code(), Code::Aborted, "{status}");
+                            None
+                        }
+                    }
                 })
             })
             .collect();
+        // Both, if one went through before the other opened
+        let mut last = Vec::new();
         for push in pushes {
-            push.await.unwrap();
+            last.extend(push.await.unwrap());
         }
         settle().await;
 
@@ -191,7 +201,7 @@ fn test_push_shard_assignments_in_one_order() {
         for connection in connections(&public, CONNECTIONS) {
             leaders.push(leader_of(&connection).await);
         }
-        assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
+        assert!(last.contains(&leaders[0]), "{leaders:?}, not of {last:?}");
         assert!(leaders.iter().all(|l| *l == leaders[0]), "{leaders:?}");
     });
 }

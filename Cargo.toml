@@ -217,7 +217,7 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # syncs of the log, and the reads of its files into a reused buffer, and from
 # 0.3.4, for nanometer 0.2.
 roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
-# The limit on the files of a process, which a test of the transport lowers, and the
+# The limit of a process's open files, which the servers raise and tests lower, and the
 # signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with
@@ -282,6 +282,14 @@ license = "Apache-2.0"
 repository = "https://github.com/oxia-db/oxia"
 # Nothing is shipped before the first release (D14).
 publish = false
+
+# The profile of the image's `oxia-rs`: `release`, optimized across the crates,
+# which a small read crosses many times. Not `release` itself, as the link then
+# takes minutes, and CI builds Maelstrom's node with it for each pull request.
+[profile.image]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
 [workspace.lints.rust]
 # Denied rather than forbidden, so that a call site that needs it can allow it

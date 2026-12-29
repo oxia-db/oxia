@@ -125,6 +125,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                     // The pings that Go's EnforcementPolicy allows
                     .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                     .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                    // A client may cancel any number of calls before they are taken up, as with grpc-go. Past
+                    // h2's default, 20, the port would close the connection under the client's other calls. That
+                    // guards a limit on the calls open at once, and the ports have none
+                    .http2_max_pending_accept_reset_streams(usize::MAX)
                     .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                     .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                     // A panic stops the slot, as on the ports of the data server
@@ -174,6 +178,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> CoordinatorSlot<P, C> {
                     .handshake_timeout(HANDSHAKE_TIMEOUT)
                     .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                     .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                    .http2_max_pending_accept_reset_streams(usize::MAX)
                     .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                     .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                     .handler_panics(HandlerPanics::Propagate)

@@ -254,6 +254,57 @@ async fn test_push_shard_assignments_error() {
     .await;
 }
 
+/// oxia#2658: the newest stream counts, and the one before ends at once, though it sends nothing: a coordinator that was
+/// replaced, and goes on late, doesn't overwrite the assignments of the one that leads. If it opens another stream, it
+/// ends the one of the leader, who then opens one too, and sends its own again.
+#[compio::test]
+async fn test_push_shard_assignments_takes_the_newest_stream() {
+    run(|mut server| async move {
+        let _ctl = server.start_ctl().await;
+        server.shake("cluster-a").await.unwrap();
+        let replaced = Status::aborted("a newer stream pushes the assignments");
+        let mut leading = server.push();
+        leading.send_leader("server1");
+        server.wait_for_leader("server1").await;
+        for turn in 0..20 {
+            let next = server.push();
+            next.send_leader(&format!("next-{turn}"));
+            // Its last version comes before the other stream, or never
+            let late = format!("late-{turn}");
+            leading.send_leader(&late);
+            let ended = oxia_rt::timeout(Duration::from_secs(10), leading.answer()).await;
+            assert_refused(ended.expect("the stream before goes on"), &replaced);
+            let before = server.wait_for_leader(&format!("next-{turn}")).await;
+            assert!(before.iter().all(|leader| *leader == late), "{before:?}");
+            leading = next;
+        }
+        leading.send_leader("server2");
+        assert_eq!(server.wait_for_leader("server2").await, [""; 0]);
+        assert_eq!(leading.finish().await.unwrap(), "");
+        server.stop().await;
+    })
+    .await;
+}
+
+/// A stream that is refused, as it names another instance, ends nobody's.
+#[compio::test]
+async fn test_push_shard_assignments_refused_ends_no_other() {
+    run(|mut server| async move {
+        let _ctl = server.start_ctl().await;
+        server.shake("cluster-a").await.unwrap();
+        let leading = server.push();
+        leading.send_leader("server1");
+        server.wait_for_leader("server1").await;
+        let refused = server.push_of("cluster-b").answer().await.unwrap_err();
+        assert_eq!(refused.code(), Code::PermissionDenied, "{refused}");
+        leading.send_leader("server2");
+        assert_eq!(server.wait_for_leader("server2").await, [""; 0]);
+        assert_eq!(leading.finish().await.unwrap(), "");
+        server.stop().await;
+    })
+    .await;
+}
+
 /// The coordinator keeps its stream open: the close of the server ends it, with
 /// `OK`, as it waits for a message. The ctl slot then takes no change, though it still runs.
 #[compio::test]
