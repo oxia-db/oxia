@@ -50,16 +50,6 @@ use crate::DbError;
 /// The file of the marker, in the store's directory.
 pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 
-/// What the creation of a store can leave as it stops: our marker, which comes first, and what roble writes before the
-/// marker of the MANIFEST, its last step.
-const UNFINISHED: [&str; 5] = [
-    MARKER_FILE_NAME,
-    "LOCK",
-    "MANIFEST-000001",
-    "000002.log",
-    "marker.format-version.000001.016",
-];
-
 /// The records that a conversion copies in one batch.
 const MAX_BATCH_COUNT: u32 = 1000;
 
@@ -200,7 +190,9 @@ impl<'a, F: Fs> DbConversion<'a, F> {
 
     async fn convert_db(&self, old_encoder: Encoder, new_encoder: Encoder) -> Result<(), DbError> {
         let start_time = Instant::now();
-        let old_db = roble::open_with(self.env, self.db_path, self.options())
+        // One whose creation stopped is finished first: roble refuses one that has lost what it held
+        let options = self.options().create_if_missing(true);
+        let old_db = roble::open_with(self.env, self.db_path, options)
             .await
             .map_err(self.failed("failed to open old database"))?;
         // The old store is closed on a failure too: a leaked one would keep its
@@ -360,7 +352,9 @@ async fn copy_data<F: Fs>(
 
 /// The key encoding of the store in `dir`, as Go's `getKeyEncoder`:
 /// `key_sorting`, or else the one that its marker names, and the hierarchical
-/// one without a marker, as the stores before the markers have.
+/// one without a marker, as the stores before the markers have, or if the marker
+/// is empty, and alone: its creation stopped before it named one. That of a
+/// store that holds something names no encoding.
 pub(super) async fn key_encoder<F: Fs>(
     fs: &F,
     dir: &Path,
@@ -369,13 +363,16 @@ pub(super) async fn key_encoder<F: Fs>(
     if let Some(encoder) = key_sorting {
         return Ok(encoder);
     }
-    let marker = read_marker(fs, dir).await.map_err(|source| DbError::Open {
+    let failed = |source| DbError::Open {
         dir: dir.to_path_buf(),
         source,
-    })?;
-    let Some(name) = marker else {
+    };
+    let Some(name) = read_marker(fs, dir).await.map_err(failed)? else {
         return Ok(Encoder::Hierarchical);
     };
+    if name.is_empty() && fs.list(dir).await.map_err(failed)?.len() == 1 {
+        return Ok(Encoder::Hierarchical);
+    }
     Encoder::from_name(&name).map_err(|_| DbError::UnknownKeyEncoding {
         dir: dir.to_path_buf(),
         name,
@@ -403,25 +400,6 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
         .await;
     read?;
     Ok(buf.into_vec())
-}
-
-/// Removes what is in `dir` if it is only what a creation that stopped left.
-///
-/// Nothing that the member confirmed is lost: the stores have no log of their own, in Go neither, so all of that is in
-/// a table, and there is none. A store that has one, but has lost the marker of its MANIFEST, stays, and is refused.
-pub(super) async fn remove_unfinished<F: Fs>(fs: &F, dir: &Path) -> roble::Result<()> {
-    let entries = match fs.list(dir).await {
-        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    let mut names = entries.iter().map(|entry| &entry.name);
-    if entries.is_empty()
-        || !names.all(|name| UNFINISHED.iter().any(|left| name == Path::new(left)))
-    {
-        return Ok(());
-    }
-    tracing::info!(path = %dir.display(), "Removing a database whose creation stopped");
-    remove_all(fs, dir).await
 }
 
 /// Whether the directory `dir` holds anything, which it doesn't if it doesn't
@@ -458,7 +436,9 @@ pub(super) async fn create_marker<F: Fs>(
     };
     let closed = disk.close().await;
     synced?;
-    closed
+    closed?;
+    // Its name too, before roble makes the store: a store without a marker is refused
+    fs.sync_dir(dir).await
 }
 
 #[cfg(any(test, feature = "test-util"))]

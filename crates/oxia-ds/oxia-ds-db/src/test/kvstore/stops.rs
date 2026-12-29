@@ -20,6 +20,8 @@ use roble::Fs;
 
 use super::dir_fs::{DirFs, Stop};
 use super::fixtures::*;
+use crate::DbError;
+use crate::kvstore::formats::MARKER_FILE_NAME;
 
 /// oxia#2631: a server that stops as it makes the store of a shard makes it at its next start, wherever it was, also if
 /// that asks for another key sorting, or for none.
@@ -38,8 +40,13 @@ async fn test_store_whose_creation_stopped_is_made_again() {
                 let kv = factory.new_kv(NAMESPACE, 1, sorting).await;
                 let kv = kv.unwrap_or_else(|error| panic!("{stop:?} at {n}, {sorting:?}: {error}"));
                 let encoder = kv.encoder();
+                assert!(
+                    sorting.is_none_or(|asked| asked == encoder),
+                    "{stop:?} at {n}"
+                );
                 put_keys(&kv, 1).await;
                 kv.close().await.unwrap();
+                // As its marker says, whose encoding the keys then have
                 let kv = cold(&factory).new_kv(NAMESPACE, 1, None).await.unwrap();
                 assert_eq!(kv.encoder(), encoder);
                 assert_keys(&kv, 1).await;
@@ -54,7 +61,7 @@ async fn test_store_whose_creation_stopped_is_made_again() {
 }
 
 /// A store that lost the marker of its MANIFEST isn't one whose creation stopped: it held records, which the member
-/// may have acknowledged. It is refused, and nothing of it goes.
+/// may have acknowledged. It is refused, whatever key sorting is asked for, and stays as it was, with its marker.
 #[compio::test]
 async fn test_store_without_the_marker_of_its_manifest_is_refused() {
     simulate_on(DirFs::default(), async |factory, fs| {
@@ -62,23 +69,39 @@ async fn test_store_without_the_marker_of_its_manifest_is_refused() {
         put_keys(&kv, 1).await;
         kv.close().await.unwrap();
         let dir = factory.dir(NAMESPACE, 1);
-        let names = async || {
-            let entries = fs.list(&dir).await.unwrap();
-            let names = entries.iter().map(|entry| entry.name.clone());
-            names.collect::<Vec<_>>()
-        };
-        for name in names().await {
-            if name.to_string_lossy().starts_with("marker.manifest.") {
-                fs.remove(&dir.join(name)).await.unwrap();
+        for entry in fs.list(&dir).await.unwrap() {
+            if entry.name.to_string_lossy().starts_with("marker.manifest.") {
+                fs.remove(&dir.join(entry.name)).await.unwrap();
             }
         }
-        let left = names().await;
-        for key_sorting in [None, Some(Encoder::Natural)] {
+        let left = files_in(&fs, &dir).await;
+        for key_sorting in [None, Some(Encoder::Natural), Some(Encoder::Hierarchical)] {
             let opened = cold(&factory).new_kv(NAMESPACE, 1, key_sorting).await;
             let error = opened.unwrap_err().to_string();
-            assert!(error.contains("holds no marker.manifest.* file"), "{error}");
+            assert!(error.contains("will not create a database"), "{error}");
+            assert!(files_in(&fs, &dir).await == left, "{key_sorting:?}");
         }
-        assert_eq!(names().await, left);
+    })
+    .await;
+}
+
+/// A store that holds something, and whose marker is empty, as a crash can leave the one of a Go server, isn't one
+/// whose creation stopped either: nobody knows the encoding of its keys.
+#[compio::test]
+async fn test_store_with_an_empty_marker_is_refused() {
+    simulate_on(DirFs::default(), async |factory, fs| {
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        put_keys(&kv, 1).await;
+        kv.close().await.unwrap();
+        let dir = factory.dir(NAMESPACE, 1);
+        fs.create(&dir.join(MARKER_FILE_NAME)).await.unwrap();
+        let left = files_in(&fs, &dir).await;
+        let error = cold(&factory).new_kv(NAMESPACE, 1, None).await.unwrap_err();
+        assert!(
+            matches!(error, DbError::UnknownKeyEncoding { .. }),
+            "{error}"
+        );
+        assert!(files_in(&fs, &dir).await == left);
     })
     .await;
 }
