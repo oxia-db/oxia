@@ -24,6 +24,10 @@ use std::path::Path;
 /// then refuses every flush, and with it the writes once its memtables are full. Nothing opens it again
 /// while the shard has its files open: the shard would say that it leads, and answer no write. So the
 /// server ends, as Go's does, where Pebble calls `Fatalf`, and the store opens as the server starts again.
+///
+/// roble's error for it is [`Corrupt`](roble::Error::Corrupt), which it also has for a store whose own
+/// metadata doesn't hang together. No write of a client gives it: a range that ends before it starts is
+/// refused as it goes into the batch.
 pub(super) fn changed<T>(dir: &Path, change: roble::Result<T>) -> roble::Result<T> {
     match change {
         Err(roble::Error::Corrupt(reason)) => {
