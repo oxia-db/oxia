@@ -588,8 +588,9 @@ It refuses the snapshot if
 - if its last entry is of the term, or if it has followed the leader of the term, also if the coordinator has fenced
   it again in that term since: the leader sends the entries of earlier terms too, so their term doesn't tell;
 - if it has applied all that it has, as after a snapshot of an earlier leader, whose log is empty: what is applied is
-  committed, so each later leader has it. A new one may not know yet that it is committed, and then sends a snapshot
-  that ends before it.
+  committed, so each later leader has it. A new one may not know yet that it is committed. A Go leader then sends a
+  snapshot that ends before it, which the election waits for. One here goes by the end of its log, and sends the
+  entries after what the member has (`Quorum::agree`).
 
 It answers the offset of the snapshot, as if it had installed it. The leader sends the entries after the snapshot
 again, and gets the acks for them, which a majority can need: the leader may have lost those that it got, or have only
