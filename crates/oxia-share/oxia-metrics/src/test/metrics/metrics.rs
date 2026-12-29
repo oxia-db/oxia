@@ -316,8 +316,14 @@ async fn test_start_fails_on_a_shared_port() {
 /// and the connections have the keep-alive of Go's.
 #[test]
 fn test_listen_has_the_options_of_go() {
-    let socket = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).unwrap();
-    let port = socket.local_addr().unwrap().port();
+    // A port that is free on IPv4 too: the one that macOS picks for IPv6's wildcard may be another
+    // program's there, which would get the client
+    let free = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    free.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())
+        .unwrap();
+    let port = free.local_addr().unwrap().as_socket().unwrap().port();
+    drop(free);
+    let socket = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))).unwrap();
     let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
 
     let connection = Socket::from(socket.accept().unwrap().0);
