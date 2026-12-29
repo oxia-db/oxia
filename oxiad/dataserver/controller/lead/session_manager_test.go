@@ -1481,6 +1481,73 @@ func TestSessionManager_DeleteEphemeralRecord(t *testing.T) {
 	assert.NoError(t, walf.Close())
 }
 
+// A shadow key names the ephemeral record it shadows, and it is an internal
+// key, which a client can write: a shadow key of a record of another client
+// would make the end of the session delete that record. A client can write a
+// session key too, and deleting it runs the same cleanup.
+func TestSessionManagerCloseSessionKeepsRecordsOfAnotherSession(t *testing.T) {
+	for _, ownership := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ownership=%t", ownership), func(t *testing.T) {
+			shardId := int64(1)
+			var features []proto.Feature
+			if ownership {
+				features = append(features, proto.Feature_FEATURE_EPHEMERAL_SESSION_OWNERSHIP)
+			}
+			kvf, walf, sManager, lc := createSessionManagerWithOptions(t, nil, features...)
+
+			var sessionIDs []int64
+			for i := 0; i < 2; i++ {
+				createResp, err := sManager.CreateSession(&proto.CreateSessionRequest{
+					Shard:            shardId,
+					SessionTimeoutMs: uint32(time.Minute.Milliseconds()),
+				})
+				assert.NoError(t, err)
+				sessionIDs = append(sessionIDs, createResp.SessionId)
+			}
+			closedID, otherID := sessionIDs[0], sessionIDs[1]
+			closed := SessionId(closedID)
+			// A session key that a client writes, which holds no session id
+			forgedSession := sessionKeyPrefix + "/zzzzzzzzzzzzzzzz"
+
+			_, err := lc.WriteBlock(context.Background(), &proto.WriteRequest{Shard: &shardId, Puts: []*proto.PutRequest{
+				{Key: "/ephemeral", Value: []byte("ephemeral"), SessionId: &closedID},
+				{Key: "/other", Value: []byte("other"), SessionId: &otherID},
+				{Key: "/regular", Value: []byte("regular")},
+				// The shadow keys that the client of the session writes, of
+				// records that are not of it, and one below a session key of
+				// its own
+				{Key: ShadowKey(closed, "/other"), Value: []byte{}},
+				{Key: ShadowKey(closed, "/regular"), Value: []byte{}},
+				{Key: forgedSession, Value: []byte{}},
+				{Key: forgedSession + "/" + url.PathEscape("/regular"), Value: []byte{}},
+			}})
+			assert.NoError(t, err)
+
+			_, err = sManager.CloseSession(&proto.CloseSessionRequest{Shard: shardId, SessionId: closedID})
+			assert.NoError(t, err)
+			_, err = lc.WriteBlock(context.Background(), &proto.WriteRequest{
+				Shard:   &shardId,
+				Deletes: []*proto.DeleteRequest{{Key: forgedSession}},
+			})
+			assert.NoError(t, err)
+
+			// The ephemeral record of the session goes with it, and so do the
+			// shadow keys below either session key
+			assert.False(t, keyExists(t, lc, "/ephemeral"))
+			assert.False(t, keyExists(t, lc, ShadowKey(closed, "/other")))
+			assert.False(t, keyExists(t, lc, ShadowKey(closed, "/regular")))
+			assert.False(t, keyExists(t, lc, forgedSession+"/"+url.PathEscape("/regular")))
+			// The records of the other clients stay, with the feature
+			assert.Equal(t, ownership, keyExists(t, lc, "/other"), "/other")
+			assert.Equal(t, ownership, keyExists(t, lc, "/regular"), "/regular")
+
+			assert.NoError(t, lc.Close())
+			assert.NoError(t, kvf.Close())
+			assert.NoError(t, walf.Close())
+		})
+	}
+}
+
 // A new leader deletes the ephemeral records whose session is gone: before the
 // feature, a session end left them behind on a natural-sorted shard.
 func TestSessionManager_DeleteOrphanedEphemeralRecords(t *testing.T) {

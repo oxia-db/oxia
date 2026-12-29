@@ -109,6 +109,7 @@ type testFeatureChecker struct {
 	secondaryIndexSkipUnchanged    bool
 	ephemeralSecondaryIndexCleanup bool
 	sessionShadowSkipSameSession   bool
+	ephemeralSessionOwnership      bool
 }
 
 func (f testFeatureChecker) IsFeatureEnabled(candidate proto.Feature) bool {
@@ -123,6 +124,8 @@ func (f testFeatureChecker) IsFeatureEnabled(candidate proto.Feature) bool {
 		return f.secondaryIndexSkipUnchanged
 	case proto.Feature_FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION:
 		return f.sessionShadowSkipSameSession
+	case proto.Feature_FEATURE_EPHEMERAL_SESSION_OWNERSHIP:
+		return f.ephemeralSessionOwnership
 	default:
 		return false
 	}
@@ -2192,6 +2195,10 @@ func goldenWriteRequests(t *testing.T) []*proto.WriteRequest {
 			Puts:    []*proto.PutRequest{{Key: "/o", Value: []byte("o"), OpIndex: 1}},
 			Deletes: []*proto.DeleteRequest{{Key: "/o"}, {Key: "/d", OpIndex: 2}},
 		},
+		// A shadow key of "/a", which is not a record of the session, as a
+		// client writes it: without FEATURE_EPHEMERAL_SESSION_OWNERSHIP the
+		// end of the session deletes the record and its index entry
+		{Shard: shard, Puts: []*proto.PutRequest{{Key: ShadowKey(goldenSession, "/a"), Value: []byte{}}}},
 		// The end of the session, as the leader writes it, deletes its
 		// ephemeral records, and their index entries with
 		// FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP
