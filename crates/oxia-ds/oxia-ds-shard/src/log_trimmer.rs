@@ -68,7 +68,8 @@ impl LogTrimmer {
     async fn trim(&self, now: u64) -> Result<(), ShardError> {
         let retention = u64::try_from(self.retention.as_millis()).unwrap_or(u64::MAX);
         let cutoff = now.saturating_sub(retention);
-        // The first entry that stays is in [low, high]. fanwal can still be removing those of the last pass
+        // The first entry that stays is in [low, high], after those that the log may drop already: fanwal can
+        // remove them while this reads
         let mut low = to_offset(self.wal.first_offset()).max(self.expired.get() + 1);
         let mut high = self.applied.get() + 1;
         while low < high {

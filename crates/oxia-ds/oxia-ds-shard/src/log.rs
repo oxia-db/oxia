@@ -87,8 +87,8 @@ impl Log {
     /// starts over after them.
     ///
     /// The log caches its entries in `buffer`, the data slot's. It trims those that are past the
-    /// retention, and up to `applied`, which moves, each time once `before_trim` has made durable what
-    /// applying them did. Nothing else drops an entry that is `committed`, which moves too.
+    /// retention, up to `applied` at most, which moves, each time once `before_trim` has made durable
+    /// what applying them did. Nothing else drops an entry that is `committed`, which moves too.
     ///
     /// # Errors
     ///
