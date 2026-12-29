@@ -873,8 +873,9 @@ bet on small shards.
   its store, and their directories stay, as does that of a snapshot that is closed. Those
   of a shard that never opens again stay, where Go removes all of them when it starts.
   Its `destroy` empties the directory of a store, which Go removes.
-- Reads that don't allocate (D39). A get of a batch returns the value it found in a
-  buffer of its own, where the store's `get_into` and a snapshot's take the caller's,
+- Reads that don't allocate (D39). A get of a batch by an ordered comparison returns
+  the value it found in a buffer of its own, where a batch's `get_into` by the exact key,
+  the store's and a snapshot's take the caller's,
   and making a snapshot allocates once. So a get of the store that lands on an internal
   key it leaves out, and reads past them on a snapshot so that its two reads see one
   point in time, allocates once, for the snapshot: to allocate nothing, it needs a

@@ -40,7 +40,8 @@ pub(crate) struct WriteBatch<'a, F: Fs> {
     pub(super) end: Vec<u8>,
     /// The internal key prefix, encoded.
     pub(super) prefix: Vec<u8>,
-    /// Where a read before a write finds its value: one for all the reads of the batch.
+    /// Where a read by the exact key, the read before a write, finds its value: one for all
+    /// of them in the batch. An ordered lookup, as `find_lower`'s, makes its own answer.
     pub(super) found: GetBuf,
 }
 
