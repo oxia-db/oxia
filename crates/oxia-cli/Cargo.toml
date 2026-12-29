@@ -52,6 +52,8 @@ oxia-proto.workspace = true
 # The MANIFEST of the data server, whose instance id the banner shows
 oxia-ds-slot.workspace = true
 roble.workspace = true
+# The limit of open files, which the servers raise
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -76,6 +78,9 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 [dev-dependencies]
 bytes.workspace = true
 http.workspace = true
+# The filter of seccomp that refuses to raise the limit of open files, which
+# rustix's `thread` prepares
+libc.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-rt.workspace = true
 oxia-error.workspace = true
@@ -84,7 +89,7 @@ tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
 # The signals that the tests send to a server, and its sockets
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["net", "thread"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]

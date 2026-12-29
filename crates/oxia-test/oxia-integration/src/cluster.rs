@@ -109,6 +109,22 @@ impl Cluster {
         }
     }
 
+    /// A cluster for the real [`Coordinators`](crate::Coordinators): `servers` stopped servers of one core each, whose
+    /// logs have segments of 1 MiB, and not 64.
+    ///
+    /// The simulated disk copies a whole segment at each sync, so a scenario whose clients write all the time takes a
+    /// tenth of the time, and of the memory. None of its values can be as large as a segment.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn for_coordinators(servers: usize) -> Cluster {
+        Cluster::with_config(servers, NonZeroUsize::MIN, |config| {
+            config.storage.wal.segment_size = Some(1024 * 1024);
+        })
+    }
+
     /// How many servers the cluster has.
     #[must_use]
     pub fn len(&self) -> usize {

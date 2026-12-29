@@ -39,8 +39,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/oxia/target \
     target="$(uname -m)-unknown-linux-gnu" \
     && RUSTFLAGS="-C target-feature=+crt-static" \
-       cargo build --release --locked --target "$target" --bin oxia-rs \
-    && cp "target/$target/release/oxia-rs" /oxia-rs
+       cargo build --profile image --locked --target "$target" --bin oxia-rs \
+    && cp "target/$target/image/oxia-rs" /oxia-rs
 
 FROM ${REGISTRY}/library/golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 

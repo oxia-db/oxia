@@ -107,6 +107,12 @@ impl<'c> Coordinators<'c> {
         self.hosts[i].machine
     }
 
+    /// The address of the public port of coordinator `i`, which the admins call.
+    #[must_use]
+    pub fn public_address(&self, i: usize) -> String {
+        self.hosts[i].address(PUBLIC_PORT)
+    }
+
     /// Data server `i` of the cluster, as the configuration has it.
     #[must_use]
     pub fn data_server(&self, i: usize) -> DataServerIdentity {
@@ -346,6 +352,18 @@ impl<'c> Coordinators<'c> {
         stored.expect("nobody else changed it");
         self.record
             .change(|state| state.statuses.push(loaded.document));
+    }
+
+    /// Breaks the configuration that is stored, which no coordinator can read any more, or repairs it.
+    ///
+    /// # Panics
+    ///
+    /// As [`config`](Self::config).
+    pub async fn set_config_broken(&self, is_broken: bool) {
+        self.record
+            .change(|state| state.is_config_broken = is_broken);
+        // Another version of it, which the coordinators hear of
+        self.configure(|_| {}).await;
     }
 
     /// Waits until the status that is stored is as `is` asks.

@@ -665,6 +665,68 @@ fn test_standalone_prints_no_banner_with_json_logs() {
     assert_no_banner(&logs);
 }
 
+/// Each server raises its soft limit of open files to the hard one as it
+/// starts, as Go's runtime does for `oxia`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_servers_raise_the_limit_of_open_files() {
+    for command in ["server", "standalone", "coordinator"] {
+        let dir = TempDir::new(&format!("{command}-open-files"));
+        let (wal, data) = (dir.path("wal"), dir.path("db"));
+        let args: &[&str] = match command {
+            "server" => &["-i=127.0.0.1:0", "--wal-dir", &wal, "--data-dir", &data],
+            "standalone" => &["--wal-dir", &wal, "--data-dir", &data],
+            _ => &["-i=127.0.0.1:0", "--metadata=memory"],
+        };
+        let server = RunningServer::spawn(
+            Command::new("sh")
+                .args(["-c", r#"ulimit -Sn 256 && exec "$0" "$@""#])
+                .args([env!("CARGO_BIN_EXE_oxia-rs"), command])
+                .args(["-p=127.0.0.1:0", "-m=127.0.0.1:0"])
+                .args(args),
+        );
+        server.wait_for(PUBLIC_PORT);
+        let limits = format!("/proc/{}/limits", server.child.id());
+        let limits = std::fs::read_to_string(limits).unwrap();
+        server.stop("TERM");
+        let files = limits.lines().find(|line| line.contains("open files"));
+        let mut files = files.unwrap().split_whitespace().skip(3);
+        let (soft, hard) = (files.next().unwrap(), files.next().unwrap());
+        assert_eq!(soft, hard, "{command}");
+    }
+}
+
+/// Where the system refuses to raise the limit of open files, the server logs
+/// it and starts with the limit that it has.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_starts_when_it_cant_raise_the_limit_of_open_files() {
+    let dir = TempDir::new("open-files-refused");
+    let (wal, data) = (dir.path("wal"), dir.path("db"));
+    let start = || {
+        refuse_new_limits();
+        RunningServer::start(&[
+            "standalone",
+            "-p",
+            "127.0.0.1:0",
+            "-m",
+            "127.0.0.1:0",
+            "--wal-dir",
+            &wal,
+            "--data-dir",
+            &data,
+            "--db-cache-size-mb",
+            "1",
+        ])
+    };
+    // On a thread of its own, as the filter stays with its thread
+    let server = std::thread::scope(|scope| scope.spawn(start).join().unwrap());
+    server.wait_for(PUBLIC_PORT);
+    let logs = server.stop("TERM");
+    let warning = "Failed to raise the limit of open files";
+    assert!(logs.contains(warning), "{logs}");
+}
+
 /// A directory of the test's, removed after it.
 struct TempDir(std::path::PathBuf);
 

@@ -174,6 +174,35 @@ async fn test_election_start_persists_leader_before_become_leader() {
     controller.close().await;
 }
 
+/// s1 and s2 end with the same entry. s2 is chosen, and doesn't get to lead, as it can't reach s3, whose log it has to
+/// cut. The next election that chooses takes s1: the one before it had no quorum, and doesn't count. Once there is a
+/// leader, the count starts again.
+#[compio::test]
+async fn test_election_takes_the_next_member_after_a_leader_that_failed_to_lead() {
+    let cluster = Cluster::new(new_shard(&["s1", "s2", "s3"])).await;
+    let fenced = |term| {
+        cluster.fences("s1", term, 7);
+        cluster.fences("s2", term, 7);
+        cluster.fences("s3", 0, 9);
+    };
+    fenced(1);
+    cluster.get("s2").become_leader.answer(Err(unreachable()));
+    for name in ["s1", "s2", "s3"] {
+        cluster.misses_fence(name);
+    }
+    fenced(1);
+    cluster.leads("s1");
+    let controller = cluster.controller();
+    cluster.expect_leader("s2", 2, &["s1", "s3"]).await;
+    cluster.expect_leader("s1", 4, &["s2", "s3"]).await;
+    cluster.wait_for_leader("s1", 4).await;
+
+    fenced(4);
+    cluster.leads("s2");
+    assert_eq!(elect(&controller).await.unwrap(), "s2");
+    controller.close().await;
+}
+
 /// The leader gets the commit offsets that its followers told as they were fenced, and none for a follower
 /// that predates them. It knows its followers by their internal addresses.
 #[compio::test]

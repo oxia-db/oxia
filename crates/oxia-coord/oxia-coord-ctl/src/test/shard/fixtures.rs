@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -259,6 +259,12 @@ impl Cluster {
         status.namespaces.get(NAMESPACE)?.shards.get(&id).cloned()
     }
 
+    /// `name` fails its health checks from now on.
+    pub(crate) fn set_unavailable(&self, name: &str) {
+        let mut unavailable = self.owner.unavailable.borrow_mut();
+        unavailable.insert(name.to_owned());
+    }
+
     /// Changes [`SHARD`], as another part of the coordinator does.
     pub(crate) async fn change(&self, change: impl FnOnce(&mut ShardMetadata)) {
         let changed = self.metadata.patch_shard_status(NAMESPACE, SHARD, |shard| {
@@ -328,10 +334,12 @@ pub(crate) async fn settled(controller: &TestController) {
     drop(controller.turn().await);
 }
 
-/// The owner of a controller. Its data servers support no feature, unless a test says so.
+/// The owner of a controller. Its data servers support no feature, and are available, unless a test says so.
 #[derive(Default)]
 pub(crate) struct FakeOwner {
     features: RefCell<BTreeMap<String, Option<Features>>>,
+    /// The data servers that fail their health checks.
+    unavailable: RefCell<BTreeSet<String>>,
     pub(crate) elected: RefCell<Vec<i64>>,
     pub(crate) deleted: RefCell<Vec<i64>>,
     /// The shards that there were as a split ended.
@@ -356,6 +364,10 @@ impl ShardOwner for FakeOwner {
     fn supported_features(&self, data_server: &str) -> Option<Features> {
         let supported = self.features.borrow().get(data_server).cloned();
         supported.unwrap_or_else(|| Some(Features::new()))
+    }
+
+    fn is_available(&self, data_server: &str) -> bool {
+        !self.unavailable.borrow().contains(data_server)
     }
 
     fn leader_elected(&self, shard: i64) {

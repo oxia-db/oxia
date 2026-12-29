@@ -26,6 +26,7 @@ use oxia_tls::TlsOptions;
 use oxia_yaml::Duration as DurationFlag;
 use roble::FileFs;
 
+use crate::common::open_files;
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
@@ -179,6 +180,7 @@ impl Cmd {
         let tasks = Tasks::new(CancellationToken::new());
         let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
+        open_files::raise_limit();
         let mut server = DataServer::new(signalled, config);
         let served = async {
             server.bootstrap().await.map_err(io::Error::other)?;

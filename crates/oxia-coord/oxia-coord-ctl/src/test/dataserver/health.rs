@@ -70,6 +70,29 @@ async fn test_data_server_controller_health_ping_with_retries_tolerates_transien
     closes(controller).await;
 }
 
+/// The owner hears of each check that fails once the data server is unavailable, which it becomes once.
+#[compio::test]
+async fn test_ping_health_tells_that_a_data_server_keeps_failing() {
+    let fixture = Fixture::new().await;
+    let controller = fixture.start_available(POLICY).await;
+    let health = &fixture.server.health;
+    health.set(Err(Status::unavailable("gone")));
+    assert_eq!(fixture.event().await, fixture.unavailable());
+    let (checks, failures) = (health.checks(), fixture.failures());
+    eventually(|| fixture.failures() >= failures + 3).await;
+    // Those below the threshold don't count, as before
+    assert!(fixture.failures() - failures <= health.checks() - checks);
+    assert_eq!(fixture.events(), []);
+
+    health.set(Ok(ServingStatus::SERVING));
+    eventually(|| controller.is_available()).await;
+    let failures = fixture.failures();
+    let checks = health.checks();
+    eventually(|| health.checks() >= checks + 3).await;
+    assert_eq!(fixture.failures(), failures);
+    closes(controller).await;
+}
+
 /// Without a watch, the ping alone fails a data server that says that it doesn't serve, at the first answer.
 /// The watch is opened as soon as it can be.
 #[compio::test]

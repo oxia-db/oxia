@@ -58,6 +58,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
         let error = match self.run_election(turn, change, preferred).await {
             Ok(leader) => {
                 turn.is_election_due = false;
+                turn.failed_leaders = 0;
                 turn.required_features.clear();
                 return Ok(leader);
             }
@@ -159,7 +160,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             &self.common_features(&shard),
         )?;
 
-        let choice = choose_leader(self.shard, &shard, &fence.members, preferred);
+        let pick = self.shard.unsigned_abs() as usize + turn.failed_leaders;
+        let choice = choose_leader(pick, &shard, &fence.members, preferred);
         info!(
             shard = self.shard,
             term = shard.term,
@@ -169,7 +171,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             "Took the ensemble to a new term"
         );
         self.store_leader(shard.term, &choice).await?;
-        self.become_leader(&request, &choice).await?;
+        let led = self.become_leader(&request, &choice).await;
+        led.inspect_err(|_| turn.failed_leaders += 1)?;
         self.owner.leader_elected(self.shard);
         info!(
             shard = self.shard,
