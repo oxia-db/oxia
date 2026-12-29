@@ -120,6 +120,10 @@ impl Fs for SimFileFs {
             Err(roble::Error::Locked)
         }
     }
+
+    async fn unlock(&self, lock: File) -> roble::Result<()> {
+        Ok(lock.close().await?)
+    }
 }
 
 impl Disk for SimFileDisk {

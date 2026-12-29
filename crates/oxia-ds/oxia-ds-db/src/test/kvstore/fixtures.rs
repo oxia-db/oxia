@@ -697,6 +697,10 @@ impl Fs for FaultFs {
         self.check(Op::Lock, path)?;
         FileFs.lock(path).await
     }
+
+    async fn unlock(&self, lock: Self::Lock) -> roble::Result<()> {
+        FileFs.unlock(lock).await
+    }
 }
 
 impl FaultFs {
