@@ -376,7 +376,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
         // The entry goes as the log holds it, already encoded: decoded into a `LogEntry` and
         // encoded again, it was copied twice for each member. A field may come anywhere in a
         // message, so it follows the others.
-        let mut message = Vec::with_capacity(append.encoded_len() as usize + 11 + read.len());
+        let len = append.encoded_len() as usize
+            + 1
+            + buffa::encoding::varint_len(read.len() as u64)
+            + read.len();
+        let mut message = Vec::with_capacity(len);
         append.encode(&mut message);
         message.push(APPEND_ENTRY_KEY);
         buffa::encoding::encode_varint(read.len() as u64, &mut message);

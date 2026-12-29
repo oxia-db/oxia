@@ -279,6 +279,23 @@ async fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
     .await;
 }
 
+#[compio::test]
+async fn test_maelstrom_replicate_client_send_fails_on_bytes_that_are_not_an_append() {
+    run(|env| async move {
+        let client = env.open("n3").await;
+
+        let status = client
+            .send(bytes::Bytes::from_static(&[0xff]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(client.next_seq.get(), 0);
+        assert!(env.buffer.lines().is_empty());
+    })
+    .await;
+}
+
 struct Env<W: io::Write> {
     buffer: Buffer,
     provider: Arc<MaelstromReplicationProvider<W>>,
