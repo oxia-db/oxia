@@ -78,9 +78,12 @@ const MAX_REDIAL_DELAY: Duration = Duration::from_secs(1);
 /// How many times longer each wait is than the one before, as gRPC's.
 const REDIAL_MULTIPLIER: f64 = 1.6;
 
-/// How often a pool checks that the server of a channel answers, and how long its answer may take:
-/// Go's `defaultConnectionHealthInterval` and `defaultConnectionHealthPingTimeout`.
+/// How often a pool checks that the server of a channel answers: Go's
+/// `defaultConnectionHealthInterval`.
 const CHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long the answer to a check may take: Go's `defaultConnectionHealthPingTimeout`.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many checks in a row may fail before the pool drops the channel, which ends every call on it:
 /// Go's `connectionHealthFailureThreshold`. A server that is only busy misses one.
@@ -122,6 +125,7 @@ pub struct ClientPool {
     /// Whether a channel watches the health of its server.
     checks_health: bool,
     check_interval: Duration,
+    check_timeout: Duration,
     /// The checks of the channels, one task for each.
     checks: Tasks,
 }
@@ -145,6 +149,7 @@ impl ClientPool {
             headers,
             checks_health: true,
             check_interval: CHECK_INTERVAL,
+            check_timeout: CHECK_TIMEOUT,
             checks: Tasks::new(CancellationToken::new()),
         }
     }
@@ -193,10 +198,10 @@ impl ClientPool {
 
     /// Starts the checks of `channel`, which drop it from the pool, and shut it down, once they fail.
     fn drop_once_unanswered(&self, target: String, channel: Channel) {
-        let (ctx, interval) = (self.checks.ctx().clone(), self.check_interval);
-        let channels = Rc::clone(&self.channels);
+        let (interval, timeout) = (self.check_interval, self.check_timeout);
+        let (ctx, channels) = (self.checks.ctx().clone(), Rc::clone(&self.channels));
         self.checks.spawn(async move {
-            let unanswered = until_unanswered(&target, &channel, interval);
+            let unanswered = until_unanswered(&target, &channel, interval, timeout);
             if ctx.run_until_cancelled(unanswered).await.is_some() {
                 channels.borrow_mut().remove(&target);
                 channel.shutdown();
@@ -221,16 +226,17 @@ impl Drop for ClientPool {
 }
 
 /// Calls the health service of `target` on `channel` every `interval`, as Go's `healthCheckLoop`, until
-/// [`MAX_FAILED_CHECKS`] calls in a row have failed. Any answer will do, such as that the server doesn't
-/// serve, or that it has no health service: whether it serves is for the watch, or the user of the pool.
-async fn until_unanswered(target: &str, channel: &Channel, interval: Duration) {
+/// [`MAX_FAILED_CHECKS`] calls in a row have failed, or had no answer within `timeout`. Any answer will do,
+/// such as that the server doesn't serve, or that it has no health service: whether it serves is for the
+/// watch, or the user of the pool.
+async fn until_unanswered(target: &str, channel: &Channel, interval: Duration, timeout: Duration) {
     let health = HealthClient::new(Client::new(channel.clone()));
     let (mut checked, mut failures) = (Instant::now(), 0);
     while failures < MAX_FAILED_CHECKS {
         oxia_rt::sleep_until(checked + interval).await;
         checked = Instant::now();
         let mut request = Request::new(HealthCheckRequest::default());
-        request.set_timeout(interval);
+        request.set_timeout(timeout);
         match health.check(request).await {
             Err(error) if error.code() != Code::Unimplemented => {
                 failures += 1;

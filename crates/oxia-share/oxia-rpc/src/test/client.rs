@@ -376,6 +376,7 @@ async fn test_client_pool_drops_a_connection_that_answers_no_call() {
         let mut pool = ClientPool::new(None, None);
         pool.checks_health = checks_health;
         pool.check_interval = Duration::from_millis(50);
+        pool.check_timeout = Duration::from_millis(50);
         let client = pool.client(&target_of(&server)).unwrap();
         let stream = client.open(ECHO, HeaderMap::new(), None).await.unwrap();
         stream.send_message(Bytes::from("a")).await.unwrap();
