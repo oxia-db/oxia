@@ -29,8 +29,11 @@
 //! - the [commit offset](crate::state::CommitOffset): a majority holds the entries up to it, and
 //!   this member too. The state of the shard has it, and moves it. The log watches it, and never
 //!   drops them;
-//! - `applied_offset`: the entries up to it are in the database. The worker moves it, and the log
-//!   trims up to it by itself, once it had the database flushed.
+//! - `applied_offset`: the entries up to it are in the database. The worker moves it.
+//!
+//! The applied entries stay for the retention of the [`LogConfig`], for the members that are behind. A
+//! [task](LogTrimmer) of the log finds the last one that is past it, and the log trims up to there, once it had
+//! the database flushed.
 //!
 //! Behind it is a [`fanwal::Log`], in the format of the Go WAL ([`fanwal::Format::V1`]), so that
 //! the files stay byte for byte those of Go, and every shard can go back to the Go server.
@@ -44,6 +47,7 @@ use std::sync::Arc;
 
 use buffa::{Message, MessageView};
 use fanwal::{Append, Buffer, CommitSubscription, CommitWatch, Cursor, Format, Hooks, Recovery};
+use oxia_async::{CancellationToken, Tasks};
 use oxia_ds_db::{DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
@@ -52,6 +56,7 @@ use roble::{FileFs, Fs};
 
 use crate::LogConfig;
 use crate::error::ShardError;
+use crate::log_trimmer::LogTrimmer;
 
 /// The format of the logs: the Go WAL's, so that every shard can go back to the
 /// Go server. fanwal's own, [`Format::V2`], is an opt-in for later: its entries take more
@@ -67,6 +72,8 @@ const LOG_FORMAT: Format = Format::V1;
 pub(crate) struct Log {
     wal: fanwal::Log,
     applied: WatchedOffset,
+    /// The task that says how far it may trim, until it closes.
+    trimming: Rc<Tasks>,
     /// Where its files are.
     dir: Rc<Path>,
     /// The buffer that the entries are encoded in, kept from one to the next (D39).
@@ -79,9 +86,9 @@ impl Log {
     /// discarded, and a log that ends before them, as one whose entries a snapshot replaced,
     /// starts over after them.
     ///
-    /// The log caches its entries in `buffer`, the data slot's. It trims them up to `applied`, as
-    /// that moves, each time once `before_trim` has made durable what applying them did. It drops no
-    /// entry that is `committed`, which moves too.
+    /// The log caches its entries in `buffer`, the data slot's. It trims those that are past the
+    /// retention, and up to `applied`, which moves, each time once `before_trim` has made durable what
+    /// applying them did. Nothing else drops an entry that is `committed`, which moves too.
     ///
     /// # Errors
     ///
@@ -103,11 +110,13 @@ impl Log {
             shard,
             before_trim,
         };
+        // None yet: the log keeps all of its entries until its trimmer has looked at them
+        let expired = WatchedOffset::at(INVALID_OFFSET);
         let wal = fanwal::Log::builder(&dir)
             .format(LOG_FORMAT)
             .segment_size(config.segment_size)
             .buffer(buffer)
-            .commit_watch(applied.watch())
+            .commit_watch(expired.watch())
             .quorum_commit_watch(committed.watch())
             .initial_offset(next_offset)
             .meter_provider(meter_provider())
@@ -125,9 +134,20 @@ impl Log {
             );
             wal.reset(next_offset, 0).await?;
         }
+        let trimmer = LogTrimmer {
+            namespace: namespace.to_owned(),
+            shard,
+            wal: wal.clone(),
+            applied: applied.clone(),
+            expired,
+            retention: config.retention,
+        };
+        let trimming = Tasks::new(CancellationToken::new());
+        trimming.spawn(trimmer.run(trimming.ctx().clone()));
         Ok(Log {
             wal,
             applied: applied.clone(),
+            trimming: Rc::new(trimming),
             dir: dir.into(),
             encoded: Rc::default(),
         })
@@ -199,6 +219,7 @@ impl Log {
     ///
     /// Those of the log, which is closed all the same.
     pub(crate) async fn close(self) -> Result<(), ShardError> {
+        self.trimming.close().await;
         Ok(self.wal.close().await?)
     }
 
@@ -209,6 +230,7 @@ impl Log {
     ///
     /// The file system failed.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
+        self.trimming.close().await;
         if self.wal.delete().await.is_ok() {
             return Ok(());
         }
@@ -256,7 +278,7 @@ impl Log {
     }
 
     /// The offset of the last entry applied to the database, for what applies them, which moves it: the
-    /// log trims up to there.
+    /// log trims up to there at most.
     pub(crate) fn applied(&self) -> &WatchedOffset {
         &self.applied
     }
@@ -301,12 +323,27 @@ impl Log {
         if offset == INVALID_OFFSET {
             return Ok(entry_id(INVALID_TERM));
         }
-        let mut cursor = self.cursor(offset)?;
-        let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
-        let entry = LogEntryView::decode_view(&entry);
-        let entry = entry.map_err(|source| ShardError::EntryInvalid { offset, source })?;
-        Ok(entry_id(entry.term))
+        Ok(entry_id(
+            read_entry(&self.wal, offset, |entry| entry.term).await?,
+        ))
     }
+}
+
+/// Reads the entry at `offset`, which `wal` holds, and returns what `read` takes from it.
+///
+/// # Errors
+///
+/// The failures of the log, and [`ShardError::EntryInvalid`].
+pub(crate) async fn read_entry<T>(
+    wal: &fanwal::Log,
+    offset: i64,
+    read: impl FnOnce(&LogEntryView<'_>) -> T,
+) -> Result<T, ShardError> {
+    let mut cursor = wal.cursor(u64::try_from(offset).unwrap_or(0))?;
+    let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
+    let entry = LogEntryView::decode_view(&entry);
+    let entry = entry.map_err(|source| ShardError::EntryInvalid { offset, source })?;
+    Ok(read(&entry))
 }
 
 /// The directory of the log of `shard` of `namespace`:
@@ -326,9 +363,10 @@ fn shard_dir(config: &LogConfig, namespace: &str, shard: i64) -> Result<PathBuf,
 /// An offset that others wait for, which only moves forward, or [`INVALID_OFFSET`] until the first
 /// entry. The clones are the same one.
 ///
-/// A log watches two of them, and one owner moves each: who has the
-/// [`CommitOffset`](crate::state::CommitOffset) moves the commit offset, and the
-/// [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) the applied one.
+/// A log has three of them, and one owner moves each: who has the
+/// [`CommitOffset`](crate::state::CommitOffset) moves the commit offset, the
+/// [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) the applied one, and the
+/// [`LogTrimmer`] the last one that the log may trim.
 #[derive(Clone, Debug)]
 pub(crate) struct WatchedOffset(CommitWatch);
 
@@ -384,8 +422,8 @@ struct ShardHooks<T> {
 }
 
 impl<T: AsyncFn() -> io::Result<()>> Hooks for ShardHooks<T> {
-    /// A trim waits for it, and a failure skips the trim: fanwal tries again on the next seal or move
-    /// of the applied offset.
+    /// A trim waits for it, and a failure skips the trim: fanwal tries again on the next seal, or once more
+    /// entries are past the retention.
     async fn before_trim(&self, offset: u64) -> io::Result<()> {
         (self.before_trim)().await.inspect_err(|error| {
             tracing::warn!(

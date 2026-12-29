@@ -39,6 +39,7 @@ use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
+    without_retention,
 };
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
@@ -418,10 +419,18 @@ impl Env {
     }
 
     /// The environment with segments of `segment_size` in its logs: small
-    /// ones for a test that fills one, which the log trims once applied.
+    /// ones for a test that fills one.
     pub(in crate::state::leader) fn with_segment_size(self, segment_size: u64) -> Env {
         Env {
             wal: log_config_with(&self.wal_dir.0, segment_size),
+            ..self
+        }
+    }
+
+    /// The environment whose logs trim the entries once they are applied.
+    pub(in crate::state::leader) fn without_retention(self) -> Env {
+        Env {
+            wal: without_retention(self.wal),
             ..self
         }
     }

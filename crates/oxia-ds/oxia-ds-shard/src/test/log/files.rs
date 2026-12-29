@@ -137,6 +137,16 @@ pub fn log_config_with(dir: &Path, segment_size: u64) -> LogConfig {
     LogConfig {
         base_dir: dir.to_path_buf(),
         segment_size,
+        ..LogConfig::default()
+    }
+}
+
+/// The logs of `config`, but they keep no entry that is applied: they trim as often as they can,
+/// every 500 ms.
+pub fn without_retention(config: LogConfig) -> LogConfig {
+    LogConfig {
+        retention: Duration::ZERO,
+        ..config
     }
 }
 
@@ -239,6 +249,33 @@ pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Wal, Sh
     let config = log_config_with(dir, SEGMENT_SIZE);
     let log = open_log(&config, NAMESPACE, shard, applied_offset).await?;
     Ok(log.wal().clone())
+}
+
+/// A log in `dir` that no trimmer has, for the test of one: it trims up to `expired`, after `before_trim`.
+pub(crate) async fn open_trimmed_to(
+    dir: &Path,
+    expired: &WatchedOffset,
+    before_trim: impl AsyncFn() -> io::Result<()> + 'static,
+) -> Wal {
+    let hooks = ShardHooks {
+        namespace: NAMESPACE.to_owned(),
+        shard: 0,
+        before_trim,
+    };
+    let log = Wal::builder(dir).format(LOG_FORMAT);
+    let log = log.segment_size(SEGMENT_SIZE).commit_watch(expired.watch());
+    log.hooks(hooks).open().await.unwrap()
+}
+
+/// Waits until `condition` holds.
+pub async fn eventually(mut condition: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if condition() {
+            return;
+        }
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the condition never held");
 }
 
 /// Appends `entry` to `wal`, at its own offset.
@@ -441,13 +478,53 @@ async fn test_shard_log_truncate_keeps_the_committed_entries() {
     .await;
 }
 
-/// The log removes the segments that the database applied, once what comes before a trim is done, and
+/// The entries that the database applied stay in the log for the retention, whatever is applied after them,
+/// and then go with their segment. Those that it hasn't applied stay, however old they are.
+#[compio::test]
+async fn test_shard_log_keeps_the_applied_entries_for_the_retention() {
+    run("retention", async |dir| {
+        let config = LogConfig {
+            // Shorter than the time between two passes, which is the shortest
+            retention: Duration::from_millis(10),
+            ..log_config_with(&dir, SEGMENT_SIZE)
+        };
+        let applied = WatchedOffset::at(INVALID_OFFSET);
+        let committed = WatchedOffset::at(INVALID_OFFSET);
+        let (buffer, nothing) = (log_buffer(), async || Ok(()));
+        let opened = Log::open(
+            &config, &buffer, NAMESPACE, 0, &applied, &committed, nothing,
+        );
+        let log = opened.await.unwrap();
+        // Seven to a segment: the first twenty of an hour ago, the others of an hour later
+        let (now, hour) = (oxia_rt::now_millis(), 3_600_000);
+        let entries = (0..40).map(|offset| LogEntry {
+            timestamp: if offset < 20 { now - hour } else { now + hour },
+            ..entry(1, offset, 8 * 1024)
+        });
+        append_all(log.wal(), entries).await;
+        committed.set(39);
+
+        applied.set(9);
+        eventually(|| log.start_offset() > 0).await;
+        assert_eq!(log.start_offset(), 7);
+        applied.set(39);
+        eventually(|| log.start_offset() > 7).await;
+        assert_eq!(log.start_offset(), 14);
+        // Two more passes
+        oxia_rt::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(log.start_offset(), 14);
+        log.close().await.unwrap();
+    })
+    .await;
+}
+
+/// The log removes the segments that are past the retention once what comes before a trim is done, and
 /// none while that fails.
 #[compio::test]
 async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
     for fails in [false, true] {
         run("trim", async |dir| {
-            let config = log_config_with(&dir, SEGMENT_SIZE);
+            let config = without_retention(log_config_with(&dir, SEGMENT_SIZE));
             let applied = WatchedOffset::at(INVALID_OFFSET);
             let committed = WatchedOffset::at(INVALID_OFFSET);
             let calls = Rc::new(Cell::new(0));
@@ -474,14 +551,13 @@ async fn test_shard_log_trims_the_applied_segments_after_before_trim() {
             assert_eq!((log.start_offset(), calls.get()), (0, 0));
             committed.set(39);
             applied.set(39);
-            for _ in 0..100 {
-                if log.start_offset() > 0 {
-                    break;
-                }
-                oxia_rt::sleep(Duration::from_millis(10)).await;
+            eventually(|| calls.get() > 0).await;
+            if fails {
+                oxia_rt::sleep(Duration::from_millis(100)).await;
+                assert_eq!(log.start_offset(), 0);
+            } else {
+                eventually(|| log.start_offset() > 0).await;
             }
-            assert!(calls.get() > 0);
-            assert_eq!(log.start_offset() > 0, !fails, "{:?}", log.wal());
             log.close().await.unwrap();
         })
         .await;

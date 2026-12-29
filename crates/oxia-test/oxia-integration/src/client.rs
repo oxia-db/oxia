@@ -16,9 +16,11 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
+use compio_sim::fs::{DiskOp, OpFilter};
 use http::HeaderMap;
 use oxia_ds_shard::DEFAULT_SEGMENT_SIZE;
 use oxia_error::{Code, Status};
+use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse,
     ListRequest, ListResponse, NotificationsRequest, PutRequest, PutResponse, RangeScanRequest,
@@ -28,10 +30,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_rpc::client::{ClientPool, ClientStream};
 
 use super::checks::wait_until;
-use super::cluster::Cluster;
+use super::cluster::{Cluster, WAL_DIR};
 use super::coordinator::SHARD;
 use super::history::History;
-use super::metrics::counter;
 
 #[cfg(test)]
 #[path = "test/client.rs"]
@@ -44,10 +45,7 @@ const MIB: usize = 1024 * 1024;
 /// The writes of a MiB that fill a segment of the log, and a few more.
 const OUTGROWN_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
 
-/// The segments that fanwal trimmed, on every server.
-const TRIMS: &str = "fanwal_trims_total";
-
-/// How long a leader that filled a segment takes at most to trim it.
+/// How long a leader that filled a segment takes at most to trim it, with a short retention.
 const TRIMS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The start of the keys of the sessions, which their id ends, in 16 hexadecimal digits.
@@ -312,21 +310,26 @@ impl<'c> Client<'c> {
     }
 
     /// Writes more than a segment of the log through `leader`, a MiB at a time, and
-    /// waits until it trimmed one, which its database applied: a follower that
-    /// misses these entries then needs a snapshot.
+    /// waits until it trimmed the first one: a follower that misses these entries then
+    /// needs a snapshot. The others trim their logs a few seconds before or after it.
     ///
     /// # Panics
     ///
-    /// If the leader doesn't trim its log.
+    /// If the leader doesn't trim its log, as in a cluster without a
+    /// [short retention](Cluster::with_short_retention), or trimmed that one before.
     pub async fn outgrow_segment(&self, leader: usize, history: &mut History) {
-        let trims = counter(TRIMS);
+        let disk = self.cluster.disk(leader);
+        let log = format!("{WAL_DIR}/{DEFAULT_NAMESPACE}/shard-{}", self.shard);
+        let first = OpFilter::any().under(format!("{log}/0.txnx"));
+        let removal = first.kinds([DiskOp::Unlink]);
+        let before = disk.ops(&removal);
         let value = vec![b'b'; MIB];
         for n in 0..OUTGROWN_MIB {
             let key = format!("big-{n}");
             let written = self.write(leader, &key, &value).await;
             history.record(&key, &value, &written);
         }
-        let trimmed = async || counter(TRIMS) > trims;
+        let trimmed = async || disk.ops(&removal) > before;
         let trimmed = wait_until(TRIMS_WITHIN, "the trim of the log", trimmed).await;
         trimmed.expect("the leader trims its log");
     }

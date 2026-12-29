@@ -40,9 +40,8 @@ pub struct WalConfig {
     /// Whether a write waits for the disk, as Go's. Ignored, with a warning:
     /// every write of a log waits for the disk.
     pub sync: Option<bool>,
-    /// How long a log keeps its entries, as Go's. Ignored, with a warning: a
-    /// log removes the oldest segment once the database applied it, and a
-    /// follower further behind gets a snapshot.
+    /// How long a log keeps its entries, as Go's: a follower that is further
+    /// behind gets a snapshot of the whole database.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
     /// The limit, in bytes, of the memory that all the logs of the server cache
@@ -96,20 +95,12 @@ impl WalConfig {
         self.sync.unwrap_or(true)
     }
 
-    /// Warns of the keys that a Rust data server takes, as Go's, and ignores, when they ask
-    /// for another behaviour than its own: every write of a log waits for the disk, and a log
-    /// removes its oldest segment once the database applied it.
+    /// Warns of the key that a Rust data server takes, as Go's, and ignores, when it asks for
+    /// another behaviour than its own: every write of a log waits for the disk.
     pub fn warn_ignored(&self) {
         if self.sync == Some(false) {
             tracing::warn!(
                 "storage.wal.sync is ignored: every write of the wal waits for the disk"
-            );
-        }
-        if self.retention != Duration::ZERO && self.retention != DEFAULT_RETENTION {
-            tracing::warn!(
-                retention = ?self.retention.to_duration(),
-                "storage.wal.retention is ignored: the wal removes a segment once it is applied, \
-                 and a follower further behind gets a snapshot"
             );
         }
     }

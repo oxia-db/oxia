@@ -225,7 +225,7 @@ fn test_stalled_reads_do_not_hold_up_an_install() {
     costly_scenario(
         "test_stalled_reads_do_not_hold_up_an_install",
         || async move {
-            let cluster = Cluster::new(3, CORES);
+            let cluster = Cluster::with_short_retention(3, CORES);
             let mut stalled = Stalled::new(&cluster).await;
             let (coordinator, follower) = (&stalled.coordinator, stalled.leader);
             let leader = match coordinator.transfer((follower + 1) % cluster.len()).await {
@@ -330,7 +330,7 @@ fn test_follower_tells_its_status_while_it_installs_a_snapshot() {
     costly_scenario(
         "test_follower_tells_its_status_while_it_installs_a_snapshot",
         || async move {
-            let cluster = Cluster::new(3, CORES);
+            let cluster = Cluster::with_short_retention(3, CORES);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
