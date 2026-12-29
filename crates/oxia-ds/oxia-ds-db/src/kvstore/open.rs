@@ -38,9 +38,9 @@ use crate::{DbError, Factory};
 const L0_COMPACTION_THRESHOLD: u64 = 2;
 
 /// How many entries a compaction, or a flush, of a store merges before it hands its data slot
-/// back. At roble's default, 4,096, one slice took 4 to 8 ms on a busy server, which the
-/// clients of all the shards of the slot waited for.
-const COMPACTION_UNIT: u64 = 512;
+/// back: the requests of all the shards of the slot wait for a slice to end. The stores of a
+/// conversion run on the slot too, so they take it as well.
+pub(super) const COMPACTION_UNIT: u64 = 512;
 
 /// What the stores of a slot run on: a filesystem, and the thread of the slot,
 /// which runs their tasks, such as their flushes and compactions.

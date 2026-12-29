@@ -105,7 +105,10 @@ impl<'a, F: Fs> DbConversion<'a, F> {
 
     /// The options of the stores of a conversion: without a log, as Go's.
     fn options(&self) -> Options<F> {
-        Options::new().caches(self.caches.clone()).wal(Wal::Off)
+        Options::new()
+            .caches(self.caches.clone())
+            .wal(Wal::Off)
+            .compaction_unit(super::open::COMPACTION_UNIT)
     }
 
     /// Puts the backup of the store back in its place when the store is
