@@ -16,7 +16,7 @@
 //! they called, as they reach the server by it.
 
 use grpc_compio::server::Call;
-use grpc_compio::service::{Layer, Next};
+use grpc_compio::service::{Interceptor, Next};
 use oxia_error::Status;
 use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
@@ -33,7 +33,7 @@ const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 #[derive(Debug)]
 pub(crate) struct NoteAuthority;
 
-impl Layer for NoteAuthority {
+impl Interceptor for NoteAuthority {
     async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
         if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
             let authority = CalledAuthority(call.authority().map(str::to_owned));

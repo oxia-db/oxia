@@ -268,7 +268,7 @@ where
                     let mut router = server
                         .route_by(ShardPlacement::new(slot_ctx.clone()), find_route)
                         .bridge(&calls)
-                        .layer(AuthorityControl {
+                        .interceptor(AuthorityControl {
                             assignments,
                             validate: validate_authority,
                         })
@@ -282,7 +282,7 @@ where
                                 .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
                         );
                     if has_initial_shards {
-                        router = router.layer(NoteAuthority);
+                        router = router.interceptor(NoteAuthority);
                     }
                     Ok::<_, BoxError>(router)
                 }
@@ -328,7 +328,7 @@ where
                         server
                             .route_by(ShardPlacement::new(slot_ctx.clone()), find_internal_route)
                             .bridge(&calls)
-                            .layer(InstanceControl(slot_ctx.clone()))
+                            .interceptor(InstanceControl(slot_ctx.clone()))
                             .add_service(
                                 OxiaCoordinationServer::new(CoordinationService::new(
                                     slot_ctx.clone(),

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A server on the thread of a test, for what grpc-compio alone can make: the requests of a stream, and
-//! the call that a layer gets.
+//! the call that an interceptor gets.
 
 use std::future::poll_fn;
 use std::io::Write;
@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use grpc_compio::server::{Call, Listener, ListenerOptions, Router, Server, Service};
-use grpc_compio::service::{Layer, Next};
+use grpc_compio::service::{Interceptor, Next};
 use oxia_async::CancellationToken;
 use oxia_error::Status;
 use oxia_rpc::client::{Client, build_endpoint};
@@ -73,7 +73,7 @@ impl Drop for LocalServer {
 /// Tells of each call once its method has run, or waits.
 pub(crate) struct Started(pub(crate) Rc<Notify>);
 
-impl Layer for Started {
+impl Interceptor for Started {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let mut running = pin!(next.run(call));
         let first = poll_fn(|cx| Poll::Ready(running.as_mut().poll(cx))).await;
@@ -85,19 +85,21 @@ impl Layer for Started {
     }
 }
 
-/// What `layer` makes of a call of `path` with the header fields `fields`, whose name may be
+/// What `interceptor` makes of a call of `path` with the header fields `fields`, whose name may be
 /// `:authority`: the status, `Ok` if it lets the call in, and how many bytes it allocates, with what
 /// grpc-compio does to run it. The call isn't a client's of grpc-compio, which sends its authority only
 /// as it should be.
 pub(crate) async fn admit(
-    layer: impl Layer,
+    interceptor: impl Interceptor,
     path: &str,
     fields: &[(&str, &[u8])],
 ) -> (Status, u64) {
     let (sender, mut admitted) = unbounded_channel();
     let add = |mut server: Server| {
         let router = server.fallback(Admitted);
-        router.layer(Measured(sender)).layer(layer)
+        router
+            .interceptor(Measured(sender))
+            .interceptor(interceptor)
     };
     let server = LocalServer::start(add).await;
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port)).unwrap();
@@ -140,7 +142,9 @@ pub(crate) async fn admit(
     let head = [0, len, block.len() as u8, 1, 5, 0, 0, 0, 1];
     client.write_all(&[&head, &block[..]].concat()).unwrap();
     let admitted = timeout(Duration::from_secs(10), admitted.recv()).await;
-    admitted.expect("the call comes to the layer").unwrap()
+    admitted
+        .expect("the call comes to the interceptor")
+        .unwrap()
 }
 
 /// Lets a call in.
@@ -153,15 +157,15 @@ impl Service for Admitted {
     }
 }
 
-/// Tells the status of each call, and how many bytes the layers after it allocate: none of them waits.
+/// Tells the status of each call, and how many bytes the interceptors after it allocate: none of them waits.
 struct Measured(UnboundedSender<(Status, u64)>);
 
-impl Layer for Measured {
+impl Interceptor for Measured {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let mut running = pin!(next.run(call));
         let mut run = |cx: &mut Context<'_>| allocated_bytes(|| running.as_mut().poll(cx));
         let (allocated, Poll::Ready(status)) = poll_fn(|cx| Poll::Ready(run(cx))).await else {
-            panic!("a layer waits");
+            panic!("an interceptor waits");
         };
         self.0.send((status.clone(), allocated)).unwrap();
         status
