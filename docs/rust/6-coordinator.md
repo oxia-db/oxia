@@ -455,7 +455,7 @@ shard's, so each has to look out for the other.
   from the new term.
 - **The parent owns its two children** until the split ends. Only then does the `Cluster`
   make a controller for each, which has nothing to wait for. Two whose parent is gone get theirs
-  as the coordinator starts to lead: Go's leaves them behind, being deleted, when it deletes a
+  as the coordinator starts to lead, and are deleted: Go's leaves them behind when it deletes a
   namespace in the middle of a split (oxia#2359).
 - **What the status stores of a split is as Go stores it**, so that a coordinator of
   either language goes on with a split that the other one started.
