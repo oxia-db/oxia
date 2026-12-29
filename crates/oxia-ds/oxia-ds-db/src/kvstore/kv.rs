@@ -23,6 +23,7 @@ use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, Fs, Scan};
 
+use super::changes::changed;
 use super::iterators::{KeyIter, PrefixIter};
 use super::write_batch::WriteBatch;
 use crate::DbError;
@@ -410,9 +411,9 @@ impl<F: Fs> Kv<F> {
         Ok(None)
     }
 
-    /// Writes what the memtable holds to a table.
+    /// Writes what the memtable holds to a table. Panics if the store takes no [change](changed) any more.
     pub(crate) async fn flush(&self) -> Result<(), DbError> {
-        self.db.flush().await?;
+        changed(&self.dir, self.db.flush().await)?;
         Ok(())
     }
 

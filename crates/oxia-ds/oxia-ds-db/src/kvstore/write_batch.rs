@@ -21,6 +21,7 @@ use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
 use roble::{Fs, IndexedBatch};
 
+use super::changes::changed;
 use super::iterators::KeyIter;
 use super::kv::{IteratorConfig, Kv, bound};
 use crate::DbError;
@@ -160,7 +161,7 @@ impl<F: Fs> WriteBatch<'_, F> {
         init.update(self.batch.as_bytes())
     }
 
-    /// Applies the writes to the store.
+    /// Applies the writes to the store. Panics if it takes no [change](changed) any more.
     pub(crate) async fn commit(self) -> Result<(), DbError> {
         let kv = self.kv;
         let (count, size) = (u64::from(self.count()), self.size() as u64);
@@ -169,7 +170,7 @@ impl<F: Fs> WriteBatch<'_, F> {
         kv.batch_count_histo.record(count);
         kv.batch_size_histo.record(size);
         let _timer = kv.batch_commit_latency.timer();
-        let committed = self.batch.commit().await;
+        let committed = changed(&kv.dir, self.batch.commit().await);
         if committed.is_err() {
             kv.write_errors.inc();
         }

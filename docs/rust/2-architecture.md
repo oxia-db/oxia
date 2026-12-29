@@ -759,6 +759,14 @@ there, durable and in their order, until the worker takes the next one. And an e
 that fails to apply must hold back those after it, which through a channel would be on
 their way already.
 
+**A store that takes no change any more ends the server.** The next flush makes up for one
+that failed, unless it is the store's MANIFEST that failed: roble then refuses every change
+until the store opens again. Nothing opens it while the shard has its files open, and they
+stay open from one state to the next (§3.2): a leader would go on until its memtables are
+full, and then answer no write, while it still says that it leads. So the next flush of
+such a store panics (`kvstore::changes`), and the store opens as the server starts again.
+Go's server panics too, as soon as the MANIFEST fails: Pebble calls `Fatalf`.
+
 **The old notifications** are trimmed every tenth of their retention, within 500 ms and
 5 minutes, as in Go. The database says when the next trim is due, and its owner runs it,
 between two entries: a task of the database itself would have to take turns with them.

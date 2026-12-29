@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Disk, FileFs, Fs, ReadBuf};
 
+use super::changes::changed;
 use super::{Kv, formats, remove_all};
 use crate::DbError;
 
@@ -38,7 +39,7 @@ pub(super) async fn new_snapshot<F: Fs>(kv: &Kv<F>) -> Result<Snapshot<F>, DbErr
     if formats::holds_files(&kv.fs, &path).await? {
         return Err(DbError::SnapshotExists { dir: path });
     }
-    kv.db.checkpoint(&path).await?;
+    changed(&kv.dir, kv.db.checkpoint(&path).await)?;
     kv.fs
         .link(
             &kv.dir.join(formats::MARKER_FILE_NAME),
