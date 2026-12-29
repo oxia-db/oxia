@@ -178,6 +178,9 @@ jobs:
   coverage:
     name: Go Coverage
     needs: build
+    # The implicit success() would skip it on a push to main, where Changes,
+    # an ancestor through Build & Test, is skipped.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     # As Changes: it reads one file, and pull requests wait on it
     runs-on: ubuntu-latest
     permissions:
