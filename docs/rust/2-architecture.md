@@ -272,7 +272,9 @@ a stream.
 
 **Who opens the files closes and deletes them**: the shard. It opens its `Storage`, which is the log, the database,
 and what is committed, and passes it from one state to the next. So a deletion is the shard's too, the same in every
-state.
+state. It removes the database only once the log is gone, where Go removes it all the same: the next call opens what
+a failure leaves, and a log without the database that has the entries before it would take those of a leader, and
+never apply one.
 
 **A state changes the shard itself.** It looks first whether it takes the call, and to refuse it is to return:
 nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its `Storage`

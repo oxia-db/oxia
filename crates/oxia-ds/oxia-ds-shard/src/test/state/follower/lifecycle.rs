@@ -485,3 +485,40 @@ async fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
     })
     .await;
 }
+
+/// A follower whose log can't be removed keeps its database, which alone has the entries before the
+/// log: those of a snapshot here, or those that the log trimmed. Without it, the follower would
+/// acknowledge the entries of its next leader, and never apply one.
+#[compio::test]
+async fn test_follower_controller_delete_keeps_the_database_when_the_log_cant_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        append(&fc, 1, 100..101).await;
+
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&shards, read_only).unwrap();
+        let err = delete(&fc, 1).await.unwrap_err();
+        assert!(err.to_string().starts_with("delete shard failed"), "{err}");
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&shards, writable).unwrap();
+
+        let fenced = new_term(&fc, 2).await.unwrap();
+        assert_eq!((head(&fenced), fenced.commit_offset), ((1, 100), 99));
+        let stream = env.append_entries(&fc, 2);
+        stream
+            .add_request(add_request(2, 101, &[("a", "101")], 100))
+            .await;
+        assert_eq!(stream.get_response().await, 101);
+        env.eventually(async || fc.applied_offset().await == 100)
+            .await;
+        stream.end().await.unwrap();
+        delete(&fc, 2).await.unwrap();
+    })
+    .await;
+}
