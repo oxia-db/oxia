@@ -22,9 +22,9 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use crate::state::leader::session::tests::create_session;
-use oxia_ds_db::tests::{commit_offset, put, puts};
+use oxia_ds_db::tests::{CapturedLogs, commit_offset, put, puts};
 
-use super::fixtures::{Env, simulate};
+use super::fixtures::{Env, for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs, feature_enable_values,
     new_term, new_term_with_features, read_value, write,
@@ -32,7 +32,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::state::leader::quorum::{Proposal, ProposalWriter, append_value};
 use buffa::EnumValue;
-use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM};
+use oxia_ds_db::{Database, DatabaseReader, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
 
@@ -275,4 +275,43 @@ async fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
         }
     }
     assert!(retried > 0);
+}
+
+/// A flush of a leader fails at each of its operations in turn, once. Its database then takes the next one, or
+/// takes no change any more, if its MANIFEST failed: what applies the entries panics, which ends the process of a
+/// server. Without the hook of the servers, as here, the writes fail. None is left without an answer, by a shard
+/// that still leads. Not in the Go tests.
+#[compio::test]
+async fn test_leader_controller_answers_its_writes_after_a_failed_flush() {
+    // Its shards may fail to close
+    let _logs = CapturedLogs::new(tracing::Level::ERROR);
+    // More than the memtables of its database hold
+    let value = "v".repeat(1 << 20);
+    let mut ended = 0;
+    for_each_failing_op(async |n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            let db = lc.db().await.unwrap();
+            let (_, failed) = env.failing_at(n, async || db.flush().await).await;
+            drop(db);
+            for i in 0..6 {
+                let written = lc.write_and_wait(puts(vec![put(format!("k{i}"), &value)]));
+                let written = oxia_rt::timeout(Duration::from_secs(10), written).await;
+                match written.expect("the write gets an answer") {
+                    Ok(_) => {}
+                    Err(ShardError::EntryNotApplied { .. }) => {
+                        ended += 1;
+                        break;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            lc.close().await;
+            failed
+        })
+        .await
+    })
+    .await;
+    assert!(ended > 0);
 }

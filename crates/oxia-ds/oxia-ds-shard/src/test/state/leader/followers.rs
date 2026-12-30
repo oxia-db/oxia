@@ -227,25 +227,30 @@ async fn test_leader_controller_add_follower_rejects_unsupported_features() {
 
 #[compio::test]
 async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
-    // The first entry of the leader's log, or -1 for none, the follower's
-    // offset, and the first entry it gets, or -1 for a snapshot
-    for (wal_first_offset, follower_offset, first_append) in [
-        (0, 5, 6),
-        (6, 5, 6),
-        (8, 5, INVALID_OFFSET),
-        (INVALID_OFFSET, 9, 10),
-        (INVALID_OFFSET, 5, INVALID_OFFSET),
+    // The first entry of the leader's log, whose last one is 9, or -1 for none,
+    // the last entry of its database, which is behind the log after a crash,
+    // the follower's offset, and the first entry it gets, or -1 for a snapshot
+    for (wal_first_offset, db_offset, follower_offset, first_append) in [
+        (0, 9, 5, 6),
+        (6, 9, 5, 6),
+        (8, 9, 5, INVALID_OFFSET),
+        (INVALID_OFFSET, 9, 9, 10),
+        (INVALID_OFFSET, 9, 5, INVALID_OFFSET),
+        (2, 3, 5, 6),
+        (2, 3, 9, 10),
     ] {
         simulate(async |env| {
-            env.seed(wal_first_offset, 10, 1).await;
+            env.seed(wal_first_offset, 10, db_offset, 1).await;
             let lc = env.open().await;
             new_term(&lc, 2).await.unwrap();
-            become_leader_with(
-                &lc,
-                &become_leader_request(2, 3, &[("f1", INVALID_TERM, follower_offset)]),
-            )
-            .await
-            .unwrap();
+            // A leader whose database is behind its log waits for the entry of its
+            // term, which a follower that needs a snapshot doesn't get
+            let request = become_leader_request(2, 3, &[("f1", INVALID_TERM, follower_offset)]);
+            let led = become_leader_with(&lc, &request);
+            oxia_rt::timeout(Duration::from_secs(10), led)
+                .await
+                .expect("the follower gets the entry of the term")
+                .unwrap();
             let _ = oxia_rt::timeout(Duration::from_millis(100), write(&lc, "other-key")).await;
 
             assert!(
@@ -263,7 +268,7 @@ async fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot
 async fn test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries() {
     for follower_offset in [9, 5, 12] {
         simulate(async |env| {
-            env.seed(INVALID_OFFSET, 0, 0).await;
+            env.seed(INVALID_OFFSET, 0, 9, 0).await;
             let lc = env.open().await;
             new_term(&lc, 2).await.unwrap();
             let result = become_leader_with(

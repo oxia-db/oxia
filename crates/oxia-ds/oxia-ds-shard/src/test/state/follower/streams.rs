@@ -29,7 +29,7 @@ use oxia_stream::{LocalClient, Replies, Requests};
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::state::ShardState;
+use crate::state::ShardStateInner;
 use crate::transport::tests::FakeReplicationProvider;
 use crate::{Shard, ShardControl, ShardReplication};
 
@@ -53,7 +53,7 @@ async fn follow(shard: &Handle, (requests, replies): Entries) -> Promise<Result<
 
 async fn is_streaming(shard: &Handle) -> bool {
     let state = shard.state(None).await.unwrap();
-    matches!(&*state, ShardState::Follower(follower) if follower.is_streaming())
+    matches!(&*state, ShardStateInner::Follower(follower) if follower.is_streaming())
 }
 
 /// The next stream of the leader, and the leader's end of it.

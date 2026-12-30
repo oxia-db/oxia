@@ -88,3 +88,24 @@ async fn a_state_refuses_the_calls_that_it_does_not_take() {
     })
     .await;
 }
+
+/// A shard without a term that a change has closed isn't one whose files were never open: it still tells how far its
+/// log is, as while the change runs. If the change panicked, nobody opens the files a second time, beside those that
+/// it had.
+#[compio::test]
+async fn a_member_without_a_term_that_a_change_closed_does_not_open_again() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.open(None).await.unwrap();
+        let storage = sd.current().unwrap().close().await.unwrap();
+        let status = sd.get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::NotMember, INVALID_TERM));
+        for _ in 0..2 {
+            let err = sd.new_term(Some(1), None).await.unwrap_err();
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        storage.close().await.unwrap();
+        sd.close().await;
+    })
+    .await;
+}

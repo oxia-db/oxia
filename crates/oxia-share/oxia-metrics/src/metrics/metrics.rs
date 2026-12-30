@@ -26,6 +26,7 @@ use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
 use prometheus::{Registry, TextEncoder};
+use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 
 use super::super::collector::HistogramCollector;
 use super::process::ProcessCollector;
@@ -189,7 +190,7 @@ async fn start_slot(
 ) -> io::Result<(u16, SlotHandle)> {
     // Not by the slot, which would share the port with another server that
     // does, rather than fail
-    let socket = TcpListener::bind(address)?;
+    let socket = listen(address)?;
     let port = socket.local_addr()?.port();
     let scheme = if tls.is_some() { "https" } else { "http" };
     let slot = Slot::new("metrics")
@@ -207,17 +208,37 @@ async fn start_slot(
     Ok((port, slot))
 }
 
-/// The server of the metrics on `socket`, whose connections have the options
-/// of Go's.
+/// A socket that listens on `address` with the options of Go's: IPv6's wildcard
+/// address takes IPv4's clients too, whatever the system's default, the backlog
+/// is the system's largest, and the connections, which take it from the socket,
+/// have TCP keep-alive.
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    if address.is_ipv6() && address.ip().is_unspecified() {
+        socket.set_only_v6(false)?;
+    }
+    socket.set_reuse_address(true)?;
+    let keepalive = TcpKeepalive::new()
+        .with_time(TCP_KEEPALIVE_TIME)
+        .with_interval(TCP_KEEPALIVE_TIME)
+        .with_retries(TCP_KEEPALIVE_RETRIES);
+    socket.set_tcp_keepalive(&keepalive)?;
+    socket.bind(&address.into())?;
+    socket.listen(i32::MAX)?;
+    Ok(socket.into())
+}
+
+/// The server of the metrics on `socket`.
 fn new_server(
     socket: TcpListener,
     tls: Option<Arc<ServerConfig>>,
 ) -> Result<HttpServer, transport::Error> {
     let server = HttpServer::builder()
         .listener(Listener::from_std(socket)?)
-        .tcp_keepalive(TCP_KEEPALIVE_TIME)
-        .tcp_keepalive_interval(TCP_KEEPALIVE_TIME)
-        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .max_header_size(MAX_HEAD_SIZE)
         // A scrape that a client is slow to read doesn't hold the close
         .shutdown_grace(Duration::ZERO)

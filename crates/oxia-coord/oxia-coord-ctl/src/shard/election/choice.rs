@@ -48,15 +48,20 @@ pub(super) struct Choice {
 /// - else one of the members of the ensemble with the highest head entry: `preferred` if it is one, or any.
 ///   If `to` is one, the change is finished.
 ///
-/// A member whose log has no entry, but whose database has some, tells of what is committed: one that ends before
-/// that can't lead, whatever its term. After a split, all the members of a child may have started from a
+/// A member whose log has no entry, but whose database has some, tells of what is committed. If the highest head entry
+/// ends before that, no log has all of it: one of an earlier term that goes on past it has entries there that were never
+/// committed. So the one without entries leads. After a split, all the members of a child may have started from a
 /// snapshot, and only one that is behind have entries since. Go's election would choose that one, but its split
 /// chooses the first leader of a child by itself.
 ///
-/// Go picks any by the order of a map. Here `id`, that of the shard, picks it, which spreads the leaders of
-/// the shards that one failure leaves without: the rebalancing evens them out later.
+/// Go picks any by the order of a map, often another one the next time. Here `pick` does, so that a run replays: the id
+/// of the shard, and one more for each leader in a row that was chosen and didn't get to lead.
+///
+/// - The id spreads the leaders of the shards that one failure leaves without: the rebalancing evens them out later.
+/// - A leader has to cut the log of a member that has other entries before it leads. The next one may reach a member that
+///   the last one didn't.
 pub(super) fn choose_leader(
-    id: i64,
+    pick: usize,
     shard: &ShardMetadata,
     fenced: &[FencedMember],
     preferred: Option<&str>,
@@ -64,21 +69,19 @@ pub(super) fn choose_leader(
     let find = |server: &DataServerIdentity| fenced.iter().find(|f| is_same(&f.server, server));
     let head = |member: &FencedMember| (member.head.term, member.head.offset);
     let members: Vec<_> = shard.ensemble.iter().filter_map(find).collect();
-    let snapshots = fenced.iter().filter(|member| member.head.term == NO_TERM);
-    let committed = snapshots.map(|member| member.head.offset).max();
-    let is_complete = |member: &FencedMember| Some(member.head.offset) >= committed;
-    let complete = members.iter().copied().filter(|member| is_complete(member));
-    let highest = complete.clone().map(head).max();
-    let ties: Vec<_> = complete
-        .filter(|member| Some(head(member)) == highest)
-        .collect();
+    let last = fenced.iter().map(head).max();
+    let snapshots = fenced.iter().map(head).filter(|(term, _)| *term == NO_TERM);
+    let committed = snapshots.max();
+    let is_behind = committed.map(|(_, offset)| offset) > last.map(|(_, offset)| offset);
+    let best = if is_behind { committed } else { last };
+    let is_best = |member: &&FencedMember| Some(head(member)) == best;
+    let ties: Vec<_> = members.iter().copied().filter(is_best).collect();
 
     let mut ensemble = shard.ensemble.clone();
     let mut change = shard.ensemble_change.clone().into_option();
     let mut left = None;
     let from = change.as_ref().and_then(|change| find(&change.from));
-    let from = from.filter(|from| is_complete(from));
-    let leader = if let Some(from) = from.filter(|from| Some(head(from)) > highest) {
+    let leader = if let Some(from) = from.filter(|_| ties.is_empty()) {
         let to = change.take().map(|change| change.to);
         left = to.and_then(|to| to.into_option());
         ensemble.retain(|member| !left.as_ref().is_some_and(|to| is_same(member, to)));
@@ -94,9 +97,8 @@ pub(super) fn choose_leader(
         }
         let is_preferred =
             |member: &&&FencedMember| Some(member.server.name_or_default()) == preferred;
-        // The fence has a majority of the ensemble, and the last one without a term is complete: there is one, unless
-        // that is `from`, which leads then
-        let any = id.unsigned_abs() as usize % ties.len();
+        // A fenced member of the ensemble has the best one, unless only `from` has, which leads then
+        let any = pick % ties.len();
         ties.iter().find(is_preferred).unwrap_or(&ties[any])
     };
     let is_follower = |member: &&&FencedMember| {

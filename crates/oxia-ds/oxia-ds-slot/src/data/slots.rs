@@ -70,11 +70,17 @@ use crate::route::{ShardPlacement, find_internal_route, find_route};
 #[path = "../test/data/slots.rs"]
 mod tests;
 
-/// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
-const WINDOW_SIZE: u32 = 65_535;
+/// The window that a stream of HTTP/2 starts with, as grpc-go's. It grows as grpc-go's too, up to
+/// 16 MiB, with what the link takes in a round trip: a client sends no more than that before it waits.
+const STREAM_WINDOW_SIZE: u32 = 65_535;
 
-/// How long a client has to start HTTP/2 on a new connection, before the
-/// server closes it: grpc-go's `connectionTimeout`.
+/// The window of a connection of HTTP/2. A call that waits keeps its part of it, where grpc-go gives it
+/// back as the bytes come. So it has room for many of them: one doesn't hold back the others.
+const CONNECTION_WINDOW_SIZE: u32 = 16 << 20;
+
+/// How long a client has for the TLS handshake of a new connection, and then to
+/// start HTTP/2 on it, before the server closes it: grpc-go's
+/// `connectionTimeout`, which covers both.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most often that a client may ping the server: Go's
@@ -85,6 +91,12 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// Whether a client may ping with no call open: Go's
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
+
+/// How many calls a client may cancel before the server takes them up: any number, as with grpc-go. Past
+/// `h2`'s default, 20, the server would close the connection under the client's other calls, e.g. when the
+/// deadlines of many calls pass while the slot is busy. That guards a limit on the calls open at once, and
+/// the server has none.
+const MAX_PENDING_ACCEPT_RESET_STREAMS: usize = usize::MAX;
 
 /// How long the calls that are left on a port that stops may take to end. Every shard is closed by
 /// then, and has ended its calls: what still runs only waits for its client, who may never take
@@ -231,12 +243,14 @@ where
                     register_metrics(v1::SERVICE_NAME);
                     register_metrics(compat::SERVICE_NAME);
                     let mut server = Server::builder()
-                        .initial_stream_window_size(WINDOW_SIZE)
-                        .initial_connection_window_size(WINDOW_SIZE)
+                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+                        .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         // The pings that Go's EnforcementPolicy allows
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
                         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         // A panic stops the slot, as that of any of its tasks does: the shards of the
@@ -261,8 +275,9 @@ where
                         server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
+                        let tls = ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                         server = server
-                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .tls_config(tls)
                             .expect("a rustls configuration of its own is a valid one");
                     }
                     let mut router = server
@@ -295,11 +310,13 @@ where
                     register_metrics(oxia_log_replication_server::SERVICE_NAME);
                     // The settings of the public port
                     let mut server = Server::builder()
-                        .initial_stream_window_size(WINDOW_SIZE)
-                        .initial_connection_window_size(WINDOW_SIZE)
+                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+                        .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
                         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+                        .http2_max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
                         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
                         .handler_panics(HandlerPanics::Propagate)
@@ -320,8 +337,9 @@ where
                         server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
+                        let tls = ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                         server = server
-                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .tls_config(tls)
                             .expect("a rustls configuration of its own is a valid one");
                     }
                     Ok::<_, BoxError>(

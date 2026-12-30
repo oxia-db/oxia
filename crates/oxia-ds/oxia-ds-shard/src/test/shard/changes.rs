@@ -428,7 +428,7 @@ async fn a_shard_closes_while_its_files_open() {
             for _ in 0..turns {
                 yield_now().await;
             }
-            let is_open = lc.inner.state.borrow().is_some();
+            let is_open = lc.inner.state.borrow().is_open();
             lc.close().await;
             match opening.await.unwrap() {
                 Err(ShardError::Closed) => refused += 1,

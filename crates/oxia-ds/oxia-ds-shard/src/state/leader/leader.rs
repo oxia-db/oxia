@@ -137,8 +137,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Le
         self.term
     }
 
-    fn log(&self) -> &Log {
-        &self.log
+    fn log(&self) -> Option<&Log> {
+        Some(&self.log)
     }
 
     /// The clients that come from now on hear that the shard doesn't lead. The proposals not applied yet fail,

@@ -27,7 +27,7 @@ fn test_coordinators_make_a_cluster_that_takes_writes() {
     crate::scenario(
         "test_coordinators_make_a_cluster_that_takes_writes",
         || async {
-            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(3);
             cluster.start_all().await.unwrap();
             let coordinators = Coordinators::new(&cluster, 1).await;
             coordinators
@@ -61,7 +61,7 @@ fn test_coordinators_make_a_cluster_that_takes_writes() {
 #[test]
 fn test_coordinators_that_do_not_run_do_not_lead() {
     crate::test("test_coordinators_that_do_not_run_do_not_lead", || async {
-        let cluster = Cluster::new(1, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(1);
         let coordinators = Coordinators::new(&cluster, 2).await;
         let leader = coordinators.wait_leader(0, LIMIT).await;
         assert_eq!(leader.unwrap_err(), "no coordinator takes over within 60s");
@@ -82,7 +82,7 @@ fn test_lease_of_a_coordinator_that_is_cut_off_expires() {
     crate::test(
         "test_lease_of_a_coordinator_that_is_cut_off_expires",
         || async {
-            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(1);
             let coordinators = Coordinators::new(&cluster, 2).await;
             coordinators.start_all().await;
             let leader = coordinators.wait_leader(0, LIMIT).await.unwrap();
@@ -120,7 +120,7 @@ fn test_coordinator_that_dies_leads_until_its_lease_expires() {
     crate::test(
         "test_coordinator_that_dies_leads_until_its_lease_expires",
         || async {
-            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            let cluster = Cluster::for_coordinators(1);
             let coordinators = Coordinators::new(&cluster, 2).await;
             coordinators.start_all().await;
             let leader = coordinators.wait_leader(0, LIMIT).await.unwrap();

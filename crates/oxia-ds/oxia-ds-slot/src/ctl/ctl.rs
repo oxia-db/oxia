@@ -64,6 +64,8 @@ pub struct CtlSlot<D: ShardDirector> {
     pub(crate) routes: RefCell<RouteTable>,
     /// Gives the latest assignments, which the data slots watch, and the health checks.
     pub(super) assignments: Publisher<Arc<Assignments>>,
+    /// The context of the newest stream that pushes them, a child of the slot's.
+    pub(super) pushing: RefCell<CancellationToken>,
 }
 
 impl<D: ShardDirector> CtlSlot<D> {
@@ -92,6 +94,7 @@ impl<D: ShardDirector> CtlSlot<D> {
             binding: Mutex::new(()),
             routes: RefCell::new(RouteTable::new(&leaders)),
             assignments,
+            pushing: RefCell::default(),
         }
     }
 

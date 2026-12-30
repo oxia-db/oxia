@@ -32,6 +32,7 @@ use tokio::sync::oneshot;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use super::*;
+use crate::{Client, Coordinator};
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
@@ -56,6 +57,45 @@ fn test_cluster_starts_its_servers_on_the_network() {
             "Cluster { running: [true, true, true], .. }"
         );
     });
+}
+
+/// The configuration of a test sets the size of the segments of the logs. Those of 1 MiB have room for
+/// one of these writes each, so the log starts a segment for each, where one of 64 MiB takes them all.
+#[test]
+fn test_cluster_writes_segments_of_the_size_that_a_test_sets() {
+    crate::test(
+        "test_cluster_writes_segments_of_the_size_that_a_test_sets",
+        || async {
+            let small: fn(&mut Config) =
+                |config| config.storage.wal.segment_size = Some(1024 * 1024);
+            for (configure, several) in [(small, true), (|_| {}, false)] {
+                let cluster = Cluster::with_config(1, NonZeroUsize::MIN, configure);
+                cluster.start(0).await.unwrap();
+                let leader = Coordinator::new(&cluster).elect_and_add_followers().await;
+                let client = Client::new(&cluster);
+                for n in 0..5 {
+                    let key = format!("k{n}");
+                    client
+                        .write(leader, &key, &[b'v'; 600 * 1024])
+                        .await
+                        .unwrap();
+                }
+                // Each is named after the offset of its first entry
+                let last = last_segment(&cluster);
+                assert_eq!(last >= 4, several, "{last}");
+            }
+        },
+    );
+}
+
+/// The offset that the last segment of the logs on the disk of server 0 starts at.
+fn last_segment(cluster: &Cluster) -> u64 {
+    let image = cluster.disk(0).image();
+    let paths = image.list();
+    let logs = paths.iter().filter(|path| path.starts_with(WAL_DIR));
+    let segments = logs.filter(|path| path.extension().is_some_and(|ext| ext == "txnx"));
+    let offsets = segments.map(|path| path.file_stem().unwrap().to_str().unwrap().parse().unwrap());
+    offsets.max().expect("the log has a segment")
 }
 
 #[test]

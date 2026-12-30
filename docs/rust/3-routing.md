@@ -266,13 +266,14 @@ its call.
   prepares nothing while the client takes its last message, so with a disk that is slow
   beside the network, a long scan doesn't overlap the two.
 
-**The windows.** A stream that waits keeps its window's worth of the connection's
-window. So the connection's window is at least the streams a connection may have open
-times a stream's window, or a few streams that wait would hold back every other shard
-on the connection. That needs a limit on the streams of a connection, which the Go
-server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
-for a stream and as much for the connection, so one stream that waits holds back the
-others of its connection.
+**The windows.** A client sends a window's worth, then waits a round trip for more. The
+window of a stream starts at 65,535 bytes, and grows up to 16 MiB with what the link
+takes in a round trip, both as in Go. A stream that waits keeps its window's worth of
+the connection's window, which Go's server gives back as the bytes come. So the
+connection's window is 16 MiB: 256 streams can wait, with the window that they start
+with, before they hold back the others of the connection. For none ever to do so, it
+would have to be at least the streams that a connection may have open times a stream's
+window. That needs a limit on these streams, which the Go server doesn't set (§13).
 
 **Ending.**
 
@@ -353,11 +354,18 @@ each client does in the Go server. The calls read the reference of their slot, w
 other core touches ([architecture](2-architecture.md) §2). The last that has a version
 frees it, whichever slot that is.
 
-**The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each on a connection of its own. Both streams end on the ctl
-slot, which stores one update at a time, without waiting in between, and the watch only has
-the last one: so the slots all end up with the same assignments. In the Go server, the
-dispatcher's lock does it.
+**The updates get one order, and only the newest stream counts.** A coordinator that was
+deposed and doesn't know it yet can push while the new one does, each on a connection of its
+own. Both streams end on the ctl slot, which stores one update at a time, without waiting in
+between, and the watch only has the last one: so the slots all end up with the same
+assignments. In the Go server, the dispatcher's lock does it.
+
+As a stream opens, the ctl slot ends the one before with `Aborted`, so that a late update of a
+deposed coordinator doesn't overwrite those of the one that leads, which opened its stream
+last. If the deposed one opens another by mistake, the stream of the leader ends, and it opens
+a new one, on which it sends its assignments again: a coordinator does so at each end of its
+stream, Go's since v0.17. One before that notices the end only as it sends the next update.
+The Go server takes the updates of all the streams, and the last one wins.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
 update was applied. Until the task of a core takes a version, the core answers as the Go
@@ -539,8 +547,6 @@ the connection, which changes nothing on the wire at all.
    client that reaches the limit waits for a stream to end before it opens another.
    What limit is high enough for every client, and what stream window does it leave,
    with a connection's window of 2 GiB at most?
-8. **Pings more often than every 5 s.** The Go server sends away a client that pings
-   more often ([compatibility](4-compatibility.md) §1). `h2` answers pings on its own
-   and, as read in 0.4.21 and not tried, doesn't tell the transport of them, so the
-   transport doesn't do the same. Does it have to, when no client of Oxia pings that
-   often?
+8. **Pings more often than every 5 s: answered.** grpc-compio sends away a client that
+   pings more often, with `ENHANCE_YOUR_CALM`, as the Go server does
+   ([compatibility](4-compatibility.md) §1).
