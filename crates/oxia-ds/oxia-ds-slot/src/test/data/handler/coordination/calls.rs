@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use buffa::Message;
-use oxia_ds_db::tests::poll_now;
-use oxia_ds_shard::ShardDirector;
+use http::HeaderMap;
+use oxia_ds_shard::{Role, ShardDirector, ShardRole};
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{
     AddFollowerRequest, DeleteShardRequest, FreezeShardRequest, GetStatusRequest,
@@ -22,34 +24,60 @@ use oxia_proto::replication::{
 };
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,
-    become_leader, capture_logs, new_term, simulate,
+    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NAMESPACE, NEW_TERM,
+    REMOVE_OBSERVER, become_leader, capture_logs, new_term, simulate,
 };
 
-/// A handler goes with its call as the coordinator gives up on it, and the shard goes on with the change
-/// that has started.
+/// A call goes on to its end as the coordinator gives up on it: a shard that is deleted meanwhile goes with its files,
+/// and its slot forgets it.
 #[compio::test]
-async fn test_internal_change_goes_on_without_its_call() {
+async fn test_internal_call_goes_on_without_its_coordinator() {
     simulate(async |env| {
         let shard = env.leader(1, 1).await;
-        let freeze = FreezeShardRequest {
+        // The database goes once nobody reads it
+        let reading = shard.reading().await.unwrap();
+        let server = env.serve().await;
+        let client = server.client();
+        let delete = DeleteShardRequest {
+            namespace: NAMESPACE.into(),
             shard: 1,
             term: 1,
-            frozen: true,
-            ..FreezeShardRequest::default()
+            ..DeleteShardRequest::default()
         };
-        for (path, request) in [
-            (FREEZE_SHARD, freeze.encode_to_vec()),
-            (NEW_TERM, new_term(1, 2).encode_to_vec()),
-        ] {
-            assert!(poll_now(env.answer(path, &request)).is_pending(), "{path}");
-            // It has ended: the next one would wait for its turn, and go with its call before that
-            shard.term().await;
+        let deleting = client.invoke(
+            DELETE_SHARD,
+            delete.encode_to_bytes(),
+            HeaderMap::new(),
+            None,
+        );
+        tokio::select! {
+            deleted = deleting => panic!("it doesn't wait for the reader: {deleted:?}"),
+            () = wait_until(|| shard.role() == Role::NotMember) => {}
         }
-        assert_eq!(shard.term().await, 2);
-        shard.close().await;
+        // The call has ended for the server by the time that it answers the next one of the connection
+        let status = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let status = client.invoke(GET_STATUS, status.encode_to_bytes(), HeaderMap::new(), None);
+        status.await.unwrap_err();
+        assert!(env.director.get(1).is_ok());
+
+        drop(reading);
+        wait_until(|| env.director.get(1).is_err()).await;
     })
     .await;
+}
+
+/// Waits until `done`, for 10 s at most.
+async fn wait_until(done: impl Fn() -> bool) {
+    let waiting = async {
+        while !done() {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let waited = oxia_rt::timeout(Duration::from_secs(10), waiting).await;
+    waited.expect("it doesn't come");
 }
 
 /// A call that doesn't make a shard is told that no member of it is here, or no leader. Once the server
