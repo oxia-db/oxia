@@ -117,10 +117,9 @@ async fn test_shards_director_get_or_create_follower_for_a_stream() {
             ended.await
         };
         let install = async |term| {
-            let (client, requests, replies) = LocalClient::open(1);
+            let (client, requests, _) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.install_snapshot(term, None, requests, replies);
-            ended.await
+            sd.install_snapshot(term, None, requests).await.map(drop)
         };
 
         for err in [replicate(1).await, install(1).await] {

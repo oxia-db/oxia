@@ -237,18 +237,18 @@ async fn a_snapshot_that_never_comes_holds_up_no_change() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
-        let (_dead, requests, replies) = LocalClient::open(1);
+        let (_dead, requests, _) = LocalClient::open(1);
         let mut first = called(&lc, async move |lc| {
-            lc.install_snapshot(1, None, requests, replies).await
+            lc.install_snapshot(1, None, requests).await
         });
         assert!(poll_now(&mut first).is_pending());
         yield_now().await;
 
         let others = async {
-            let (last, requests, replies) = LocalClient::open(1);
+            let (last, requests, _) = LocalClient::open(1);
             // The leader ends the stream of the second without a chunk
             last.finish().await;
-            let second = lc.install_snapshot(1, None, requests, replies);
+            let second = lc.install_snapshot(1, None, requests);
             second.await.unwrap();
             lc.truncate(1, INVALID_OFFSET).await.unwrap();
             assert_eq!(new_term(&lc, 2).await.unwrap().term, 2);

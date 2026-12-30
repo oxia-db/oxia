@@ -436,12 +436,13 @@ pub trait ShardReplication {
     ) -> Result<oxia_async::Promise<Result<(), ShardError>>, ShardError>;
 
     /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: once its
-    /// last chunk is there, it replaces the log and the database, answers the commit offset of the
-    /// snapshot, and makes the shard a follower. Until then, the shard goes on as it was, and takes other calls;
-    /// if it fails after that, the shard is fenced with the database that is on disk, whole.
+    /// last chunk is there, it replaces the log and the database, and makes the shard a follower. Returns the
+    /// commit offset of the snapshot, or none if the leader ends the stream without a chunk. Until then, the shard goes
+    /// on as it was, and takes other calls; if it fails after that, the shard is fenced with the database that is
+    /// on disk, whole.
     /// `split` is as for [`append_entries`](Self::append_entries).
     ///
-    /// A member that has more than the snapshot, and nothing that the leader may not have, keeps it, and answers
+    /// A member that has more than the snapshot, and nothing that the leader may not have, keeps it, and returns
     /// the offset of the snapshot too.
     ///
     /// The snapshot loads beside the state of the shard.
@@ -459,8 +460,7 @@ pub trait ShardReplication {
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
-        replies: Replies,
-    ) -> Result<(), ShardError>;
+    ) -> Result<Option<i64>, ShardError>;
 }
 
 /// What every state has, for whoever ends it, or looks at how far the shard is, and the calls of the coordinator and
