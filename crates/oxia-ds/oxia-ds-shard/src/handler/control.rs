@@ -20,6 +20,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::shard::Storage;
+use crate::state::notmember::NotMember;
 use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardLifecycle,
@@ -40,7 +41,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let fenced = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
             let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
-            shard.state(key_sorting).await?.new_term(term, config).await
+            let state = shard.state(key_sorting).await?;
+            let (next, fenced) = state.new_term(term, config).await?;
+            shard.change_state(next);
+            fenced
         });
         fenced.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -61,6 +65,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             // Apart: the task has room for the election otherwise, the largest change, and to move it takes most
             // of a stack without optimizations
             let led = Box::pin(state.become_leader(&ctx, leadership)).await;
+            let led = led.and_then(|(next, led)| {
+                shard.change_state(next);
+                led
+            });
             // Its caller logs a failure, but this one has gone
             if let Err(error) = &led
                 && ctx.is_cancelled()
@@ -151,7 +159,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             let Storage { log, db, .. } = state.close().await?;
             // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
             // it adds this member again, would take them for the new one, caught up
-            shard.become_closed();
+            shard.change_state(NotMember::new(&shard.inner.context, None).into());
             // The database goes once its readers have ended, and only if the log is gone. The next call opens
             // what is left: a log without the database that has the entries before it would take those of a
             // leader, and never apply one

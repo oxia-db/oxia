@@ -15,7 +15,7 @@
 //! A shard on this server: what everyone holds of it, how it opens and closes its files, and where its
 //! state is, for the calls that change it and for those who don't wait for them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::io;
 use std::rc::Rc;
@@ -35,8 +35,6 @@ use tokio::sync::Mutex;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
 use crate::state::fenced::Fenced;
-use crate::state::follower::Follower;
-use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
 use crate::state::{CommitOffset, ShardState, ShardStateInner};
 use crate::transport::ReplicationProvider;
@@ -57,20 +55,23 @@ use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 /// Once it is [closed](Self::close), or [deleted](crate::ShardControl::delete), or once its director
 /// closes, it refuses every call, with [`ShardError::Closed`].
 ///
-/// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
-/// changes, and the parts of its state. The shard doesn't end as they are dropped.
+/// This is a handle, whose clones are the same shard: its director has one, and so do its calls and its
+/// changes. Its state and the parts of that have the `ShardContext` alone, so the shard goes with its last
+/// handle, also without a close: its context then ends, and with it the parts, which give back the files.
 pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
 
-/// What the parts of the states have of the shard, which stays the same from one state to the next: never the shard
-/// itself.
+/// What the states of a shard and their parts have of it, which stays the same from one state to the next: never
+/// the shard itself, which has them.
 pub(crate) struct ShardContext<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) id: i64,
     /// The one of the call that made the shard, where its files are.
     pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
+    /// The context of the [tasks](ShardInner::tasks) of the shard, the parent of those of the parts.
+    pub(crate) ctx: CancellationToken,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
@@ -92,23 +93,40 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The changes that run, the snapshots that load beside them, and the close. The context is a child of
     /// the director's, and the parent of those of the parts: once it is cancelled, the shard is closed, or
     /// closes. It answers no call from then on: another member may lead it since, and what this one has is
-    /// then old.
+    /// then old. The shard alone has them: they cancel it as they are dropped.
     pub(crate) tasks: Tasks,
     /// One change at a time has it, in the order in which they came: the calls of `handler::control` and
     /// `handler::replication`. The clients and the status never take it, and nor do the parts of the shard,
     /// which the changes wait for.
     pub(crate) control: Mutex<()>,
     /// The state of the shard, which starts as [`NotMember`], without files. One that a change has closed stays here
-    /// until the change has the shard become the next one.
+    /// until the change has the [next one](Shard::change_state).
     pub(crate) state: RefCell<ShardState<F, R>>,
-    /// Its director was dropped without a close: nobody closes a state any more, so only a
-    /// [`NotMember`] without files stays.
-    is_abandoned: Cell<bool>,
-    /// The shards of the server that lead, where each [counts](Shard::change_state) itself, as Go's director counts
-    /// them.
+    /// The shards of the server that lead, where each [counts](Self::count) itself, as Go's director counts them.
     leaders_count: UpDownCounter,
     /// Those that are open and don't lead: followers, as Go's controllers count them.
     followers_count: UpDownCounter,
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardInner<F, R> {
+    /// Counts the shard by the `state` that it gets, with a `change` of 1, or that it had, with -1.
+    fn count(&self, state: &ShardState<F, R>, change: i64) {
+        match &**state {
+            ShardStateInner::Leader(_) => {
+                self.leaders_count.add(change);
+                self.context.config.leaders.add(change);
+            }
+            state if state.is_open() => self.followers_count.add(change),
+            _ => {}
+        }
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for ShardInner<F, R> {
+    /// A shard that is dropped without its close, as by a panic or a simulated crash, counts no more.
+    fn drop(&mut self) {
+        self.count(&self.state.borrow(), -1);
+    }
 }
 
 /// The log and the database of a shard, open, with what is committed. A state takes them apart, and gives them
@@ -167,6 +185,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             id,
             namespace: namespace.to_owned(),
             config,
+            ctx: tasks.ctx().clone(),
             write_latency: latency(
                 "oxia_server_leader_write_latency",
                 "Latency for write operations in the leader",
@@ -186,6 +205,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
         });
+        let state = ShardState::new(NotMember::new(&context, None).into());
         let inner = ShardInner {
             context,
             tasks,
@@ -198,8 +218,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "The number of follower controller in a dataserver",
             ),
             control: Mutex::default(),
-            state: RefCell::new(ShardState::new(NotMember::new(None).into())),
-            is_abandoned: Cell::default(),
+            state: RefCell::new(state),
         };
         Shard {
             inner: Rc::new(inner),
@@ -220,7 +239,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         let Ok(storage) = state.close().await else {
             return;
         };
-        self.become_closed();
+        self.change_state(NotMember::new(&self.inner.context, None).into());
         let id = self.inner.context.id;
         match storage.close().await {
             Ok(()) => tracing::info!(shard = id, "Closed the shard"),
@@ -254,7 +273,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 commit_offset = storage.commit.committed().get(),
                 "Opened the shard"
             );
-            self.become_fenced(storage);
+            self.change_state(context.fenced(storage, None));
         }
         // It may close since
         if self.inner.tasks.is_closing() {
@@ -263,84 +282,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         Ok(self.inner.state.borrow().clone())
     }
 
-    /// The shard is fenced in the term that the database of `storage` recorded, or no member without one. Its
-    /// state has closed, or its files just opened.
-    pub(crate) fn become_fenced(&self, storage: Storage<F>) {
-        let term = storage.db.reader().term().number;
-        let next = if term == INVALID_TERM {
-            NotMember::new(Some((self, storage))).into()
-        } else {
-            // The coordinator can repeat a term whose leader the member follows already
-            let before = self.inner.state.borrow().clone();
-            let has_followed = before.term() == term && before.has_followed();
-            Fenced::new(self, storage, has_followed).into()
-        };
-        self.change_state(next);
-    }
-
-    pub(crate) fn become_follower(&self, follower: Follower<F, R>) {
-        self.change_state(follower.into());
-    }
-
-    pub(crate) fn become_leading(&self, leader: Leader<F, R>) {
-        self.change_state(leader.into());
-    }
-
-    /// The shard has no files open: the next change opens them, unless the shard is closed, or deleted.
-    pub(crate) fn become_closed(&self) {
-        self.change_state(NotMember::new(None).into());
-    }
-
-    /// Drops the state of the shard, and each that a change still comes to, as its director is dropped without a
-    /// close. A state has a handle on its shard, which has the state: neither would ever go.
-    pub(crate) fn abandon(&self) {
-        self.inner.is_abandoned.set(true);
-        self.become_closed();
-    }
-
-    /// The shard goes on, fenced, with what is on disk, after a failure closed its files, and still
-    /// knows the commit offset that its leaders told it, `heard`. Without files if they don't open: the next
-    /// change tries again.
-    pub(crate) async fn recover(&self, heard: i64) {
-        let (namespace, shard) = (&self.inner.context.namespace, self.inner.context.id);
-        tracing::warn!(namespace, shard, "Recovering database after a failure");
-        match self.inner.context.open_storage(None).await {
-            Ok(mut storage) => {
-                storage.commit.hear(heard);
-                self.become_fenced(storage);
-            }
-            Err(error) => {
-                tracing::error!(
-                    namespace,
-                    shard,
-                    %error,
-                    "Failed to recover database, the shard is closed until its next call"
-                );
-                self.become_closed();
-            }
-        }
-    }
-
-    /// Puts `next` in the place of the state that the shard has, and counts the shard by it.
-    fn change_state(&self, mut next: ShardStateInner<F, R>) {
-        let shard = &*self.inner;
-        // A change that still runs can come to its next state after that
-        if shard.is_abandoned.get() {
-            next = NotMember::new(None).into();
-        }
+    /// Puts `next`, which a change has just made, in the place of the state that the shard has, and counts the shard
+    /// by it. Nothing waits between the two: the workers of `next` run already, and the others still see the state
+    /// before, which has closed.
+    pub(crate) fn change_state(&self, next: ShardStateInner<F, R>) {
         let next = ShardState::new(next);
-        let before = shard.state.replace(next.clone());
+        let before = self.inner.state.replace(next.clone());
         // The next one first: the ctl slot reads the leaders from its thread, and would see one too few
-        for (state, change) in [(next, 1), (before, -1)] {
-            match &*state {
-                ShardStateInner::Leader(_) => {
-                    shard.leaders_count.add(change);
-                    shard.context.config.leaders.add(change);
-                }
-                state if state.is_open() => shard.followers_count.add(change),
-                _ => {}
-            }
-        }
+        self.inner.count(&next, 1);
+        self.inner.count(&before, -1);
     }
 
     /// The state that the shard has now, for a call that doesn't wait for the changes. Nothing opens for it.
@@ -416,6 +366,50 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardContext<F, R> {
             Err(error) => {
                 let _ = db.close().await;
                 Err(error)
+            }
+        }
+    }
+
+    /// The state of the shard with the files of `storage`: fenced in the term that the database recorded, or no
+    /// member without one. The state before has closed, or its files just opened. If the member had followed the
+    /// leader of a term by then, that is `followed`.
+    pub(crate) fn fenced(
+        self: &Rc<Self>,
+        storage: Storage<F>,
+        followed: Option<i64>,
+    ) -> ShardStateInner<F, R> {
+        let term = storage.db.reader().term().number;
+        if term == INVALID_TERM {
+            NotMember::new(self, Some(storage)).into()
+        } else {
+            // The coordinator can repeat a term whose leader the member follows already
+            Fenced::new(self, storage, followed == Some(term)).into()
+        }
+    }
+
+    /// The state with which the shard goes on after a failure closed its files: [fenced](Self::fenced), with what
+    /// is on disk, and it still knows the commit offset that its leaders told it, `heard`. Without files if they
+    /// don't open: the next change tries again.
+    pub(crate) async fn recover(
+        self: &Rc<Self>,
+        heard: i64,
+        followed: Option<i64>,
+    ) -> ShardStateInner<F, R> {
+        let (namespace, shard) = (&self.namespace, self.id);
+        tracing::warn!(namespace, shard, "Recovering database after a failure");
+        match self.open_storage(None).await {
+            Ok(mut storage) => {
+                storage.commit.hear(heard);
+                self.fenced(storage, followed)
+            }
+            Err(error) => {
+                tracing::error!(
+                    namespace,
+                    shard,
+                    %error,
+                    "Failed to recover database, the shard is closed until its next call"
+                );
+                NotMember::new(self, None).into()
             }
         }
     }

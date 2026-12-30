@@ -198,7 +198,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let has_term = state.term() != INVALID_TERM;
     let is_applied = has_term && log.applied_offset() > offset;
     let is_past = has_term && last.offset > offset || is_applied;
-    let is_of_leader = last.term == state.term() || state.has_followed();
+    let is_of_leader = last.term == state.term() || state.followed().is_some();
     // Then all of it is committed, and the leader has it, though it may not know yet that it is committed
     let is_all_applied = last.offset <= log.applied_offset();
     if !leads && is_past && (is_of_leader || is_all_applied) && loaded.split.is_none() {
@@ -231,6 +231,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     is_whole
         .map_err(|error| ShardError::from(error).change_failed("failed to complete snapshot"))?;
 
+    let context = &shard.inner.context;
     let Storage { log, db, commit } = state.close().await?;
     // Until the snapshot is there, the shard has all that it had on disk, its log included. The open then starts
     // a new log
@@ -244,13 +245,14 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         completed.map_err(|error| {
             ShardError::from(error).change_failed("failed to complete snapshot")
         })?;
-        let opened = shard.inner.context.open_storage(None).await;
+        let opened = context.open_storage(None).await;
         opened.map_err(|error| error.change_failed("failed to initialize database"))
     };
     let storage = match replaced.await {
         Ok(storage) => storage,
         Err(error) => {
-            shard.recover(commit.heard()).await;
+            let next = context.recover(commit.heard(), state.followed()).await;
+            shard.change_state(next);
             return Err(error);
         }
     };
@@ -264,7 +266,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         "Successfully installed snapshot"
     );
     let split = loaded.split.take();
-    shard.become_follower(Follower::new(shard, storage, split, true, None));
+    shard.change_state(Follower::new(context, storage, split, true, None).into());
     Ok(ack_offset)
 }
 

@@ -259,12 +259,12 @@ the result. Here a lock is left for the changes alone, `control`, a fair mutex t
 change at a time has it, in the order in which they came, across all that it waits for: flushes, syncs
 and RPCs. The clients don't take it.
 
-**The shard decides when a call runs, and the state what it does.** Every call is a method of the shard
-(`handler/`), and each of its functions has no logic of its own: it gets the state, and makes the same call on it.
-`ShardStateInner`, which a `ShardState` derefs to, has the traits of the shard, for each of its callers: the macro
-`enum_dispatch` passes a call on to the state that it is. Each state implements the calls that it takes, in its own
-file, and refuses the others. The traits refuse by default, with the role of the shard, so that only `Leader` has the
-calls of the clients.
+**The shard decides when a call runs, and the state what it does.** Every call is a method of the shard (`handler/`),
+and each of its functions has no logic of its own: it gets the state, and makes the same call on it. `ShardStateInner`,
+which a `ShardState` derefs to, has the traits of the clients as the shard does, and `ShardLifecycle` for the calls of
+the coordinator and of the leaders of other servers: the macro `enum_dispatch` passes a call on to the state that it
+is. Each state implements the calls that it takes, in its own file, and refuses the others. The traits refuse by
+default, with the role of the shard, so that only `Leader` has the calls of the clients.
 
 A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
 also if the caller goes away. It takes the `control`, opens the files of the shard if they aren't open, and then has
@@ -278,12 +278,14 @@ state. It removes the database only once the log is gone, where Go removes it al
 a failure leaves, and a log without the database that has the entries before it would take those of a leader, and
 never apply one.
 
-**A state changes the shard itself.** It looks first whether it takes the call, and to refuse it is to return:
-nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its `Storage`
-back, still open. Whoever has that has the shard become the
-next state (`become_fenced`, `become_follower`, `become_leading`, `become_closed`), also if the change fails.
-Until then the shard keeps the one that has closed, which still tells its term and how far its log is. So
-the shard always has a state, and whoever hears the answer finds it in the next one, or in a later one.
+**A change gives the shard its next state.** The state looks first whether it takes the call, and to refuse it is to
+return an error: nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its
+`Storage` back, still open. It returns the next state, made of that, also if the change fails, with the answer to the
+call (`Changed`), and the shard puts it in the place of the one before, in one function (`change_state`). An install
+does the same, as it takes the place of the files. Until then the shard keeps the one that has closed, which still
+tells its term and how far its log is. So the shard always has a state, and whoever hears the answer finds it in the
+next one, or in a later one. If the close itself fails, as a part of the state panicked, the closed state stays, and
+takes no other change.
 
 A change that panics leaves the state that has closed behind. It has nothing to give out any more, so every
 later change hears that the shard is closed: the process ends then. A
@@ -295,19 +297,20 @@ follower, to detach an observer or to freeze the writes, go to the state that th
 while the shard changes: they leave the state where it is. The term ends them as it ends. And a snapshot loads
 without it (§3.4).
 
-What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
-clones are the same shard: the calls, the changes and the parts of the shard hold it too, for its id,
-its namespace, its configuration, its tasks, what it shows, and its metrics.
+What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose clones are the same
+shard: the calls and the changes of the shard hold it too. The states and their parts don't. They hold its
+`ShardContext`: its id, its namespace, its configuration, its context, and its metrics. The shard has its state, and no
+state has its shard, so the two don't keep each other.
 
-A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
-context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
-The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves
-a `NotMember` without files, which holds nothing: a leader has its quorum, which holds the shard, so the two would
-keep each other for ever. The director closes its shards at the same time, each in a task of its own that goes on to
-its end: the slot drops its shutdown once its grace is over, and the close of the director as the slot stops waits for
-those that still run. A director that is dropped without its close, as by a panic, has each shard forget its state,
-which gives back the files and the memory. No part of a shard asks it for a change, or closes it: a change waits for
-the parts, which would wait for the change.
+A shard ends by its close, or by its deletion. The close cancels its context, waits for the change that runs and for
+the snapshots that load, and then closes the state and the files. The changes that wait for the `control` hear that the
+shard is closed once the one before them has ended. It leaves a `NotMember` without files. The director closes its
+shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its grace
+is over, and the close of the director as the slot stops waits for those that still run. A director that is dropped
+without its close, as by a panic, ends the context of its shards, which refuse their calls from then on. A shard that
+is dropped without a close goes with its last holder: only the shard has its tasks, whose drop ends its context, and
+with it the parts, which give back the files and the memory. No part of a shard asks it for a change, or closes it: a
+change waits for the parts, which would wait for the change.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
 new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
