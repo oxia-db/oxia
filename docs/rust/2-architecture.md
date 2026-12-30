@@ -270,7 +270,9 @@ A change, of the coordinator or of a leader on another server, runs on the task 
 also if the caller goes away: the services of the internal port are shielded. The `Tasks` of the shard track it, so that
 the close and the deletion wait for it. It takes the `control`, opens the files of the shard if they aren't open, and
 then has the state. Only the end of its slot cuts it, as a slot fails, or as the last grace of a port is over: that
-leaves on disk what a crash does. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+leaves on disk what a crash does.
+
+What several states do for a change is in one function each, in `state/state.rs`, right under the table
 of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
 a stream.
 
