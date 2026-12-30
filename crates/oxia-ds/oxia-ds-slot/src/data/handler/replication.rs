@@ -63,7 +63,7 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
     /// The shard, which the server opens if no call did, truncates its log to the head of the leader:
-    /// even if the leader gives up on the call.
+    /// even if the leader gives up on the call, as the service is shielded.
     async fn truncate(
         &self,
         request: Request<RequestView<TruncateRequest>>,
