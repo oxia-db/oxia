@@ -188,3 +188,27 @@ fn test_election_choose_leader_leaves_out_who_ends_before_a_snapshot() {
     );
     assert_eq!(chosen, (server("s4"), 2, Some(server("s3"))));
 }
+
+/// A log of an earlier term can go on past what a snapshot has: its last entries were never committed, as a log of a
+/// later term that ends before it tells. It must not lead either, on whichever side of a pending change that one is.
+#[test]
+fn test_election_choose_leader_leaves_out_a_log_of_an_earlier_term() {
+    let shard = new_shard(&["s1", "s2", "s3"]);
+    let members = fenced(&[("s1", 2, 40), ("s2", -1, 50), ("s3", 1, 60)]);
+    let choice = choose_leader(PICK, &shard, &members, Some("s3"));
+    assert_eq!(choice.leader.server, server("s2"));
+    assert_eq!(choice.followers.len(), 2);
+    // Without the later term, nothing tells
+    let choice = choose_leader(PICK, &shard, &members[1..], None);
+    assert_eq!(choice.leader.server, server("s3"));
+
+    // Only the member that leaves has the later term
+    let changing = ShardMetadata {
+        ensemble_change: change("s6", "s5").into(),
+        ..new_shard(&["s1", "s2", "s3", "s4", "s5"])
+    };
+    let members = fenced(&[("s6", 2, 40), ("s1", 1, 60), ("s4", -1, 50), ("s5", -1, 45)]);
+    let choice = choose_leader(PICK, &changing, &members, None);
+    assert_eq!(choice.leader.server, server("s4"));
+    assert_eq!(choice.change, Some(change("s6", "s5")));
+}
