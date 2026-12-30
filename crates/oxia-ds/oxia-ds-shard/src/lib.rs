@@ -467,7 +467,8 @@ pub trait ShardReplication {
 ///
 /// Those that change the shard, [`new_term`](Self::new_term), [`become_leader`](Self::become_leader),
 /// [`truncate`](Self::truncate) and [`append_entries`](Self::append_entries), give the next state to the shard, by
-/// [`Changed`]. An error in the place of that is a refusal: nothing has changed.
+/// [`Changed`]. With an error in the place of that, the shard keeps this one: the state refused the change, or its
+/// [`close`](Self::close) failed.
 #[enum_dispatch]
 pub(crate) trait ShardLifecycle<F: Fs + 'static, R: ReplicationProvider + 'static>:
     ShardRole
@@ -490,8 +491,8 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static, R: ReplicationProvider + 'stati
         None
     }
 
-    /// Ends what runs in the state, and gives back the files, still open, for the next state. Whoever calls it
-    /// has the shard become that one, whatever fails.
+    /// Ends what runs in the state, and gives back the files, still open, for the next state. A change that calls it
+    /// returns that one, whatever fails then, and the shard [goes on](Shard::change_state) with it.
     ///
     /// Nothing works on them then, but the reads in progress of the clients, which have the only
     /// other handles on the database: what the state appended to the log is durable, or dropped,

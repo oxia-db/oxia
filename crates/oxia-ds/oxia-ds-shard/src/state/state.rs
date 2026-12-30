@@ -113,7 +113,8 @@ pub(crate) enum ShardStateInner<F: Fs + 'static, R: ReplicationProvider + 'stati
 
 /// What a change comes to once the state has closed: the next one, also if the change failed, for the shard to
 /// [go on](crate::Shard::change_state) with at once, and the answer to the call. A change that is refused before
-/// that has an error in its place, and the state stays.
+/// that has an error in its place, and the state stays. So does one whose [close](crate::ShardLifecycle::close) fails:
+/// it has closed then, and takes no other change.
 pub(crate) type Changed<F, R, T> = (ShardStateInner<F, R>, Result<T, ShardError>);
 
 /// Checks that a call is of the term of the shard, `current`.

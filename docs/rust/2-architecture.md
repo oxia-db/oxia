@@ -288,7 +288,8 @@ return an error: nothing happened. Otherwise it closes (`ShardLifecycle::close`)
 call (`Changed`), and the shard puts it in the place of the one before, in one function (`change_state`). An install
 does the same, as it takes the place of the files. Until then the shard keeps the one that has closed, which still
 tells its term and how far its log is. So the shard always has a state, and whoever hears the answer finds it in the
-next one, or in a later one.
+next one, or in a later one. If the close itself fails, as a part of the state panicked, the closed state stays, and
+takes no other change.
 
 A change that panics leaves the state that has closed behind. It has nothing to give out any more, so every
 later change hears that the shard is closed: the process ends then. A
