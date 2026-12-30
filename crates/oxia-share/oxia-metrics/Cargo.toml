@@ -39,6 +39,7 @@ oxia-yaml.workspace = true
 prometheus.workspace = true
 rustix = { workspace = true, features = ["param"] }
 serde.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
@@ -52,7 +53,6 @@ compio-dst-tls.workspace = true
 oxia-tls = { workspace = true, features = ["test-util"] }
 libc.workspace = true
 oxia-rt = { workspace = true, features = ["test-util"] }
-socket2.workspace = true
 tracing-subscriber.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with

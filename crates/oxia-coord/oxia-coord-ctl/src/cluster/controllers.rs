@@ -18,7 +18,9 @@ use std::rc::Rc;
 
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, DataServerState, NamespaceStatus};
+use oxia_proto::io::oxia::proto::v1::{
+    DataServerIdentity, DataServerState, NamespaceStatus, ShardMetadata,
+};
 use tracing::info;
 
 use super::Cluster;
@@ -142,11 +144,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
 
     /// Starts the controllers of the shards of the namespace `name` that have none, as Go's
     /// `initShardControllers`. The children of a split get theirs once it ends: the controller of their parent
-    /// drives them until then.
+    /// drives them until then. They have no parent any more where Go's coordinator deleted their namespace in the
+    /// middle of the split, and left them behind.
     pub fn start_shards(self: &Rc<Self>, name: &str, namespace: &NamespaceStatus) {
+        let has_parent = |id, child: &ShardMetadata| {
+            let parent = namespace.shards.get(&child.split.parent_shard_id);
+            parent.is_some_and(|parent| parent.split.child_shard_ids.contains(&id))
+        };
         let mut shards = self.shards.borrow_mut();
         for (&id, shard) in &namespace.shards {
-            if shard.is_split_child() || shards.contains_key(&id) {
+            if (shard.is_split_child() && has_parent(id, shard)) || shards.contains_key(&id) {
                 continue;
             }
             let controller = ShardController::new(

@@ -45,10 +45,10 @@ point of the call at which it comes: a message over the limit fails with
 `RESOURCE_EXHAUSTED` as soon as its length arrives. Its text is the Rust server's own,
 since clients act on the codes (D46). The head of a request is checked in grpc-go's
 order, with its HTTP statuses: more than one `host`, the content type, a malformed
-header, no authority, the method, a `grpc-timeout` of zero, and the encoding. A call
-whose deadline passes is reset with `CANCEL`, and the answer to a request that hasn't
-ended is followed by a reset with `NO_ERROR`, as grpc-go does. The server is
-grpc-compio's, on `h2`; where it differs, it is because of `h2` or of gRPC C++:
+header, no authority, the method, a `grpc-timeout` of zero, and the encoding. The
+answer to a request that hasn't ended is followed by a reset with `NO_ERROR`, as grpc-go
+does. The server is grpc-compio's, on `h2`; where it differs, it is because of them or of
+gRPC C++:
 
 - `h2` resets a request with a connection-specific header with `PROTOCOL_ERROR`, before
   any check. grpc-go does so only for `connection`, and lets `te` other than
@@ -59,6 +59,12 @@ grpc-compio's, on `h2`; where it differs, it is because of `h2` or of gRPC C++:
 - A request whose head is refused with an HTTP status other than 200, such as a
   wrong content type or method, is answered after a random pause of 100 ms to 1 s,
   as gRPC C++ does, where grpc-go answers at once. Clients of gRPC send none of them.
+- A call whose deadline passes gets `DEADLINE_EXCEEDED`, where grpc-go resets it with
+  `CANCEL`. The client, whose deadline has passed too, reports the same.
+- A path with a query is served as the one without it, and `h2` resets a request whose
+  path has no slash first, where grpc-go answers `UNIMPLEMENTED` to both. A header's name
+  in capital letters closes the connection, where grpc-go resets the call. Clients of gRPC
+  send none of them.
 
 **Connections.** The server binds its address as Go's `net.Listen` does: a wildcard,
 such as the default `0.0.0.0:6648`, binds IPv6's, which takes IPv4's clients too where
@@ -80,9 +86,12 @@ stops the server, which logs it. Where it differs:
   as in Go. But once the server has started, a program that binds the port with
   `SO_REUSEPORT`, as the same user on Linux, can take some of its connections, where
   Go's socket refuses the bind.
-- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
-  An IPv6 address with a zone isn't taken.
-- grpc-go's 120 s cover the client's first frame too, its SETTINGS.
+- The port is a number: Go takes the name of a service too, such as `http`.
+- grpc-go's 120 s are one limit for the TLS handshake and the start of HTTP/2, the client's
+  preface and its first frame. Here each of the two has 120 s.
+- A data server closes a connection whose client sends nothing for the first 5 s, where Go
+  waits for the 120 s: grpc-compio looks at the first bytes for a client that asks for a
+  slot, before any TLS.
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
 
@@ -147,7 +156,11 @@ with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, a
 call without a deadline gets 30 s. A channel watches its server's health
 (`Health/Watch`), where Go's pool pings it every 10 s: the calls fail with
 `UNAVAILABLE` while the server says that it doesn't serve, and go again once it does. A
-server that answers `UNIMPLEMENTED` counts as healthy. Once its connection breaks, the
+server that answers `UNIMPLEMENTED` counts as healthy. The watch and the pings don't find a
+connection that a proxy keeps open, and answers the pings of, once the server it led to is
+gone. So the pool also calls `Health/Check` every 10 s, and drops a connection after three
+calls in a row that fail, as Go's does, 40 s at most after it stopped answering: the calls
+left on it end with `CANCELLED`, and the next one dials again. Once its connection breaks, the
 channel dials again on its own, 100 ms after a dial that failed at first and 1 s at most,
 where gRPC's own backoff grows to 120 s. As the Go data server's pools, the
 Rust ones send no token, nor does the watch, which a port that requires one refuses. The
@@ -173,10 +186,6 @@ backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 time
 longer each time, up to a minute, without end. Its jitter adds up to a whole interval,
 so a wait of interval `d` falls in `[d, 2d)`, where Go's falls in `[d/2, 3d/2]`. The
 random numbers are the system's, which a simulation replays, and the waits with them.
-The accept loops of the metrics endpoint and of a simulated server back off with
-`backon` too, as Go's `http.Server` and grpc-go do: from 5 ms, twice as long each time,
-up to a second, without jitter. `backon` multiplies in `f32` seconds, so a wait below
-the second can be a few nanoseconds shorter than Go's, e.g. 39.999999 ms for 40 ms.
 
 **Errors.** A status carries a `google.rpc.ErrorInfo` with a reason, the domain
 `oxia.io`, and metadata (`IntoGrpcStatusError`). Clients act on them, so the table is
@@ -213,9 +222,15 @@ then the authority, on the public port. Where it differs:
   size limit does: the writes before it that still wait for the shard are dropped,
   unanswered, where Go proposes them first. And if it is the first message, the call may
   get `INTERNAL` where Go answers that the server doesn't lead the shard.
-- An integer in a header is its decimal digits, as every client and server sends it,
-  and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
-  before it, a base prefix, underscores, and anything after it, and `010` for 8.
+- A client that closes its side of a `WriteStream` while its writes wait gets their
+  responses, and then the end of the call. Go ends the call at once, without them.
+- A shard that is fenced refuses `FreezeShard` and `RemoveObserver` with
+  `NODE_IS_NOT_LEADER`, where Go gives `INVALID_STATUS` for the first and `OK` for the
+  second, and its status has no `shard_stats`, where Go's has them. The coordinator takes
+  any refusal of the two alike, and asks for the stats of the shards that lead.
+- An integer in a header is its decimal digits, with or without a sign, and anything else
+  is refused. Go reads it with `fmt.Sscan`, which also takes spaces before it, a base
+  prefix, underscores, and anything after it, and `010` for 8.
 - A `host` header that isn't UTF-8 is refused as an invalid authority,
   `INVALID_ARGUMENT`, where Go refuses it as another server's, `PERMISSION_DENIED`.
 - A message that quotes a header's value quotes it as Rust's `{:?}` does, which is Go's
@@ -237,7 +252,7 @@ Everything a Go data server keeps, under its two directories:
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
 | `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
-| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
+| `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. Go removes `snapshots` at start, Rust the files of a shard as it opens. |
 | `<db>/snapshots/shard-<id>/install-<n>/` | A snapshot being installed. | §2.3. The same. |
 | `<wal>/<namespace>/shard-<id>/<base>.txnx`, `.idxx` | A segment of the shard's log and its index. | §2.2. |
 | `<wal>/<namespace>/shard-<id>/<base>.txn`, `.idx` | The same, in the older format. | §2.2. |
@@ -364,7 +379,7 @@ integers are 32 bits, big-endian.
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
 | Installing a snapshot | Once the snapshot is in the place of the store (§2.3), the log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
 | Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
-| Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
+| Trimming | Once all the entries of the oldest sealed segment are past `storage.wal.retention`, and in the database, the database is flushed, then the segment is deleted. |
 
 **Durability.** Every entry is acknowledged once it is on the disk:
 `storage.wal.sync` is ignored, with a warning. The Go log maps its segments in memory
@@ -384,10 +399,10 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Taken** by flushing the store and checkpointing it into
   `snapshots/shard-<id>/snapshot-<n>`, with the encoding marker linked beside it.
   Closing it removes its files. The Rust server leaves the directory behind, empty, as
-  roble's filesystem removes no directory. The next start removes the files under
-  `snapshots`, where the Go server's removes the directory whole: the empty
-  directories stay, and a snapshot of the same name takes its directory as long as
-  it holds no file.
+  roble's filesystem removes no directory: a snapshot of the same name takes its
+  directory as long as it holds no file. The files that a crash leaves go when their shard
+  opens again, or is deleted, where the Go server removes the directory `snapshots` whole
+  when it starts. Those of a shard that the server never gets again stay.
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
@@ -429,11 +444,11 @@ machine, on Pebble's crashable filesystem in Go and on the simulated disk in Rus
 ([testing](5-testing.md) §2), and check that the shard opens with the old store or the
 new one. Until step 4, the shard takes the disk of both stores.
 
-It uses the same names in both: either server clears `snapshots` when it starts, and
-either, when it opens a shard, puts a backup back if the store is missing and removes it
-if the store is there, as after an interrupted conversion (`checkConvertDB` in Go). So
-after a crash at any point, whichever implementation starts next finds the old store or
-the new one, whole.
+It uses the same names in both: what is left in `snapshots` is gone before a shard opens,
+and either server, when it opens a shard, puts a backup back if the store is missing and
+removes it if the store is there, as after an interrupted conversion (`checkConvertDB` in
+Go). So after a crash at any point, whichever implementation starts next finds the old
+store or the new one, whole.
 
 **The log goes with the old store, and not before.** It has entries that the member
 acknowledged, and that the old store may not have on disk. Nor may it stay beside the
@@ -604,7 +619,8 @@ What the ported tests define (D5). The parts that no file or message shows:
   usual soft limit, 1,024, is too low for some hundreds of them. A server embedded in
   another process keeps the limit of its host.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
-  trimmer runs every 10 minutes. A session's timeout is the client's, refused with
+  trimmer of the log runs every 10 minutes, but as often as the retention if that is
+  shorter, which Go's doesn't. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
 - **Configuration.** The same YAML keys and the same flags, with the same defaults
   (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
@@ -668,6 +684,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   - **A unary call that authentication refuses counts no message received**, where Go
     counts one: Go decodes the request before its interceptors run, and the Rust
     server checks the token before it reads the message.
+  - **A stream whose client goes away ends as `Canceled`** in `grpc_server_handled_total`,
+    where Go counts what its handler returned: `OK` for `GetShardAssignments`, and
+    `Unknown` for `WriteStream`, `GetNotifications` and `GetSequenceUpdates`. The panel of
+    `oxia-grpc` that shows the codes other than `OK` gets the first of them too.
 - **Logs.** Structured, as text or as JSON by the same flag, through `tracing`. The
   lines are not kept word for word (D23). The version, the commit and the Rust version
   are logged at start, as `oxia version` gives them today. `server`, `coordinator` and

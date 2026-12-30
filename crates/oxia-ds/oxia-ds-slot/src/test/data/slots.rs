@@ -15,6 +15,7 @@
 //! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
 //! and of the logger, on a bare server.
 
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 
@@ -107,6 +108,32 @@ async fn test_each_port_takes_large_messages() {
     server.close().await;
 }
 
+/// Each port widens the windows of the streams for a client that fills them, as grpc-go does: what
+/// comes between a ping and its answer is what the link takes. The window of the connection is wide from
+/// the start, so that a call that waits doesn't hold back the others.
+#[compio::test]
+async fn test_each_port_widens_the_windows_of_a_fast_client() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    for port in [Public, Internal] {
+        let mut client = RawClient::connect(server.data.local_addrs()[port as usize]);
+        let widened = client.next(RawClient::WINDOW_UPDATE);
+        assert_eq!(widened, ((16_u32 << 20) - 65_535).to_be_bytes(), "{port:?}");
+        client.send(RawClient::UNKNOWN, 0, &[0; 1024]);
+        let ping = client.next(RawClient::PING);
+        for _ in 0..4 {
+            client.send(RawClient::UNKNOWN, 0, &[0; 16 << 10]);
+        }
+        client.send(RawClient::PING, RawClient::ACK, &ping);
+        // The setting 4 alone: the window that a stream starts with
+        let settings = client.next(RawClient::SETTINGS);
+        let (id, window) = settings.split_at(2);
+        assert_eq!(id, [0, 4], "{port:?}");
+        let window = u32::from_be_bytes(window.try_into().unwrap());
+        assert!(window > 2 * 65_535, "{port:?}: {window}");
+    }
+    server.close().await;
+}
+
 /// Each port refuses a call without a token, if it is told to check them.
 #[compio::test]
 async fn test_each_port_checks_the_tokens() {
@@ -184,6 +211,27 @@ async fn test_each_port_serves_calls_over_tls() {
         );
         let refused = check(None).await.unwrap_err();
         assert_eq!(refused.code(), Code::Unavailable, "{port:?}");
+    }
+    server.close().await;
+}
+
+/// Each port keeps a client whose TLS handshake is slow, for longer than the 10 s that grpc-compio gives
+/// it by default.
+#[compio::test]
+async fn test_each_port_waits_for_a_slow_tls_handshake() {
+    let files = oxia_tls::tests::TempDir::new("slow-handshake");
+    let server = TestServer::start(files.key_pair("localhost")).await;
+    let clients = [Public, Internal].map(|port| {
+        let address = server.data.local_addrs()[port as usize];
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"\x16\x03\x01").unwrap();
+        client.set_nonblocking(true).unwrap();
+        (port, client)
+    });
+    oxia_rt::sleep(Duration::from_secs(11)).await;
+    for (port, mut client) in clients {
+        let read = client.read(&mut [0]).map_err(|error| error.kind());
+        assert_eq!(read, Err(ErrorKind::WouldBlock), "{port:?}");
     }
     server.close().await;
 }
@@ -481,6 +529,52 @@ impl TestServer {
         self.data.await.unwrap();
         self.ctl.shutdown();
         self.ctl.await.unwrap();
+    }
+}
+
+/// A client that sends and reads the frames of HTTP/2 itself.
+struct RawClient(TcpStream);
+
+impl RawClient {
+    const SETTINGS: u8 = 4;
+    const PING: u8 = 6;
+    const WINDOW_UPDATE: u8 = 8;
+    /// No frame of HTTP/2 is of this type: the server skips them.
+    const UNKNOWN: u8 = 0xf0;
+
+    const ACK: u8 = 1;
+
+    /// Connects, and takes the settings of the server.
+    fn connect(address: SocketAddr) -> Self {
+        let mut client = RawClient(TcpStream::connect(address).unwrap());
+        let timeout = Some(Duration::from_secs(10));
+        client.0.set_read_timeout(timeout).unwrap();
+        let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+        client.0.write_all(preface).unwrap();
+        client.send(Self::SETTINGS, 0, &[]);
+        client.next(Self::SETTINGS);
+        client.send(Self::SETTINGS, Self::ACK, &[]);
+        client
+    }
+
+    fn send(&mut self, kind: u8, flags: u8, payload: &[u8]) {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        let header = [&length[1..], &[kind, flags, 0, 0, 0, 0]].concat();
+        self.0.write_all(&[&header, payload].concat()).unwrap();
+    }
+
+    /// The payload of the next frame of the type `kind` that is no answer. The others are skipped.
+    fn next(&mut self, kind: u8) -> Vec<u8> {
+        loop {
+            let mut header = [0; 9];
+            self.0.read_exact(&mut header).unwrap();
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0; length as usize];
+            self.0.read_exact(&mut payload).unwrap();
+            if header[3..5] == [kind, 0] {
+                return payload;
+            }
+        }
     }
 }
 

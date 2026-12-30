@@ -266,13 +266,14 @@ its call.
   prepares nothing while the client takes its last message, so with a disk that is slow
   beside the network, a long scan doesn't overlap the two.
 
-**The windows.** A stream that waits keeps its window's worth of the connection's
-window. So the connection's window is at least the streams a connection may have open
-times a stream's window, or a few streams that wait would hold back every other shard
-on the connection. That needs a limit on the streams of a connection, which the Go
-server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
-for a stream and as much for the connection, so one stream that waits holds back the
-others of its connection.
+**The windows.** A client sends a window's worth, then waits a round trip for more. The
+window of a stream starts at 65,535 bytes, and grows up to 16 MiB with what the link
+takes in a round trip, both as in Go. A stream that waits keeps its window's worth of
+the connection's window, which Go's server gives back as the bytes come. So the
+connection's window is 16 MiB: 256 streams can wait, with the window that they start
+with, before they hold back the others of the connection. For none ever to do so, it
+would have to be at least the streams that a connection may have open times a stream's
+window. That needs a limit on these streams, which the Go server doesn't set (§13).
 
 **Ending.**
 
@@ -546,8 +547,6 @@ the connection, which changes nothing on the wire at all.
    client that reaches the limit waits for a stream to end before it opens another.
    What limit is high enough for every client, and what stream window does it leave,
    with a connection's window of 2 GiB at most?
-8. **Pings more often than every 5 s.** The Go server sends away a client that pings
-   more often ([compatibility](4-compatibility.md) §1). `h2` answers pings on its own
-   and, as read in 0.4.21 and not tried, doesn't tell the transport of them, so the
-   transport doesn't do the same. Does it have to, when no client of Oxia pings that
-   often?
+8. **Pings more often than every 5 s: answered.** grpc-compio sends away a client that
+   pings more often, with `ENHANCE_YOUR_CALM`, as the Go server does
+   ([compatibility](4-compatibility.md) §1).

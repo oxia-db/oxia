@@ -17,8 +17,9 @@ use std::time::Duration;
 /// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
 pub const WINDOW_SIZE: u32 = 65_535;
 
-/// How long a client has to start HTTP/2 on a new connection, before the
-/// server closes it: grpc-go's `connectionTimeout`.
+/// How long a client has for the TLS handshake of a new connection, and then to
+/// start HTTP/2 on it, before the server closes it: grpc-go's
+/// `connectionTimeout`, which covers both.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long the calls that are left on a port that stops may take to end. What

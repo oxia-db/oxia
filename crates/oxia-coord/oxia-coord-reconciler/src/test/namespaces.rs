@@ -368,6 +368,24 @@ async fn test_a_namespace_that_comes_back_is_created_again() {
     leader.close().await;
 }
 
+/// The parent of a split that has ended is being deleted for as long as one of its members doesn't answer, and the
+/// namespace isn't: nothing is left to apply.
+#[compio::test]
+async fn test_a_namespace_whose_shard_was_split_is_not_being_deleted() {
+    let parent = ShardMetadata {
+        status: ShardStatus::Deleting.into(),
+        leader: None.into(),
+        ..shard(&["s1"])
+    };
+    let shards = [(0, parent), (1, shard(&["s1"])), (2, shard(&["s1"]))];
+    let status = status(&[("default", &shards)]);
+    let fixture = Fixture::new(config(&["s1"], &[namespace("default", 1, 1)]), status).await;
+    let leader = lead(&fixture).await;
+    eventually(|| leader.shard_ids() == [0, 1, 2]).await;
+    assert!(leader.reconciler.reconcile().await.unwrap());
+    leader.close().await;
+}
+
 /// The members of a new shard have the addresses of the configuration.
 #[compio::test]
 async fn test_a_new_shard_has_no_leader() {

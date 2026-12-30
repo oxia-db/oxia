@@ -305,6 +305,7 @@ the real compio. It appears in no test of theirs.
   | A coordinator dies or is overtaken as it deletes namespaces, which can be made again meanwhile | They are gone, no deleted shard comes back, and those made again have other shards | `tests/configuration.rs` |
   | Nobody can read the configuration any more, and the coordinator dies | Nothing is taken away, the shards still get a leader, and all goes on once it is repaired | `tests/configuration.rs` |
   | A data server restarts at once, closes, dies, or is cut off | Another one leads its shards, or itself again, and it catches up once it is back | `tests/failures.rs` |
+  | A follower is down for less than the retention of the log, while the leader fills segments | It goes on from the leader's log, without a snapshot | `tests/fault_wal_io.rs` |
   | The data server that is elected is cut off before it hears that it leads | The shard takes writes as soon as a majority of its members is reached | `tests/failures.rs` |
   | A member of a child has the first entries of the parent in its log, and the others only a snapshot, as the child elects its first leader | The one that is behind doesn't lead, and gets the rest | `tests/coordinator_splits.rs` |
   | The same, and that leader dies before the member has caught up | The third one leads, and no acknowledged write is lost | `tests/coordinator_splits.rs` |
