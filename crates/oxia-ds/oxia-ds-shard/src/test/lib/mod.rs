@@ -33,8 +33,8 @@ mod snapshots;
 #[cfg(test)]
 mod unanswered;
 
-pub use self::fixtures::count_leader;
 pub(crate) use self::fixtures::new_shard;
+pub use self::fixtures::{called, count_leader};
 pub use crate::director::tests::{
     Env, INVALID_NAMESPACE, NAMESPACE, Sd, TempDir, append_all, log_buffer, log_config,
     new_director, open, simulate,

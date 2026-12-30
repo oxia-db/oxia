@@ -19,7 +19,7 @@
 
 #![cfg(compio_sim)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -36,8 +36,8 @@ use oxia_proto::io::oxia::proto::v1::{
     ShardAssignments, Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::replication::{
-    BecomeLeaderRequest, DeleteShardRequest, GetStatusRequest, GetStatusResponse, HandshakeRequest,
-    NewTermRequest, ServingStatus,
+    BecomeLeaderRequest, DeleteShardRequest, EntryId, GetStatusRequest, GetStatusResponse,
+    HandshakeRequest, NewTermRequest, ServingStatus,
 };
 use oxia_rpc::client::ClientPool;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
@@ -89,14 +89,19 @@ async fn status(cluster: &Cluster, shard: i64) -> Result<GetStatusResponse, Stat
 async fn started() -> Cluster {
     let cluster = Cluster::new(1, NonZeroUsize::new(SLOTS).expect("4 is not 0"));
     cluster.start(0).await.expect("the server starts");
+    bind(&cluster).await;
+    cluster
+}
+
+/// Binds server 0 to [`INSTANCE`].
+async fn bind(cluster: &Cluster) {
     let request = HandshakeRequest {
         instance_id: INSTANCE.into(),
         ..HandshakeRequest::default()
     };
-    call(&cluster, "Handshake", &request)
+    call(cluster, "Handshake", &request)
         .await
         .expect("the server binds");
-    cluster
 }
 
 /// Fences `shard` in `term`, once the calls before have settled, and checks
@@ -196,6 +201,126 @@ fn test_a_shard_is_deleted_as_calls_open_it() {
         }
         failures
     });
+}
+
+/// The data slots of the server whose one slot fails: the other one has changes to cut too.
+const FAILING_SLOTS: usize = 2;
+
+/// A slot fails, as by a bug, at any time of the changes of the other shards: the election of one waits for a member
+/// that is gone, and the others lead one term after the other. The process goes on for a moment before it ends, and the
+/// server starts again on what they left: every shard leads a new term, and has all the writes that it acknowledged.
+#[test]
+fn test_a_slot_fails_in_the_middle_of_a_change() {
+    scenario(
+        "test_a_slot_fails_in_the_middle_of_a_change",
+        || async move {
+            const WAITING: i64 = 0;
+            const MOVING: [i64; 4] = [1, 2, 3, 4];
+            const NEW: i64 = 5;
+            let cluster = Cluster::new(1, NonZeroUsize::new(FAILING_SLOTS).expect("2 is not 0"));
+            cluster.start(0).await.expect("the server starts");
+            bind(&cluster).await;
+
+            let acknowledged = RefCell::new(Vec::new());
+            let write = async |shard: i64, term: i64| {
+                for n in 0..3 {
+                    let key = format!("{shard}-{term}-{n}");
+                    if put(&cluster, shard, &key).await.is_err() {
+                        return;
+                    }
+                    acknowledged.borrow_mut().push((shard, key));
+                }
+            };
+            let lead = async |shard: i64, term: i64, others: &[&str]| {
+                new_term(&cluster, shard, term).await?;
+                let empty = EntryId {
+                    term: -1,
+                    offset: -1,
+                    ..EntryId::default()
+                };
+                let request = BecomeLeaderRequest {
+                    namespace: NAMESPACE.into(),
+                    shard,
+                    term,
+                    replication_factor: 1 + others.len() as u32,
+                    follower_maps: others
+                        .iter()
+                        .map(|&name| (name.to_owned(), empty.clone()))
+                        .collect(),
+                    ..BecomeLeaderRequest::default()
+                };
+                call(&cluster, "BecomeLeader", &request).await.map(drop)
+            };
+            push_assignments(&cluster, WAITING).await;
+            for shard in [WAITING].into_iter().chain(MOVING) {
+                lead(shard, 1, &[]).await.expect("the shard leads");
+                write(shard, 1).await;
+            }
+
+            let is_over = Cell::new(false);
+            let moving = async |shard: i64| {
+                for term in 2.. {
+                    if is_over.get() {
+                        return term;
+                    }
+                    if lead(shard, term, &[]).await.is_ok() {
+                        write(shard, term).await;
+                    }
+                }
+                unreachable!("the terms don't end")
+            };
+            let failing = async {
+                oxia_rt::sleep(Duration::from_millis(compio_sim::rand::below(100))).await;
+                cluster.fail_a_slot(0);
+                let failed = new_term(&cluster, NEW, 1).await;
+                failed.expect_err("a slot that fails doesn't answer");
+                // A binary ends at once
+                oxia_rt::sleep(Duration::from_millis(compio_sim::rand::below(20))).await;
+                cluster.kill(0);
+                is_over.set(true);
+            };
+            // No machine has this address
+            let gone = ["10.255.255.1:6649"];
+            // It leads with nothing to commit, and then has an entry that nobody commits
+            lead(WAITING, 2, &gone).await.expect("the shard leads");
+            let waiting = async {
+                let electing = async {
+                    oxia_rt::sleep(Duration::from_millis(10)).await;
+                    lead(WAITING, 3, &gone).await
+                };
+                let (written, elected) =
+                    join(put(&cluster, WAITING, "uncommitted"), electing).await;
+                written.expect_err("it has no majority");
+                elected
+            };
+            let movings = MOVING
+                .map(|shard| Box::pin(moving(shard)) as Pin<Box<dyn Future<Output = i64> + '_>>);
+            let (elected, (terms, ())) =
+                join(waiting, join(join_all(movings.into()), failing)).await;
+            elected.expect_err("it waits for the other member");
+
+            let mut failures = Vec::new();
+            if let Err(error) = cluster.start(0).await {
+                return vec![format!("the server doesn't start again: {error}")];
+            }
+            push_assignments(&cluster, WAITING).await;
+            for (shard, term) in [(WAITING, 4), (NEW, 2)]
+                .into_iter()
+                .chain(MOVING.into_iter().zip(terms))
+            {
+                if let Err(error) = lead(shard, term, &[]).await {
+                    failures.push(format!("shard {shard} can't lead {term}: {error}"));
+                }
+            }
+            for (shard, key) in acknowledged.take() {
+                match get(&cluster, shard, &key).await {
+                    Ok(true) => {}
+                    lost => failures.push(format!("{key} was acknowledged, and is {lost:?}")),
+                }
+            }
+            failures
+        },
+    );
 }
 
 /// How long a call may take, in simulated time: far longer than any does.

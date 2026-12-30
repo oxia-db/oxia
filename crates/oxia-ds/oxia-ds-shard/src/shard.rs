@@ -45,8 +45,9 @@ use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 /// change it.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
-/// state to the next, one at a time, in the order in which they come. Each goes on to its end also if its
-/// caller goes away, but for [`become_leader`](crate::ShardControl::become_leader), which ends with its call.
+/// state to the next, one at a time, in the order in which they come. Each runs on the task of its caller, who has
+/// to have it go on to its end: one that is dropped halfway leaves the shard without files, and it takes no other
+/// change. Those that wait for another server or for their turn end by the context that they take.
 ///
 /// Of them, only `become_leader` waits for another server, and the others wait for it: a snapshot
 /// [loads](crate::ShardReplication::install_snapshot) beside the others, and changes the shard once it is
@@ -90,7 +91,7 @@ pub(crate) struct ShardContext<F: Fs + 'static, R: ReplicationProvider + 'static
 /// What a shard has.
 pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) context: Rc<ShardContext<F, R>>,
-    /// The changes that run, the snapshots that load beside them, and the close. The context is a child of
+    /// They track the changes that run, and the snapshots that load beside them. The context is a child of
     /// the director's, and the parent of those of the parts: once it is cancelled, the shard is closed, or
     /// closes. It answers no call from then on: another member may lead it since, and what this one has is
     /// then old. The shard alone has them: they cancel it as they are dropped.
