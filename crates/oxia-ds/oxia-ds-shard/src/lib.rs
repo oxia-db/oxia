@@ -45,6 +45,7 @@ mod director;
 pub mod error;
 mod handler;
 mod log;
+mod log_trimmer;
 mod shard;
 mod state;
 mod status;

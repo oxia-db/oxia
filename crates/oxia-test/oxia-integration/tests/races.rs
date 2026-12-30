@@ -401,7 +401,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_follows",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::new(3, cores);
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -479,7 +479,8 @@ fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
     costly_scenario(
         "test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let cores = NonZeroUsize::new(2).expect("2 is not 0");
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -576,7 +577,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::new(3, cores);
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();

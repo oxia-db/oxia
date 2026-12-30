@@ -376,7 +376,7 @@ integers are 32 bits, big-endian.
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
 | Installing a snapshot | Once the snapshot is in the place of the store (§2.3), the log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
 | Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
-| Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
+| Trimming | Once all the entries of the oldest sealed segment are past `storage.wal.retention`, and in the database, the database is flushed, then the segment is deleted. |
 
 **Durability.** Every entry is acknowledged once it is on the disk:
 `storage.wal.sync` is ignored, with a warning. The Go log maps its segments in memory
@@ -616,7 +616,8 @@ What the ported tests define (D5). The parts that no file or message shows:
   usual soft limit, 1,024, is too low for some hundreds of them. A server embedded in
   another process keeps the limit of its host.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
-  trimmer runs every 10 minutes. A session's timeout is the client's, refused with
+  trimmer of the log runs every 10 minutes, but as often as the retention if that is
+  shorter, which Go's doesn't. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
 - **Configuration.** The same YAML keys and the same flags, with the same defaults
   (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
