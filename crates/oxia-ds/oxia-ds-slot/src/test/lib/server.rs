@@ -387,7 +387,7 @@ fn add_public_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Rout
 fn add_internal_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Router {
     let coordination = CoordinationService::new(slot_ctx.clone());
     router
-        .add_service(OxiaCoordinationServer::new(coordination))
+        .add_service(OxiaCoordinationServer::new(coordination).shielded())
         .add_service(OxiaLogReplicationServer::new(ReplicationService::new(
             slot_ctx,
         )))
