@@ -280,8 +280,8 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
     let completed = run_a_life(fs.clone(), base_dir, &wal_dir, async |env| {
         let (shard, files) = env.open_files().await;
         shard.begin(files);
-        let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-        let install = shard.install_snapshot(1, split_test_range(), requests, replies);
+        let (_caller, requests, _sender) = env.send_snapshot(&chunks);
+        let install = shard.install_snapshot(1, split_test_range(), requests);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         std::mem::forget(shard);

@@ -217,10 +217,9 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         // Of a leader that sends no chunk
         "InstallSnapshot" => {
-            let (client, requests, replies) = LocalClient::open(1);
+            let (client, requests, _) = LocalClient::open(1);
             client.finish().await;
-            let installed = sd.install_snapshot(term, None, requests, replies);
-            installed.await
+            sd.install_snapshot(term, None, requests).await.map(drop)
         }
         "AddFollower" => {
             let new_follower = NewFollower {
