@@ -17,7 +17,7 @@
 //! data slots and the ctl slot make it, each before its services get the call.
 
 use grpc_compio::server::Call;
-use grpc_compio::service::{Layer, Next};
+use grpc_compio::service::{Interceptor, Next};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
@@ -51,7 +51,7 @@ const UNCHECKED: [&str; 3] = [
 #[derive(Debug)]
 pub(crate) struct InstanceControl<S>(pub(crate) S);
 
-impl<S: ServerInstance> Layer for InstanceControl<S> {
+impl<S: ServerInstance> Interceptor for InstanceControl<S> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         if !UNCHECKED.contains(&call.path()) {
             let bound = self.0.instance_id().filter(|bound| !bound.is_empty());

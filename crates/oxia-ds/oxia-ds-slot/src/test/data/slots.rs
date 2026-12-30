@@ -66,6 +66,25 @@ const CALLS: [(Port, &str, &[u8]); 4] = [
     ),
 ];
 
+/// A wildcard binds IPv6 where it can take IPv4 too. Even where sockets start
+/// IPv6-only, an IPv4 client must reach both ports.
+#[compio::test]
+async fn test_each_wildcard_port_accepts_ipv4() {
+    let server = TestServer::start_on(GrpcPortConfig {
+        bind_address: "0.0.0.0:0".to_owned(),
+        ..GrpcPortConfig::default()
+    })
+    .await;
+    let addresses: [SocketAddr; 2] = server.data.local_addrs().try_into().unwrap();
+    let connected =
+        addresses.map(|addr| TcpStream::connect((Ipv4Addr::LOCALHOST, addr.port())).map(drop));
+    server.close().await;
+    assert!(
+        connected.iter().all(Result::is_ok),
+        "{addresses:?}: {connected:?}"
+    );
+}
+
 /// Each service of each port takes a message longer than the windows of HTTP/2, and than the 4 MiB that
 /// gRPC takes by default: it answers as to a short one.
 #[compio::test]
@@ -151,6 +170,18 @@ async fn test_ports_need_a_known_authentication_provider() {
         ..AuthOptions::default()
     };
     TestServer::start_with(TlsOptions::default(), auth).await;
+}
+
+/// Each port keeps the connection of a client that cancels many calls before the server takes them up, as
+/// when their deadlines pass together: the client's other calls go on.
+#[compio::test]
+async fn test_each_port_takes_any_number_of_cancelled_calls() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    for (port, path, _) in [CALLS[0], CALLS[2]] {
+        let address = server.data.local_addrs()[port as usize];
+        assert_eq!(cancel_calls(address, path, 2_000), None, "{port:?}");
+    }
+    server.close().await;
 }
 
 /// Each port takes a header longer than the 16 KiB that grpc-compio takes by default.
@@ -326,6 +357,66 @@ async fn test_a_server_counts_the_calls() {
     assert!(!gather().contains("grpc_method=\"Other\""));
 }
 
+/// Opens `calls` calls to `path` on a connection to `address`, cancels them in the same write, and pings:
+/// the error code of the GOAWAY that comes before the answer to the ping, if one does. The frames are
+/// written by hand, as a client of HTTP/2 doesn't send a call that it cancels at once.
+fn cancel_calls(address: SocketAddr, path: &str, calls: u32) -> Option<u32> {
+    const HEADERS: u8 = 0x1;
+    const RST_STREAM: u8 = 0x3;
+    const SETTINGS: u8 = 0x4;
+    const PING: u8 = 0x6;
+    const GOAWAY: u8 = 0x7;
+    const ACK: u8 = 0x1;
+    const END_HEADERS: u8 = 0x4;
+    const CANCEL: u32 = 0x8;
+
+    let mut headers = Vec::new();
+    for (name, value) in [
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":path", path),
+        (":authority", "localhost"),
+        ("content-type", "application/grpc"),
+        ("te", "trailers"),
+    ] {
+        // A literal that isn't indexed (RFC 7541, 6.2.2), whose lengths fit in 7 bits
+        headers.push(0);
+        for text in [name, value] {
+            headers.push(u8::try_from(text.len()).unwrap());
+            headers.extend(text.as_bytes());
+        }
+    }
+    let frame = |kind: u8, flags: u8, stream: u32, payload: &[u8]| {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        [&length[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+    };
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend(frame(SETTINGS, 0, 0, &[]));
+    for call in 0..calls {
+        let stream = 2 * call + 1;
+        request.extend(frame(HEADERS, END_HEADERS, stream, &headers));
+        request.extend(frame(RST_STREAM, 0, stream, &CANCEL.to_be_bytes()));
+    }
+    request.extend(frame(PING, 0, 0, &[0; 8]));
+
+    let mut connection = TcpStream::connect(address).unwrap();
+    let timeout = Some(Duration::from_secs(60));
+    connection.set_read_timeout(timeout).unwrap();
+    connection.write_all(&request).expect("it takes the calls");
+    loop {
+        let mut head = [0; 9];
+        connection.read_exact(&mut head).expect("it answers");
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; usize::try_from(length).unwrap()];
+        connection.read_exact(&mut payload).expect("it answers");
+        match (head[3], head[4]) {
+            (GOAWAY, _) => return Some(u32::from_be_bytes(payload[4..8].try_into().unwrap())),
+            (PING, flags) if flags & ACK != 0 => return None,
+            _ => {}
+        }
+    }
+}
+
 /// The value of a counter of the calls to `method`, 0 without one.
 fn count(counter: &str, method: &str, call_type: &str, code: &str) -> u64 {
     let name = format!("grpc_{counter}_total{{");
@@ -450,6 +541,15 @@ impl TestServer {
 
     /// A server whose ports have `tls`, and check the tokens of the calls as `auth` says.
     async fn start_with(tls: TlsOptions, auth: AuthOptions) -> Self {
+        Self::start_on(GrpcPortConfig {
+            bind_address: "127.0.0.1:0".to_owned(),
+            tls,
+            auth,
+        })
+        .await
+    }
+
+    async fn start_on(port: GrpcPortConfig) -> Self {
         let files = TempDir::new("ports");
         let mut config = Config::default();
         config.server.cores = 1;
@@ -457,11 +557,6 @@ impl TestServer {
         config.storage.database.dir = files.0.join("db");
         config.feature_flags.authority_validation = Some(false);
         config.fill_defaults();
-        let port = GrpcPortConfig {
-            bind_address: "127.0.0.1:0".to_owned(),
-            tls,
-            auth,
-        };
         let port = GrpcServer::new("test", &port).await.unwrap();
         let (health, calls) = (ServerBridge::new(), ServerBridge::new());
         let factory = ReplicationProviderFactory::default();
@@ -480,7 +575,10 @@ impl TestServer {
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
-        assert!(format!("{:?}", public.0).starts_with("GrpcServer { address: 127.0.0.1:"));
+        assert!(
+            format!("{:?}", public.0)
+                .starts_with(&format!("GrpcServer {{ address: {}", public.0.address))
+        );
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
         let ((data, _), ctl) = (data.bootstrap(), ctl.bootstrap());

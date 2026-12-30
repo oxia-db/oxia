@@ -379,11 +379,11 @@ impl Calls {
             ..self.0.clone()
         };
         let started = Rc::new(Notify::new());
-        let layer = Started(Rc::clone(&started));
+        let interceptor = Started(Rc::clone(&started));
         let server = LocalServer::start(|mut server| {
             server
                 .add_service(OxiaClientServer::new(service))
-                .layer(layer)
+                .interceptor(interceptor)
         });
         let server = server.await;
         let mut sent = HeaderMap::new();
