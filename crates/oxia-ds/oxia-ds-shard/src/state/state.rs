@@ -22,7 +22,7 @@
 //! | `append_entries` ([`follow`]) | refused: a snapshot first | `Follower` | the next stream | `Follower` |
 //! | `install_snapshot` ([`swap`](crate::state::follower::snapshot::swap)) | `Follower` | `Follower` | `Follower`, but not while a stream is open | refused once whole |
 //! | `add_follower`, `remove_observer`, `freeze` | refused | refused | refused | the same `Leader` |
-//! | `delete` | gone | gone | gone | gone |
+//! | `delete` | gone: a `NotMember` without files | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
 //! `delete`, which takes any that isn't earlier. Where there is more than one reason to refuse a change, the order
@@ -53,7 +53,7 @@ use crate::state::notmember::NotMember;
 use crate::transport::ReplicationProvider;
 use crate::{FencedHead, Shard};
 
-/// A shard whose files are open, in the role that it has in its term. Each state takes the calls that change
+/// A shard in the role that it has in its term, or without one, as it starts. Each state takes the calls that change
 /// the shard: those that it doesn't take, it refuses, and stays as it is.
 #[enum_dispatch(
     ShardRole,
@@ -65,6 +65,7 @@ use crate::{FencedHead, Shard};
     ShardLifecycle<F>
 )]
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    /// It has no term, or its files aren't open: a change opens them before it calls the state.
     NotMember(NotMember<F, R>),
     /// Its term has no leader yet, as far as this member knows.
     Fenced(Fenced<F, R>),

@@ -30,21 +30,24 @@ use crate::{
     ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
 
-/// A shard that has no term yet: a leader called this member before the coordinator did, or the member lost
-/// its files. Nothing works on them, and only a new term, a snapshot or its deletion changes it.
+/// A shard that has no term, as far as anyone knows: nobody has opened its files yet, or they closed, or they have
+/// none. That is so if a leader called this member before the coordinator did, or if the member lost its files.
+/// Nothing works on them, and only a new term, a snapshot or its deletion changes it.
 pub(crate) struct NotMember<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shard: Shard<F, R>,
-    log: Log,
-    /// None once it has closed.
+    /// The shard, with its log, if a change opened its files: the next change opens them otherwise.
+    open: Option<(Shard<F, R>, Log)>,
+    /// None without files, and once it has closed.
     storage: Cell<Option<Storage<F>>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> NotMember<F, R> {
-    pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>) -> Self {
+    /// The one of a shard whose files are open, with its storage, or are not.
+    pub(crate) fn new(files: Option<(&Shard<F, R>, Storage<F>)>) -> Self {
+        let files = files.map(|(shard, storage)| ((shard.clone(), storage.log.clone()), storage));
+        let (open, storage) = files.unzip();
         NotMember {
-            shard: shard.clone(),
-            log: storage.log.clone(),
-            storage: Cell::new(Some(storage)),
+            open,
+            storage: Cell::new(storage),
         }
     }
 }
@@ -60,8 +63,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for No
         INVALID_TERM
     }
 
+    fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     fn log(&self) -> &Log {
-        &self.log
+        let open = self.open.as_ref();
+        &open.expect("a change opens the files first").1
     }
 
     async fn close(&self) -> Result<Storage<F>, ShardError> {
@@ -80,12 +88,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMemb
         term: Option<i64>,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
-        fence(&self.shard, self.close().await?, term, config.as_ref()).await
+        let (shard, _) = self.open.as_ref().ok_or(ShardError::NotMember)?;
+        let term = check_new_term(shard, INVALID_TERM, term, config.as_ref())?;
+        fence(shard, self.close().await?, term, config.as_ref()).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        Ok(ShardStatus::of_member(self.role(), INVALID_TERM, &self.log))
+        let (_, log) = self.open.as_ref().ok_or(ShardError::NotMember)?;
+        Ok(ShardStatus::of_member(self.role(), INVALID_TERM, log))
     }
 }
 
