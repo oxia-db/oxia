@@ -353,24 +353,20 @@ async fn test_follower_controller_rejects_truncate_and_snapshot_while_replicatin
     .await;
 }
 
-/// A leader that is gone once its last chunk is there gets no answer. The shard has the snapshot, and
-/// follows: it takes another one, or a stream.
+/// A shard has the snapshot of a leader that is gone once its last chunk is there, and follows: it takes
+/// another one, or a stream.
 #[compio::test]
-async fn test_follower_controller_install_snapshot_fails_when_response_fails() {
+async fn test_follower_controller_install_snapshot_without_its_leader() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
-        let (caller, (requests, replies), sender) = env.send_snapshot(&chunks);
+        let (caller, requests, sender) = env.send_snapshot(&chunks);
         sender.await.unwrap();
         drop(caller);
 
-        let err = install(&fc, 1, None, requests, replies).await.unwrap_err();
-        let context = "failed to send snapshot response";
-        assert!(
-            matches!(&err, ShardError::ChangeFailed { context: c, .. } if c == context),
-            "{err}"
-        );
+        let installed = install(&fc, 1, None, requests).await.unwrap();
+        assert_eq!(installed, Some(99));
         assert_eq!(fc.settled_role().await, Role::Follower);
         assert_eq!(fc.applied_offset().await, 99);
         fc.close().await;
@@ -388,8 +384,8 @@ async fn test_follower_controller_install_snapshot_refuses_a_chunk_of_another_te
             new_term(&fc, 1).await.unwrap();
             let mut chunks = env.snapshot_chunks(1).await;
             chunks[0].term = term;
-            let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let err = install(&fc, 1, None, requests, replies).await.unwrap_err();
+            let (_caller, requests, _sender) = env.send_snapshot(&chunks);
+            let err = install(&fc, 1, None, requests).await.unwrap_err();
             assert!(
                 matches!(err, ShardError::TermInvalid { term: t, current: 1 } if t == term),
                 "{err}"
