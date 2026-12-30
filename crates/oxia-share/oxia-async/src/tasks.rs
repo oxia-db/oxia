@@ -90,7 +90,8 @@ impl Tasks {
     }
 
     /// `work`, which runs where it is awaited, on no task of its own. [`close`](Self::close) waits for
-    /// it as for a task, from this call until it ends or is dropped.
+    /// it as for a task, from this call until what this returns is dropped. To await it does that as it
+    /// ends, but not by reference: it then counts until its owner drops it.
     ///
     /// The context doesn't cut it, but to drop it does: whoever awaits it goes on to its end. It is boxed, as a task
     /// is, so that whoever awaits it needs no room for it.
