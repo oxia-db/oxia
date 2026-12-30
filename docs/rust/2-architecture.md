@@ -232,6 +232,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | The tracker's mutex and condition | Plain fields of the quorum, the last entry that each member holds. Each vote counts them, and moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
+| The goroutine that trims the log | A task of the log, which tells fanwal how far it may trim (§4). |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock, and the goroutine that expires the sessions | None: the calls change the live sessions directly, on the thread of the shard, and one task expires them (§3.3). |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
@@ -272,7 +273,9 @@ a stream.
 
 **Who opens the files closes and deletes them**: the shard. It opens its `Storage`, which is the log, the database,
 and what is committed, and passes it from one state to the next. So a deletion is the shard's too, the same in every
-state.
+state. It removes the database only once the log is gone, where Go removes it all the same: the next call opens what
+a failure leaves, and a log without the database that has the entries before it would take those of a leader, and
+never apply one.
 
 **A state changes the shard itself.** It looks first whether it takes the call, and to refuse it is to return:
 nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its `Storage`
@@ -587,8 +590,9 @@ It refuses the snapshot if
 - if its last entry is of the term, or if it has followed the leader of the term, also if the coordinator has fenced
   it again in that term since: the leader sends the entries of earlier terms too, so their term doesn't tell;
 - if it has applied all that it has, as after a snapshot of an earlier leader, whose log is empty: what is applied is
-  committed, so each later leader has it. A new one may not know yet that it is committed, and then sends a snapshot
-  that ends before it.
+  committed, so each later leader has it. A new one may not know yet that it is committed. A Go leader then sends a
+  snapshot that ends before it, which the election waits for. One here goes by the end of its log, and sends the
+  entries after what the member has (`Quorum::agree`).
 
 It answers the offset of the snapshot, as if it had installed it. The leader sends the entries after the snapshot
 again, and gets the acks for them, which a majority can need: the leader may have lost those that it got, or have only
@@ -637,7 +641,7 @@ open: once it is closed, the cursors end, and it only tells how far it went.
 |---|---|---|---|
 | `durable_offset` | On this server's disk. | The log. | The senders, and the quorum: it is this server's vote. |
 | The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and a worker of a stream hears it from the leader. | The worker that applies. A sender passes it on to its member. |
-| `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
+| `applied_offset` | In the database. | The worker that applies. | No one. The log never trims past it. |
 
 The one that a follower hears from its leader can be past what the follower holds. `CommitOffset` keeps that
 one too, from one state to the next, and a fenced member reports it, so that the next leader truncates nothing
@@ -662,12 +666,19 @@ that is committed.
   `previous_entry_crc`. The worker reads the committed entries with a cursor too,
   applies them, then moves the applied offset. fanwal serves the last entries from its
   buffer, so the follower needs no copy of its own (Go's `appendedEntries`).
-- **Trimming.** fanwal removes a sealed segment once the applied offset passes its
-  last entry, after the shard flushes its database (`before_trim`): the database
-  keeps no log of its own, so the entries leave the log only once their writes are on
-  disk. A flush that fails skips the trim, which fanwal tries again later. There is
-  no retention by time: `storage.wal.retention` is ignored, with a warning, and a
-  follower further behind than the log gets a snapshot.
+- **Trimming.** The log keeps its entries for `storage.wal.retention`, an hour by default,
+  as in Go. So a member that was away for less goes on from them. Without that, it would
+  need a snapshot of the whole database as soon as the leader has filled a segment, and
+  another one if the clients fill the next while the first is sent. A task of the log
+  (`LogTrimmer`) looks for the last entry that is past the retention, by a binary search on
+  the times that the leaders gave the entries: every 10 minutes, as Go's, or more often if
+  the retention is shorter. It goes no further than the applied offset. fanwal then
+  removes the sealed segments up to there, after the shard flushes its database
+  (`before_trim`): the database keeps no log of its own, so the entries leave the log only
+  once their writes are on disk. A flush that fails skips the trim, which fanwal tries
+  again once more entries are past the retention, or the next segment is full. The task
+  lasts as long as the log is open, across the states of the shard: a follower gets a new
+  one with each stream of its leader, which would start the wait over.
 - **Snapshots.** One that takes the place of the database makes the log void (§3.4): a
   new one starts, empty. The first entry after the snapshot starts it at its offset
   (`reset`), chained after the CRC the leader sends.
@@ -687,7 +698,9 @@ that is committed.
 - **One log per shard, as today.**
 
 **Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
-removes files.
+removes files. With fanwal 0.9, on Linux, a trim removes 60 segments in 6 ms, in which the
+log appends nothing. A log keeps a file open for each segment, and takes about 0.5 ms to
+open for each.
 
 ## 5. The database
 
@@ -757,6 +770,14 @@ and the database makes sure of it itself, whoever has it.
 there, durable and in their order, until the worker takes the next one. And an entry
 that fails to apply must hold back those after it, which through a channel would be on
 their way already.
+
+**A store that takes no change any more ends the server.** The next flush makes up for one
+that failed, unless it is the store's MANIFEST that failed: roble then refuses every change
+until the store opens again. Nothing opens it while the shard has its files open, and they
+stay open from one state to the next (§3.2): a leader would go on until its memtables are
+full, and then answer no write, while it still says that it leads. So the next flush of
+such a store panics (`kvstore::changes`), and the store opens as the server starts again.
+Go's server panics too, as soon as the MANIFEST fails: Pebble calls `Fatalf`.
 
 **The old notifications** are trimmed every tenth of their retention, within 500 ms and
 5 minutes, as in Go. The database says when the next trim is due, and its owner runs it,

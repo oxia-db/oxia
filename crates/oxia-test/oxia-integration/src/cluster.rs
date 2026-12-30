@@ -109,6 +109,19 @@ impl Cluster {
         }
     }
 
+    /// A cluster as [`new`](Self::new) makes, whose logs keep their entries for 10 s, and not for an hour: a member that
+    /// was away for longer needs a snapshot, once the leader has filled a segment.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn with_short_retention(servers: usize, cores: NonZeroUsize) -> Cluster {
+        Cluster::with_config(servers, cores, |config| {
+            config.storage.wal.retention = "10s".parse().expect("it is a duration");
+        })
+    }
+
     /// A cluster for the real [`Coordinators`](crate::Coordinators): `servers` stopped servers of one core each, whose
     /// logs have segments of 1 MiB, and not 64.
     ///

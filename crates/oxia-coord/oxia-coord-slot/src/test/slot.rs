@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -93,6 +93,42 @@ async fn test_the_ports_have_their_tls_and_authentication() {
     for client in &without_tls {
         let refused = check_health(client, "").await.unwrap_err();
         assert_eq!(refused.code(), Code::Unavailable);
+    }
+    coordinator.close().await.unwrap();
+}
+
+/// Both ports keep a client whose TLS handshake is slow, for longer than the 10 s that grpc-compio gives
+/// it by default.
+#[compio::test]
+async fn test_the_ports_wait_for_a_slow_tls_handshake() {
+    let fixture = Fixture::new();
+    let dir = TempDir::new("coordinator-slot-handshake");
+    let mut config = fixture.config();
+    config.server.public.tls = dir.key_pair("public");
+    config.server.internal.tls = dir.key_pair("internal");
+    let ports = [&config.server.public, &config.server.internal];
+    let addresses = ports.map(|port| port.bind_address.clone());
+    let store = fixture.store.clone();
+    let coordinator = boot(config, |ctx, config| {
+        serve(
+            ctx,
+            config,
+            move |_, config| Ok(MemoryProvider::new(&store, &config.name)),
+            |_| FakeDataServers::default(),
+        )
+    })
+    .await;
+
+    let clients = addresses.map(|address| {
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"\x16\x03\x01").unwrap();
+        client.set_nonblocking(true).unwrap();
+        client
+    });
+    oxia_rt::sleep(Duration::from_secs(11)).await;
+    for mut client in clients {
+        let read = client.read(&mut [0]).map_err(|error| error.kind());
+        assert_eq!(read, Err(ErrorKind::WouldBlock));
     }
     coordinator.close().await.unwrap();
 }

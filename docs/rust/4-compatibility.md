@@ -86,9 +86,12 @@ stops the server, which logs it. Where it differs:
   as in Go. But once the server has started, a program that binds the port with
   `SO_REUSEPORT`, as the same user on Linux, can take some of its connections, where
   Go's socket refuses the bind.
-- The port is a number: Go takes the name of a service too, such as `http`, and a sign.
-  An IPv6 address with a zone isn't taken.
-- grpc-go's 120 s cover the client's first frame too, its SETTINGS.
+- The port is a number: Go takes the name of a service too, such as `http`.
+- grpc-go's 120 s are one limit for the TLS handshake and the start of HTTP/2, the client's
+  preface and its first frame. Here each of the two has 120 s.
+- A data server closes a connection whose client sends nothing for the first 5 s, where Go
+  waits for the 120 s: grpc-compio looks at the first bytes for a client that asks for a
+  slot, before any TLS.
 - An accept that fails because its client aborted the connection is retried after 5 ms
   too, where Go retries it at once.
 
@@ -153,7 +156,11 @@ with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, a
 call without a deadline gets 30 s. A channel watches its server's health
 (`Health/Watch`), where Go's pool pings it every 10 s: the calls fail with
 `UNAVAILABLE` while the server says that it doesn't serve, and go again once it does. A
-server that answers `UNIMPLEMENTED` counts as healthy. Once its connection breaks, the
+server that answers `UNIMPLEMENTED` counts as healthy. The watch and the pings don't find a
+connection that a proxy keeps open, and answers the pings of, once the server it led to is
+gone. So the pool also calls `Health/Check` every 10 s, and drops a connection after three
+calls in a row that fail, as Go's does, 40 s at most after it stopped answering: the calls
+left on it end with `CANCELLED`, and the next one dials again. Once its connection breaks, the
 channel dials again on its own, 100 ms after a dial that failed at first and 1 s at most,
 where gRPC's own backoff grows to 120 s. As the Go data server's pools, the
 Rust ones send no token, nor does the watch, which a port that requires one refuses. The
@@ -372,7 +379,7 @@ integers are 32 bits, big-endian.
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
 | Installing a snapshot | Once the snapshot is in the place of the store (§2.3), the log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
 | Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
-| Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
+| Trimming | Once all the entries of the oldest sealed segment are past `storage.wal.retention`, and in the database, the database is flushed, then the segment is deleted. |
 
 **Durability.** Every entry is acknowledged once it is on the disk:
 `storage.wal.sync` is ignored, with a warning. The Go log maps its segments in memory
@@ -612,7 +619,8 @@ What the ported tests define (D5). The parts that no file or message shows:
   usual soft limit, 1,024, is too low for some hundreds of them. A server embedded in
   another process keeps the limit of its host.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
-  trimmer runs every 10 minutes. A session's timeout is the client's, refused with
+  trimmer of the log runs every 10 minutes, but as often as the retention if that is
+  shorter, which Go's doesn't. A session's timeout is the client's, refused with
   `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
 - **Configuration.** The same YAML keys and the same flags, with the same defaults
   (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
