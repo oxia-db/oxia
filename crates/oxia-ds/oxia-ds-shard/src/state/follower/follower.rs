@@ -77,14 +77,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Follower<F, R> {
         let term = db.reader().term().number;
         let ctx = shard.inner.tasks.ctx();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applier = Applier::new(shard, term, &log, commit.committed());
+        let applier = Applier::new(&shard.inner.context, term, &log, commit.committed());
         let worker = ApplyWorker::new(ctx.child_token(), applier.filter(hash_range), db);
         let follows = Rc::new(Cell::new(follows));
         let stream = match stream {
             None => FollowerStream::Idle(commit),
             Some(stream) => FollowerStream::Streaming(ReplicationReceiver::new(
                 ctx.child_token(),
-                shard.clone(),
+                Rc::clone(&shard.inner.context),
                 term,
                 log.clone(),
                 commit,
@@ -203,8 +203,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fol
         check_term(term, self.term)?;
         if self.is_streaming() {
             tracing::warn!(
-                namespace = self.shard.inner.namespace,
-                shard = self.shard.inner.id,
+                namespace = self.shard.inner.context.namespace,
+                shard = self.shard.inner.context.id,
                 term,
                 "Replacing the replication stream of the leader"
             );

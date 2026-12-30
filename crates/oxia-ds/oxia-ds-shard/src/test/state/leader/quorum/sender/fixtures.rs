@@ -185,7 +185,7 @@ impl Env {
         let tasks = Tasks::new(CancellationToken::new());
         let sender = ReplicationSender {
             ctx: tasks.ctx().clone(),
-            shard: self.shard.clone(),
+            shard: Rc::clone(&self.shard.inner.context),
             term: 1,
             log: self.reader.clone(),
             committed: self.committed.clone(),

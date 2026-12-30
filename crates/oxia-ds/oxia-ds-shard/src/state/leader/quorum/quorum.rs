@@ -35,11 +35,12 @@ use super::votes::Votes;
 use super::{Proposal, ProposalWriter};
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset};
+use crate::shard::ShardContext;
 use crate::state::CommitOffset;
 use crate::state::apply_worker::PendingWrite;
 use crate::state::leader::quorum::Committed;
 use crate::transport::ReplicationProvider;
-use crate::{LogConfig, Promise, Role, Shard};
+use crate::{LogConfig, Promise, Role};
 
 /// How many writes the quorum takes at most that aren't applied yet. Whoever makes one more waits:
 /// the clients, and the leader's own tasks as well, whose wait ends with the term at the latest.
@@ -65,7 +66,7 @@ pub(super) const MAX_APPENDS_IN_A_ROW: usize = 64;
 /// A proposal is answered by the [`ApplyWorker`](crate::state::apply_worker::ApplyWorker) of the
 /// leader, which applies its entry once it is committed. The leader has the quorum, and ends it.
 pub(crate) struct Quorum<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    pub(super) shard: Shard<F, R>,
+    pub(super) shard: Rc<ShardContext<F, R>>,
     pub(super) term: i64,
     /// The log. Nothing of the quorum is on its way there once it has [closed](Self::close).
     pub(in crate::state::leader) log: Log,
@@ -158,7 +159,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// with its writes that are durable, for the worker that applies them to finish.
     pub(crate) fn new(
         ctx: CancellationToken,
-        shard: &Shard<F, R>,
+        shard: &Rc<ShardContext<F, R>>,
         term: i64,
         log: &Log,
         commit: CommitOffset,
@@ -182,14 +183,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// step.
     pub(super) fn with_worker_held_back(
         ctx: CancellationToken,
-        shard: &Shard<F, R>,
+        shard: &Rc<ShardContext<F, R>>,
         term: i64,
         log: &Log,
         commit: CommitOffset,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, mpsc::UnboundedReceiver<PendingWrite>, Settling<F, R>) {
-        let labels = labels_for_shard(&shard.inner.namespace, shard.inner.id);
+        let labels = labels_for_shard(&shard.namespace, shard.id);
         let tasks = Tasks::new(ctx);
         let (in_flight, to_settle) = mpsc::unbounded_channel();
         let (to_apply, writes) = mpsc::unbounded_channel();
@@ -200,7 +201,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let room = Arc::new(Semaphore::new(MAX_UNAPPLIED_WRITES));
         let settling = Settling {
             ctx: tasks.ctx().clone(),
-            shard: shard.clone(),
+            shard: Rc::clone(shard),
             state: Rc::clone(&state),
             room: Arc::clone(&room),
             in_flight: to_settle,
@@ -213,13 +214,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             log: log.clone(),
             committed,
             leader_head,
-            max_entry_size: max_entry_size(&shard.inner.config.log_config),
+            max_entry_size: max_entry_size(&shard.config.log_config),
             state,
             in_flight,
             room,
             appends_in_a_row: Cell::new(0),
             tasks,
-            shard: shard.clone(),
+            shard: Rc::clone(shard),
         };
         (quorum, writes, settling)
     }
@@ -227,7 +228,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The shard whose writes it takes.
-    pub(crate) fn shard(&self) -> &Shard<F, R> {
+    pub(crate) fn shard(&self) -> &ShardContext<F, R> {
         &self.shard
     }
 
@@ -288,7 +289,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let entry = LogEntry {
             term: self.term,
             offset,
-            value: value.at(shard.inner.id, offset),
+            value: value.at(shard.id, offset),
             timestamp: oxia_rt::now_millis(),
             ..LogEntry::default()
         };
@@ -297,8 +298,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         tracing::debug!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = entry.term,
             offset = entry.offset,
             timestamp = entry.timestamp,

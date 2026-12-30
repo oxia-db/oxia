@@ -132,7 +132,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     pub fn id(&self) -> i64 {
-        self.inner.id
+        self.inner.context.id
     }
 
     /// Waits for the changes asked for before, and opens nothing. Returns whether the files of the shard are open.
@@ -171,7 +171,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if !self.settle().await {
             return None;
         }
-        let (db, log) = self.inner.files.borrow().clone()?;
+        let (db, log) = self.inner.context.files.borrow().clone()?;
         Some((db.upgrade()?, log))
     }
 

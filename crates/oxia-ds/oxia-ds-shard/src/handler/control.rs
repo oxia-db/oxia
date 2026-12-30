@@ -65,7 +65,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
             if let Err(error) = &led
                 && ctx.is_cancelled()
             {
-                let (namespace, shard) = (&shard.inner.namespace, shard.inner.id);
+                let (namespace, shard) = (&shard.inner.context.namespace, shard.inner.context.id);
                 tracing::warn!(namespace, shard, term, %error, "BecomeLeader failed");
             }
             led
@@ -80,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let state = self.current()?;
         let caller = CancellationToken::new();
         let _gone_with_the_call = caller.clone().drop_guard();
-        let (shard, term) = (self.inner.id, new_follower.term);
+        let (shard, term) = (self.inner.context.id, new_follower.term);
         let added = self.inner.tasks.run(async move {
             let added = async {
                 let _joining = state.joining(term, &caller).await?;
@@ -132,7 +132,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         let deleted = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
             let state = shard.state(None).await?;
-            let (namespace, id, current) = (&shard.inner.namespace, shard.inner.id, state.term());
+            let (namespace, id, current) = (
+                &shard.inner.context.namespace,
+                shard.inner.context.id,
+                state.term(),
+            );
             if term < current {
                 tracing::warn!(
                     namespace,

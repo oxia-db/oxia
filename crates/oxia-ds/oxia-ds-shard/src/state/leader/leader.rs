@@ -107,8 +107,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.inner.context.namespace,
+            shard = self.shard.inner.context.id,
             follower,
             term = self.term,
             ?missing,
@@ -223,8 +223,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
         self.check_leads()?;
         let head_offset = self.quorum.freeze(frozen).await?;
         tracing::info!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.inner.context.namespace,
+            shard = self.shard.inner.context.id,
             frozen,
             term,
             head_offset,

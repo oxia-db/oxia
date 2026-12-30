@@ -58,18 +58,37 @@ use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 /// closes, it refuses every call, with [`ShardError::Closed`].
 ///
 /// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
-/// changes, and the parts of its state. The shard doesn't end as they are dropped.
+/// changes, and its state, whose parts have the `ShardContext` alone. The shard doesn't end as they are dropped.
 pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
 
-/// What a shard has.
-pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
+/// What the parts of the states have of the shard, which stays the same from one state to the next: never the shard
+/// itself.
+pub(crate) struct ShardContext<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) id: i64,
-    /// The one of the call that made it, where its files are.
+    /// The one of the call that made the shard, where its files are.
     pub(crate) namespace: String,
     /// The configuration of its director.
     pub(crate) config: Rc<DirectorConfig<F, R>>,
+    /// The latency of the writes of a leader, from the proposal to the answer.
+    pub(crate) write_latency: LatencyHistogram,
+    /// The latency of the appends of a follower.
+    pub(crate) append_latency: LatencyHistogram,
+    /// The checksum of the database, once it applied a control request. In every state, as Go's
+    /// controllers: a member that diverges shows in it.
+    pub(crate) checksum: SyncGauge,
+    /// The CRC of the record of that request in the log.
+    pub(crate) wal_checksum: SyncGauge,
+    /// The database and the log since the files opened last, for the tests, which look at them in any
+    /// state.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) files: RefCell<Option<(WeakDbReader<F>, Log)>>,
+}
+
+/// What a shard has.
+pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    pub(crate) context: Rc<ShardContext<F, R>>,
     /// The changes that run, the snapshots that load beside them, and the close. The context is a child of
     /// the director's, and the parent of those of the parts: once it is cancelled, the shard is closed, or
     /// closes. It answers no call from then on: another member may lead it since, and what this one has is
@@ -85,24 +104,11 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// Its director was dropped without a close: nobody closes a state any more, so only a
     /// [`NotMember`] without files stays.
     is_abandoned: Cell<bool>,
-    /// The latency of the writes of a leader, from the proposal to the answer.
-    pub(crate) write_latency: LatencyHistogram,
-    /// The latency of the appends of a follower.
-    pub(crate) append_latency: LatencyHistogram,
-    /// The checksum of the database, once it applied a control request. In every state, as Go's
-    /// controllers: a member that diverges shows in it.
-    pub(crate) checksum: SyncGauge,
-    /// The CRC of the record of that request in the log.
-    pub(crate) wal_checksum: SyncGauge,
     /// The shards of the server that lead, where each [counts](Shard::change_state) itself, as Go's director counts
     /// them.
     leaders_count: UpDownCounter,
     /// Those that are open and don't lead: followers, as Go's controllers count them.
     followers_count: UpDownCounter,
-    /// The database and the log since the files opened last, for the tests, which look at them in any
-    /// state.
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) files: RefCell<Option<(WeakDbReader<F>, Log)>>,
 }
 
 /// The log and the database of a shard, open, with what is committed. A state takes them apart, and gives them
@@ -137,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Clone for Shard<F, R> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> fmt::Debug for Shard<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Shard")
-            .field("id", &self.inner.id)
+            .field("id", &self.inner.context.id)
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +163,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         // Without labels: the shards of the server add up
         let count = |name, description| new_up_down_counter(name, description, Unit::NONE, &[]);
         let tasks = Tasks::new(ctx);
-        let inner = ShardInner {
+        let context = Rc::new(ShardContext {
             id,
             namespace: namespace.to_owned(),
             config,
@@ -177,6 +183,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "oxia_dataserver_wal_checksum_count",
                 "The current WAL checksum value",
             ),
+            #[cfg(any(test, feature = "test-util"))]
+            files: RefCell::default(),
+        });
+        let inner = ShardInner {
+            context,
             tasks,
             leaders_count: count(
                 "oxia_server_leaders_count",
@@ -189,8 +200,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             control: Mutex::default(),
             state: RefCell::new(ShardState::new(NotMember::new(None).into())),
             is_abandoned: Cell::default(),
-            #[cfg(any(test, feature = "test-util"))]
-            files: RefCell::default(),
         };
         Shard {
             inner: Rc::new(inner),
@@ -212,7 +221,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return;
         };
         self.become_closed();
-        let id = self.inner.id;
+        let id = self.inner.context.id;
         match storage.close().await {
             Ok(()) => tracing::info!(shard = id, "Closed the shard"),
             Err(error) => tracing::error!(shard = id, %error, "Closed the shard with error"),
@@ -234,13 +243,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         if !self.inner.state.borrow().is_open() {
-            let (databases, id) = (&self.inner.config.databases, self.inner.id);
-            let removed = databases.remove_snapshots(id).await;
+            let context = &self.inner.context;
+            let removed = context.config.databases.remove_snapshots(context.id).await;
             removed.map_err(ShardError::SnapshotRemovalFailed)?;
-            let storage = self.open_storage(key_sorting).await?;
+            let storage = context.open_storage(key_sorting).await?;
             tracing::info!(
-                namespace = self.inner.namespace,
-                shard = id,
+                namespace = context.namespace,
+                shard = context.id,
                 term = storage.db.reader().term().number,
                 commit_offset = storage.commit.committed().get(),
                 "Opened the shard"
@@ -252,69 +261,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         Ok(self.inner.state.borrow().clone())
-    }
-
-    /// Opens the database, with the key sorting `key_sorting`, or with its own
-    /// without one, then its log. They stay open from one state to the next: only a snapshot, or another key
-    /// sorting, replaces them, and only a failure has them open again.
-    ///
-    /// The database opens first, and closes last: the log opens after the last entry that the database
-    /// applied, so that its recovery discards only entries past that one, and has the database flushed
-    /// before it trims.
-    pub(crate) async fn open_storage(
-        &self,
-        key_sorting: Option<Encoder>,
-    ) -> Result<Storage<F>, ShardError> {
-        let ShardInner {
-            id,
-            namespace,
-            config,
-            ..
-        } = &*self.inner;
-        let (databases, log_config) = (&config.databases, &config.log_config);
-        let remove_log = async || {
-            tracing::info!(
-                namespace,
-                shard = id,
-                "Removing the wal of the replaced database"
-            );
-            let removed = Log::remove(log_config, namespace, *id).await;
-            removed.map_err(|error| error.change_failed("failed to delete WAL"))
-        };
-        let finished = databases.finish_install(namespace, *id, remove_log);
-        finished.await?;
-        let db = databases.open(namespace, *id, key_sorting).await?;
-        let applied = WatchedOffset::at(db.reader().applied_offset());
-        let commit = CommitOffset::at(applied.get());
-        // Weak: the database closes once its last reader is dropped, and whoever still has the log keeps
-        // this with it
-        let weak = db.reader().downgrade();
-        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
-        // again from this one. Once it has closed, it has nothing left to flush
-        let flush = async move || match weak.upgrade() {
-            Some(db) => db.flush().await.map_err(io::Error::other),
-            None => Ok(()),
-        };
-        let log = Log::open(
-            log_config,
-            &config.log_buffer,
-            namespace,
-            *id,
-            &applied,
-            commit.committed(),
-            flush,
-        );
-        match log.await {
-            Ok(log) => {
-                #[cfg(any(test, feature = "test-util"))]
-                (self.inner.files).replace(Some((db.reader().downgrade(), log.clone())));
-                Ok(Storage { log, db, commit })
-            }
-            Err(error) => {
-                let _ = db.close().await;
-                Err(error)
-            }
-        }
     }
 
     /// The shard is fenced in the term that the database of `storage` recorded, or no member without one. Its
@@ -356,9 +302,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// knows the commit offset that its leaders told it, `heard`. Without files if they don't open: the next
     /// change tries again.
     pub(crate) async fn recover(&self, heard: i64) {
-        let (namespace, shard) = (&self.inner.namespace, self.inner.id);
+        let (namespace, shard) = (&self.inner.context.namespace, self.inner.context.id);
         tracing::warn!(namespace, shard, "Recovering database after a failure");
-        match self.open_storage(None).await {
+        match self.inner.context.open_storage(None).await {
             Ok(mut storage) => {
                 storage.commit.hear(heard);
                 self.become_fenced(storage);
@@ -389,7 +335,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             match &*state {
                 ShardStateInner::Leader(_) => {
                     shard.leaders_count.add(change);
-                    shard.config.leaders.add(change);
+                    shard.context.config.leaders.add(change);
                 }
                 state if state.is_open() => shard.followers_count.add(change),
                 _ => {}
@@ -407,6 +353,71 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         Ok(self.inner.state.borrow().clone())
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardContext<F, R> {
+    /// Opens the database, with the key sorting `key_sorting`, or with its own
+    /// without one, then its log. They stay open from one state to the next: only a snapshot, or another key
+    /// sorting, replaces them, and only a failure has them open again.
+    ///
+    /// The database opens first, and closes last: the log opens after the last entry that the database
+    /// applied, so that its recovery discards only entries past that one, and has the database flushed
+    /// before it trims.
+    pub(crate) async fn open_storage(
+        &self,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Storage<F>, ShardError> {
+        let ShardContext {
+            id,
+            namespace,
+            config,
+            ..
+        } = self;
+        let (databases, log_config) = (&config.databases, &config.log_config);
+        let remove_log = async || {
+            tracing::info!(
+                namespace,
+                shard = id,
+                "Removing the wal of the replaced database"
+            );
+            let removed = Log::remove(log_config, namespace, *id).await;
+            removed.map_err(|error| error.change_failed("failed to delete WAL"))
+        };
+        let finished = databases.finish_install(namespace, *id, remove_log);
+        finished.await?;
+        let db = databases.open(namespace, *id, key_sorting).await?;
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let commit = CommitOffset::at(applied.get());
+        // Weak: the database closes once its last reader is dropped, and whoever still has the log keeps
+        // this with it
+        let weak = db.reader().downgrade();
+        // The database keeps no log of its own: a crash loses what its memtables hold, which it applies
+        // again from this one. Once it has closed, it has nothing left to flush
+        let flush = async move || match weak.upgrade() {
+            Some(db) => db.flush().await.map_err(io::Error::other),
+            None => Ok(()),
+        };
+        let log = Log::open(
+            log_config,
+            &config.log_buffer,
+            namespace,
+            *id,
+            &applied,
+            commit.committed(),
+            flush,
+        );
+        match log.await {
+            Ok(log) => {
+                #[cfg(any(test, feature = "test-util"))]
+                (self.files).replace(Some((db.reader().downgrade(), log.clone())));
+                Ok(Storage { log, db, commit })
+            }
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
     }
 }
 

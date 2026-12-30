@@ -296,13 +296,13 @@ while the shard changes: they leave the state where it is. The term ends them as
 without it (§3.4).
 
 What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
-clones are the same shard: the calls, the changes and the parts of the shard hold it too, for its id,
-its namespace, its configuration, its tasks, what it shows, and its metrics.
+clones are the same shard: the calls, the changes and the state of the shard hold it too. The parts of a state
+hold only its `ShardContext`: its id, its namespace, its configuration, and its metrics.
 
 A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
 context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
 The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves
-a `NotMember` without files, which holds nothing: a leader has its quorum, which holds the shard, so the two would
+a `NotMember` without files, which holds nothing: a leader holds the shard, which has it as its state, so the two would
 keep each other for ever. The director closes its shards at the same time, each in a task of its own that goes on to
 its end: the slot drops its shutdown once its grace is over, and the close of the director as the slot stops waits for
 those that still run. A director that is dropped without its close, as by a panic, has each shard forget its state,

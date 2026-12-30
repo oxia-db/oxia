@@ -111,9 +111,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             return Err(ShardError::NotMember);
         };
         if let Some(shard) = place {
-            if namespace != shard.inner.namespace {
+            if namespace != shard.inner.context.namespace {
                 tracing::warn!(
-                    namespace = shard.inner.namespace,
+                    namespace = shard.inner.context.namespace,
                     shard = id,
                     called = namespace,
                     "The call names another namespace than the one of the shard, which it keeps"

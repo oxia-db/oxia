@@ -29,10 +29,11 @@ use super::expiry;
 use super::live::LiveSessions;
 use super::records::Records;
 use super::session::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
+use crate::Role;
 use crate::error::ShardError;
+use crate::shard::ShardContext;
 use crate::state::leader::quorum::ProposalWriter;
 use crate::transport::ReplicationProvider;
-use crate::{Role, Shard};
 
 /// The sessions of a term, as Go's `sessionManager` is to its leader.
 ///
@@ -58,7 +59,7 @@ impl Sessions {
     /// `stored` in the database of `shard` are live again, from now on.
     pub(crate) fn new<F, R, W>(
         ctx: CancellationToken,
-        shard: &Shard<F, R>,
+        shard: &Rc<ShardContext<F, R>>,
         quorum: Rc<W>,
         stored: BTreeMap<i64, StoredSession>,
     ) -> Self
@@ -67,11 +68,11 @@ impl Sessions {
         R: ReplicationProvider + 'static,
         W: ProposalWriter + 'static,
     {
-        let mut live = LiveSessions::new(&labels_for_shard(&shard.inner.namespace, shard.inner.id));
+        let mut live = LiveSessions::new(&labels_for_shard(&shard.namespace, shard.id));
         live.initialize(stored, Instant::now());
         let state = Rc::new(State {
             live: RefCell::new(live),
-            records: Records::new(shard.inner.id, quorum),
+            records: Records::new(shard.id, quorum),
             started: Notify::new(),
         });
         let tasks = Tasks::new(ctx);
