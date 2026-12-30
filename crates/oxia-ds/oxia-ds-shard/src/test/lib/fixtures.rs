@@ -20,7 +20,7 @@ use fanwal::Log as Wal;
 use futures_util::stream::LocalBoxStream;
 use futures_util::{Stream, TryStreamExt, stream};
 use oxia_async::CancellationToken;
-use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
+use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
@@ -144,7 +144,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             .tasks
             .run(async move { drop(shard.inner.control.lock().await) });
         let _ = settled.await;
-        self.inner.state.borrow().is_some()
+        self.inner.state.borrow().is_open()
     }
 
     /// Leads as the slot has it: no longer than this call lasts.
@@ -197,11 +197,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        self.inner
-            .state
-            .borrow()
-            .as_ref()
-            .map_or(INVALID_TERM, |state| state.term())
+        self.inner.state.borrow().term()
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.

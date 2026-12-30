@@ -261,13 +261,14 @@ and RPCs. The clients don't take it.
 
 **The shard decides when a call runs, and the state what it does.** Every call is a method of the shard
 (`handler/`), and each of its functions has no logic of its own: it gets the state, and makes the same call on it.
-`ShardState` has the traits of the shard, for each of its callers: the macro `enum_dispatch` passes a call on to the
-state that it is. Each state implements the calls that it takes, in its own file, and refuses the others. The
-traits refuse by default, with the role of the shard, so that only `Leader` has the calls of the clients.
+`ShardStateInner`, which a `ShardState` derefs to, has the traits of the shard, for each of its callers: the macro
+`enum_dispatch` passes a call on to the state that it is. Each state implements the calls that it takes, in its own
+file, and refuses the others. The traits refuse by default, with the role of the shard, so that only `Leader` has the
+calls of the clients.
 
 A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
-also if the caller goes away. It takes the `control`, and then has the state, for which the files open if they
-aren't open. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+also if the caller goes away. It takes the `control`, opens the files of the shard if they aren't open, and then has
+the state. What several states do for a change is in one function each, in `state/state.rs`, right under the table
 of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
 a stream.
 
@@ -282,12 +283,11 @@ nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its 
 back, still open. Whoever has that has the shard become the
 next state (`become_fenced`, `become_follower`, `become_leading`, `become_closed`), also if the change fails.
 Until then the shard keeps the one that has closed, which still tells its term and how far its log is. So
-there is always a state while the files are open, and whoever hears the answer finds the shard in the next
-one, or in a later one.
+the shard always has a state, and whoever hears the answer finds it in the next one, or in a later one.
 
 A change that panics leaves the state that has closed behind. It has nothing to give out any more, so every
 later change hears that the shard is closed: the process ends then. A
-deletion leaves no state, and cancels the context of the shard, which then takes no call: a new term
+deletion leaves a `NotMember` without files, and cancels the context of the shard, which then takes no call: a new term
 that waits behind it hears so, and the coordinator, which repeats it, gets a new member, which is empty.
 
 **What doesn't take the `control`.** The calls of the clients, and those that only a leader takes, to attach a
@@ -301,12 +301,13 @@ its namespace, its configuration, its tasks, what it shows, and its metrics.
 
 A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
 context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
-The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves no
-state: a leader has its quorum, which holds the shard, so the two would keep each other for ever. The director closes
-its shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its
-grace is over, and the close of the director as the slot stops waits for those that still run. A director that is
-dropped without its close, as by a panic, has each shard forget its state, which gives back the files and the memory.
-No part of a shard asks it for a change, or closes it: a change waits for the parts, which would wait for the change.
+The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves
+a `NotMember` without files, which holds nothing: a leader has its quorum, which holds the shard, so the two would
+keep each other for ever. The director closes its shards at the same time, each in a task of its own that goes on to
+its end: the slot drops its shutdown once its grace is over, and the close of the director as the slot stops waits for
+those that still run. A director that is dropped without its close, as by a panic, has each shard forget its state,
+which gives back the files and the memory. No part of a shard asks it for a change, or closes it: a change waits for
+the parts, which would wait for the change.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
 new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
@@ -387,15 +388,17 @@ find the ones nobody has guarded ([testing](5-testing.md) §5).
 
 ### 3.3 The states and their parts
 
-A shard whose files are open has a state: the role that it has in its term, with all
-that belongs to it. It is one of the four values of the enum `ShardState` of
-`oxia-ds-shard`. Each is a type with a module of its own in `state`, so that what only a
+A shard always has a state: the role that it has in its term, with all that belongs to
+it. It starts as `NotMember`, without files, which the first change opens. `ShardState` of
+`oxia-ds-shard` is a handle on it, whose clones are the same state: a call that has one goes
+on with it while the shard goes to the next. Behind it is one of the four values of the enum
+`ShardStateInner`. Each is a type with a module of its own in `state`, so that what only a
 leader has, for example, is all in one place. What each change does in each state is in
 `state/state.rs`, as a table.
 
 | State | When | In `state` |
 |---|---|---|
-| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. Nothing works on them. | its files alone |
+| `NotMember` | It has no term, or its files aren't open: no change came yet, a leader called this member before the coordinator did, or the member lost its files. Nothing works on them. | its files alone, if they are open |
 | `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |
 | `Follower` | It takes the entries of the leader of its term. | `follower` |
 | `Leader` | It leads its term. It alone serves the clients. | `leader` |
@@ -405,7 +408,7 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose changes have its state in turn, one of:
-   ├─ NotMember   the Log and the database
+   ├─ NotMember   the Log and the database, if they are open
    ├─ Fenced      the worker
    ├─ Follower    the worker, and the ReplicationReceiver of a stream, which appends to the Log
    └─ Leader      the worker, Quorum, which appends to the Log and has a ReplicationSender for each

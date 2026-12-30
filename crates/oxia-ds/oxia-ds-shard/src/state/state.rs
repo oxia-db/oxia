@@ -22,7 +22,7 @@
 //! | `append_entries` ([`follow`]) | refused: a snapshot first | `Follower` | the next stream | `Follower` |
 //! | `install_snapshot` ([`swap`](crate::state::follower::snapshot::swap)) | `Follower` | `Follower` | `Follower`, but not while a stream is open | refused once whole |
 //! | `add_follower`, `remove_observer`, `freeze` | refused | refused | refused | the same `Leader` |
-//! | `delete` | gone | gone | gone | gone |
+//! | `delete` | gone: a `NotMember` without files | gone | gone | gone |
 //!
 //! Each needs `t` to be the term of the shard, but for `new_term`, which takes a later one too, and for
 //! `delete`, which takes any that isn't earlier. Where there is more than one reason to refuse a change, the order
@@ -34,6 +34,9 @@
 //! A state changes the shard itself: it closes, which gives it the [`Storage`](crate::shard::Storage), and whoever
 //! has that has the shard [become](crate::Shard::become_fenced) the next state, also if the change fails. Until
 //! then the others still see the one that has closed, which tells its term and how far its log is.
+
+use std::ops::Deref;
+use std::rc::Rc;
 
 use buffa::EnumValue;
 use enum_dispatch::enum_dispatch;
@@ -53,7 +56,41 @@ use crate::state::notmember::NotMember;
 use crate::transport::ReplicationProvider;
 use crate::{FencedHead, Shard};
 
-/// A shard whose files are open, in the role that it has in its term. Each state takes the calls that change
+/// The state of a shard: a handle, whose clones are the same state, as those of a [`Shard`] are the same shard.
+/// Whoever has a clone goes on with that state while the shard goes to the next one.
+pub(crate) struct ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    inner: Rc<ShardStateInner<F, R>>,
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardState<F, R> {
+    pub(crate) fn new(inner: ShardStateInner<F, R>) -> Self {
+        let inner = Rc::new(inner);
+        ShardState { inner }
+    }
+
+    /// Whether the shard hasn't changed between the two: another state of the same role and term isn't this one.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Clone for ShardState<F, R> {
+    fn clone(&self) -> Self {
+        let inner = Rc::clone(&self.inner);
+        ShardState { inner }
+    }
+}
+
+/// The calls of the state are those of the role that it is.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> Deref for ShardState<F, R> {
+    type Target = ShardStateInner<F, R>;
+
+    fn deref(&self) -> &ShardStateInner<F, R> {
+        &self.inner
+    }
+}
+
+/// A shard in the role that it has in its term, or without one, as it starts. Each state takes the calls that change
 /// the shard: those that it doesn't take, it refuses, and stays as it is.
 #[enum_dispatch(
     ShardRole,
@@ -64,7 +101,8 @@ use crate::{FencedHead, Shard};
     ShardReplication,
     ShardLifecycle<F>
 )]
-pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationProvider + 'static> {
+pub(crate) enum ShardStateInner<F: Fs + 'static, R: ReplicationProvider + 'static> {
+    /// It has no term, or its files aren't open: a change opens them before it calls the state.
     NotMember(NotMember<F, R>),
     /// Its term has no leader yet, as far as this member knows.
     Fenced(Fenced<F, R>),

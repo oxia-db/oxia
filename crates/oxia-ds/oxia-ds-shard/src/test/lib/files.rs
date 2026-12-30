@@ -34,10 +34,10 @@ use crate::log::tests::{
 };
 use crate::shard::Storage;
 use crate::state::CommitOffset;
-use crate::state::ShardState;
 use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
+use crate::state::{ShardState, ShardStateInner};
 use crate::tests::new_shard;
 use crate::transport::ReplicationProvider;
 use crate::transport::tests::FakeReplicationProvider;
@@ -143,14 +143,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 }
 
 /// A state that leads.
-pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(Rc<ShardState<F, R>>);
+pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(ShardState<F, R>);
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Deref for Leading<F, R> {
     type Target = Leader<F, R>;
 
     fn deref(&self) -> &Leader<F, R> {
         match &*self.0 {
-            ShardState::Leader(leader) => leader,
+            ShardStateInner::Leader(leader) => leader,
             _ => unreachable!("it was checked"),
         }
     }

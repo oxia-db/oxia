@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::state::ShardState;
+use crate::state::ShardStateInner;
 use crate::tests::files::close_files;
 use buffa::Message;
 use oxia_ds_db::kvstore::tests::kv_metric;
@@ -78,7 +78,7 @@ async fn test_follower_stop_drops_its_handles_on_the_database() {
         leader.send(append.encode_to_vec()).await;
         assert!(leader.next().await.is_some(), "no ack");
         let state = shard.state(None).await.unwrap();
-        assert!(matches!(&*state, ShardState::Follower(f) if f.is_streaming()));
+        assert!(matches!(&*state, ShardStateInner::Follower(f) if f.is_streaming()));
         let db = format!("{:?}", shard.db().await.unwrap());
         assert_eq!(db, "DbReader { handles: 3, .. }", "with this one");
 
