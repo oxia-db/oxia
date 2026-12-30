@@ -23,6 +23,7 @@ use oxia_stream::LocalClient;
 
 use crate::director::tests::simulate;
 use crate::error::ShardError;
+use crate::tests::called;
 use crate::{Role, ShardControl, ShardReplication};
 
 /// A new term that the shard refuses, and one that is repeated, as its answer was lost, end no stream
@@ -33,8 +34,8 @@ async fn a_term_that_does_not_rise_ends_no_stream() {
         simulate(async |env| {
             let sd = env.shard(1);
             sd.new_term(Some(2), None).await.unwrap();
-            let mut fencing = pin!(sd.new_term(Some(term), None));
-            assert!(poll_now(fencing.as_mut()).is_pending());
+            let mut fencing = called(&sd, async move |sd| sd.new_term(Some(term), None).await);
+            assert!(poll_now(&mut fencing).is_pending());
             let (_leader, requests, replies) = LocalClient::open(1);
             let stream = sd.append_until_end(2, None, requests, replies);
             let mut stream = pin!(stream);
@@ -58,10 +59,10 @@ async fn the_coordinator_waits_for_a_leader_that_came_before() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(2), None).await.unwrap();
-        let mut truncating = pin!(sd.truncate(2, INVALID_OFFSET));
-        assert!(poll_now(truncating.as_mut()).is_pending());
-        let mut fencing = pin!(sd.new_term(Some(2), None));
-        assert!(poll_now(fencing.as_mut()).is_pending());
+        let mut truncating = called(&sd, async |sd| sd.truncate(2, INVALID_OFFSET).await);
+        assert!(poll_now(&mut truncating).is_pending());
+        let mut fencing = called(&sd, async |sd| sd.new_term(Some(2), None).await);
+        assert!(poll_now(&mut fencing).is_pending());
         fencing.await.unwrap();
         truncating.await.unwrap();
         assert_eq!(
@@ -80,12 +81,12 @@ async fn the_change_that_opens_the_files_hears_why_they_do_not_open() {
     simulate(async |env| {
         let sd = env.shard(1);
         env.fs.fail_at(1);
-        let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
-        assert!(poll_now(truncating.as_mut()).is_pending());
+        let mut truncating = called(&sd, async |sd| sd.truncate(1, INVALID_OFFSET).await);
+        assert!(poll_now(&mut truncating).is_pending());
         // The open is under way
         oxia_rt::yield_now().await;
-        let mut fencing = pin!(sd.new_term(Some(1), None));
-        assert!(poll_now(fencing.as_mut()).is_pending());
+        let mut fencing = called(&sd, async |sd| sd.new_term(Some(1), None).await);
+        assert!(poll_now(&mut fencing).is_pending());
         let err = truncating.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         fencing.await.unwrap();
@@ -101,12 +102,12 @@ async fn a_change_has_its_turn_before_a_later_term_that_fails() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.new_term(Some(1), None).await.unwrap();
-        let mut truncating = pin!(sd.truncate(1, INVALID_OFFSET));
-        assert!(poll_now(truncating.as_mut()).is_pending());
-        let mut fencing = pin!(sd.new_term(Some(2), None));
+        let mut truncating = called(&sd, async |sd| sd.truncate(1, INVALID_OFFSET).await);
+        assert!(poll_now(&mut truncating).is_pending());
+        let mut fencing = called(&sd, async |sd| sd.new_term(Some(2), None).await);
         // Nothing of the truncation of an empty log needs this disk
         env.fs.fail_at(1);
-        assert!(poll_now(fencing.as_mut()).is_pending());
+        assert!(poll_now(&mut fencing).is_pending());
         assert_eq!(truncating.await.unwrap(), INVALID_OFFSET);
         let err = fencing.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");

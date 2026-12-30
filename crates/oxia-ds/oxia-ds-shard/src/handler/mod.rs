@@ -22,8 +22,8 @@
 //! | [`ShardControl`](crate::ShardControl) (`control`) | the coordinator | in turn, if it changes the shard |
 //! | [`ShardReplication`](crate::ShardReplication) (`replication`) | a leader on another server | in turn |
 //!
-//! A call that changes the shard runs in a task of the shard, which goes on to its end also if the caller goes
-//! away. It takes the `control`, which orders the changes, then calls the [state](crate::Shard::state) of the
+//! A call that changes the shard runs on the task of its caller, who has it go on to its end, and the shard
+//! tracks it. It takes the `control`, which orders the changes, then calls the [state](crate::Shard::state) of the
 //! shard, for which the files open if they aren't open. That returns the next one, which the shard
 //! [goes on](crate::Shard::change_state) with. A direct call doesn't wait: it goes to the state that the shard
 //! has [now](crate::Shard::current), and goes on with that while the shard changes. So do the calls of the

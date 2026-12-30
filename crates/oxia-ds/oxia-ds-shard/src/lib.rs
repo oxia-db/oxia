@@ -268,6 +268,8 @@ pub trait ShardSession: ShardRole {
 /// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and
 /// roles. The leader alone takes [`add_follower`](Self::add_follower),
 /// [`remove_observer`](Self::remove_observer) and [`freeze`](Self::freeze).
+///
+/// Whoever calls it doesn't drop a call that it has begun, which would cut a change of the shard halfway.
 pub trait ShardControl: ShardRole {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
@@ -389,6 +391,8 @@ pub trait ShardControl: ShardRole {
 ///
 /// It is what a follower takes from its leader. What a leader calls its followers with is a
 /// [`ReplicationProvider`].
+///
+/// Nor does whoever calls it drop a call that it has begun, as those of [`ShardControl`].
 pub trait ShardReplication {
     /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
     /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader
