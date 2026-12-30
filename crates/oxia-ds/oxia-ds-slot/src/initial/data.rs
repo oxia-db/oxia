@@ -55,24 +55,26 @@ pub struct LeadShards {
     pub(crate) reply: oneshot::Sender<Result<(), SlotError>>,
 }
 
-/// Handles `message` on the slot of `director`, until `ctx`, that of its tasks, is cancelled.
+/// Handles `message` on the slot of `director`. Once `ctx`, that of the tasks of the slot, is
+/// cancelled, no other shard starts to lead.
 pub(crate) async fn handle_lead_shards(
     ctx: &CancellationToken,
     director: &impl ShardDirector,
     message: LeadShards,
 ) {
-    let leading = lead_shards(director, message.shards, message.initial_shards);
-    // A start that is cancelled doesn't wait for the shards that still open: the stop of the slot
-    // closes them
-    if let Some(led) = ctx.run_until_cancelled(leading).await {
+    let led = lead_shards(ctx, director, message.shards, message.initial_shards).await;
+    // A start that is cancelled gets no answer: whoever stopped the slot says why
+    if !ctx.is_cancelled() {
         // The ctl slot may have stopped
         let _ = message.reply.send(led);
     }
 }
 
 /// Leads `shards`, of the `initial_shards` of the server, on the slot of `director`, in their order,
-/// each in a new term, as Go's `initializeShards`, until one fails.
+/// each in a new term, as Go's `initializeShards`, until one fails, or `ctx` is cancelled. The change
+/// that runs then goes on to its end: one that is cut leaves the files of its shard open.
 async fn lead_shards(
+    ctx: &CancellationToken,
     director: &impl ShardDirector,
     shards: Vec<i64>,
     initial_shards: InitialShards,
@@ -83,7 +85,10 @@ async fn lead_shards(
         features: Vec::new(),
     };
     for shard in shards {
-        let led = lead_shard(director, shard, &config).await;
+        if ctx.is_cancelled() {
+            return Err(SlotError::ServerClosing);
+        }
+        let led = lead_shard(ctx, director, shard, &config).await;
         led.map_err(|error| SlotError::LeadershipFailed {
             shard,
             source: error.into(),
@@ -95,6 +100,7 @@ async fn lead_shards(
 /// The term is the one after the shard's, with a replication factor of one and
 /// the features of [`FEATURES`].
 async fn lead_shard(
+    ctx: &CancellationToken,
     director: &impl ShardDirector,
     shard: i64,
     config: &NewTermConfig,
@@ -108,6 +114,5 @@ async fn lead_shard(
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    let ctx = CancellationToken::new();
-    shard.become_leader(&ctx, leadership).await
+    shard.become_leader(ctx, leadership).await
 }

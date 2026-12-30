@@ -104,6 +104,23 @@ async fn a_task_that_panics_as_it_runs_gives_nothing() {
     tasks.close().await;
 }
 
+/// The close waits for work that runs on the task of its caller, and doesn't cut it. It waits no more
+/// for work that is dropped.
+#[compio::test]
+async fn a_close_waits_for_the_work_that_is_tracked() {
+    let tasks = Rc::new(Tasks::new(CancellationToken::new()));
+    let (work, dropped) = (tasks.track(async { 5 }), tasks.track(async {}));
+    let closing = oxia_rt::spawn({
+        let tasks = Rc::clone(&tasks);
+        async move { tasks.close().await }
+    });
+    drop(dropped);
+    oxia_rt::sleep(Duration::from_millis(1)).await;
+    assert!(tasks.is_closing() && !closing.is_finished());
+    assert_eq!(work.await, 5);
+    closing.await.unwrap();
+}
+
 #[compio::test]
 async fn tasks_are_closing_once_their_context_ends() {
     let closed = Tasks::new(CancellationToken::new());
