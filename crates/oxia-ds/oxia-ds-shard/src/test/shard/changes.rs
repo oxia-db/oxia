@@ -337,15 +337,15 @@ async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
         let stream = || LocalClient::open(1);
         let (_first, requests, replies) = stream();
         let replicated = lc.append_until_end(1, None, requests, replies).await;
-        let (_second, requests, replies) = stream();
-        let installed = lc.install_snapshot(1, None, requests, replies).await;
+        let (_second, requests, _) = stream();
+        let installed = lc.install_snapshot(1, None, requests).await;
         for refused in [
             lc.open(None).await.map(drop),
             lc.new_term(Some(1), None).await.map(drop),
             lc.lead(become_leader_request(1, 1, &[])).await,
             lc.truncate(1, 0).await.map(drop),
             replicated,
-            installed,
+            installed.map(drop),
             lc.delete(1).await,
         ] {
             let err = refused.unwrap_err();
