@@ -19,7 +19,6 @@
 
 use std::convert::Infallible;
 use std::future::pending;
-use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -250,33 +249,27 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         Ok(Response::new(response.encode_to_bytes()))
     }
 
-    /// The shard is deleted, and its slot forgets it before the answer. Both go on to their end if the
-    /// coordinator gives up on the call: in between, the slot would keep a shard that refuses every
-    /// call.
+    /// The shard is deleted, and its slot forgets it before the answer.
     async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
-        let (slot_ctx, request) = (self.slot_ctx.clone(), request.into_inner());
-        let tasks = Rc::clone(&slot_ctx.local().tasks);
-        let deleted = tasks.run(async move {
-            let request = request.reborrow();
-            let namespace = String::from_utf8_lossy(request.namespace);
-            let (shard, term) = (request.shard, request.term);
-            let deleted = async {
-                let director = &slot_ctx.local().director;
-                let shard = director.get_or_create(shard, &namespace)?;
-                shard.delete(term).await
-            };
-            deleted
-                .await
-                .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
-            // The ctl slot hears of it first, for its count: the call that makes the shard again may ask
-            // it, which counts the shard again. This fails only once it has stopped, and so the server
-            let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-            let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
-            slot_ctx.local().director.remove(shard);
-            Ok(DeleteShardResponse::default().encode_to_bytes())
-        });
-        let panicked = || Status::internal("the shard ended the call without a status");
-        deleted.await.ok_or_else(panicked)?.map(Response::new)
+        let request = request.get_ref().reborrow();
+        let namespace = String::from_utf8_lossy(request.namespace);
+        let (shard, term) = (request.shard, request.term);
+        let deleted = async {
+            let director = &self.slot_ctx.local().director;
+            let shard = director.get_or_create(shard, &namespace)?;
+            shard.delete(term).await
+        };
+        deleted
+            .await
+            .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
+        // The ctl slot hears of it first, for its count: the call that makes the shard again may ask
+        // it, which counts the shard again. This fails only once it has stopped, and so the server
+        let ctl = self.slot_ctx.bridge().mailbox(CTL_SLOT);
+        let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
+        self.slot_ctx.local().director.remove(shard);
+        Ok(Response::new(
+            DeleteShardResponse::default().encode_to_bytes(),
+        ))
     }
 
     /// The status of the shard, whatever its role.
