@@ -476,18 +476,14 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
     /// The term, or [`INVALID_TERM`](oxia_ds_db::INVALID_TERM). It tells it also once it has closed.
     fn term(&self) -> i64;
 
-    /// Whether the shard has its files open, or a change that had them panicked. Only a
+    /// The log, which tells how far it went also once the state has closed. Only a
     /// [`NotMember`](Role::NotMember) can have none.
-    fn is_open(&self) -> bool {
-        true
-    }
+    fn log(&self) -> Option<&Log>;
 
-    /// The log, which tells how far it went also once the state has closed.
-    ///
-    /// # Panics
-    ///
-    /// If the shard isn't [open](Self::is_open).
-    fn log(&self) -> &Log;
+    /// Whether the shard has its files open, or a change that had them panicked.
+    fn is_open(&self) -> bool {
+        self.log().is_some()
+    }
 
     /// Whether the member has followed the leader of the term, also if it is fenced again in that term since. The
     /// leader then counts on the log, also on its entries of earlier terms: the member told it that it has them.

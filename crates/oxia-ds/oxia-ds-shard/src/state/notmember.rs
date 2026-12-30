@@ -63,13 +63,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for No
         INVALID_TERM
     }
 
-    fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
-    fn log(&self) -> &Log {
-        let open = self.open.as_ref();
-        &open.expect("a change opens the files first").1
+    fn log(&self) -> Option<&Log> {
+        self.open.as_ref().map(|(_, log)| log)
     }
 
     async fn close(&self) -> Result<Storage<F>, ShardError> {

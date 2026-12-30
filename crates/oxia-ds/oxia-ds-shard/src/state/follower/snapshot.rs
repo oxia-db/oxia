@@ -190,7 +190,8 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     //
     // What a member without a term has counts for nobody, and it takes no stream: it needs the snapshot, whatever
     // that holds. No such member has applied anything, as the term is on disk before the first entry
-    let (log, offset) = (state.log(), loaded.applied_offset);
+    let log = state.log().ok_or(ShardError::NotMember)?;
+    let offset = loaded.applied_offset;
     let last = log.last_entry_id().await?;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
