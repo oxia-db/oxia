@@ -45,6 +45,7 @@ mod director;
 pub mod error;
 mod handler;
 mod log;
+mod log_trimmer;
 mod shard;
 mod state;
 mod status;
@@ -84,7 +85,7 @@ use self::transport::ReplicationProvider;
 // The states, for `enum_dispatch`, which has them take the calls below: it writes its code where it finds the last
 // of the two, the traits and their enum. So the traits stay below the `mod` lines
 use self::shard::Storage;
-use self::state::ShardState;
+use self::state::ShardStateInner;
 use self::state::fenced::Fenced;
 use self::state::follower::Follower;
 use self::state::leader::Leader;
@@ -475,8 +476,14 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
     /// The term, or [`INVALID_TERM`](oxia_ds_db::INVALID_TERM). It tells it also once it has closed.
     fn term(&self) -> i64;
 
-    /// The log, which tells how far it went also once the state has closed.
-    fn log(&self) -> &Log;
+    /// The log, which tells how far it went also once the state has closed. Only a
+    /// [`NotMember`](Role::NotMember) can have none.
+    fn log(&self) -> Option<&Log>;
+
+    /// Whether the shard has its files open, or a change that had them panicked.
+    fn is_open(&self) -> bool {
+        self.log().is_some()
+    }
 
     /// Whether the member has followed the leader of the term, also if it is fenced again in that term since. The
     /// leader then counts on the log, also on its entries of earlier terms: the member told it that it has them.

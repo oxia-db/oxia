@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
 
 use super::*;
 use crate::coordinators::{Method, Step, namespace};
@@ -26,7 +25,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 #[test]
 fn test_each_loss_has_another_coordinator_lead() {
     crate::scenario("test_each_loss_has_another_coordinator_lead", || async {
-        let cluster = Cluster::new(1, NonZeroUsize::MIN);
+        let cluster = Cluster::for_coordinators(1);
         cluster.start_all().await.unwrap();
         let coordinators = Coordinators::new(&cluster, 2).await;
         coordinators.start_all().await;

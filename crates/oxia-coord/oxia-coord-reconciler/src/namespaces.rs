@@ -135,7 +135,8 @@ impl<P: MetadataProvider, C: CoordinationProvider> Reconciler<P, C> {
         // Also those of a store that seemed to fail
         self.cluster.start_shards(name, stored);
         let mut shards = stored.shards.values();
-        if shards.any(|shard| shard.status == ShardStatus::Deleting) {
+        // Not one of them only: the parent of a split is deleted alone, and so are the children of one that is given up
+        if shards.all(|shard| shard.status == ShardStatus::Deleting) {
             // It left the configuration, and came back before its shards were gone
             return Err(CtlError::NamespaceDeleting(name.clone()));
         }

@@ -172,10 +172,10 @@ async fn test_db_update_term_survives_crash() {
 /// into the batch, which fail only past 4 GiB in roble. The simulated
 /// filesystem fails each of the operations of the update in turn: of the
 /// commit, in the log of a store that keeps one, and of the flush. A store
-/// whose MANIFEST failed records nothing more until it opens again, where Go
-/// panics, through the logger it gives Pebble: the database opens again after
-/// a crash, which keeps the term if the store's log or the flush made it
-/// durable.
+/// whose MANIFEST failed takes no change any more until it opens again, and the
+/// next one panics, where Go panics at once, through the logger it gives Pebble:
+/// the database opens again after a crash, which keeps the term if the store's
+/// log or the flush made it durable.
 #[compio::test]
 async fn test_db_update_term_fails_when_write_fails() {
     let config = config(true, 0, &[]);

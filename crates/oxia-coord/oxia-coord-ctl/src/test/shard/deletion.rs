@@ -134,6 +134,28 @@ async fn test_controller_delete_waits_for_every_member() {
     controller.close().await;
 }
 
+/// The leader is deleted before the others: its stream to a member that has deleted the shard opens again, and creates
+/// an empty copy there, which nothing deletes any more.
+#[compio::test]
+async fn test_controller_delete_deletes_the_leader_first() {
+    let cluster = Cluster::new(deleting(ShardMetadata {
+        leader: server("s2").into(),
+        ..steady_shard(1, &["s1", "s2", "s3"])
+    }))
+    .await;
+    let controller = cluster.controller();
+    cluster.get("s2").delete_shard.expect(SHARD, 1).await;
+    for name in ["s1", "s3"] {
+        assert_eq!(deletions(&cluster, name), [], "{name}");
+    }
+    delete_from(&cluster, &["s1", "s2", "s3"]);
+    wait_for_deletion(&cluster).await;
+    for name in ["s1", "s3"] {
+        assert_eq!(deletions(&cluster, name), [(SHARD, 1)], "{name}");
+    }
+    controller.close().await;
+}
+
 /// The controller closes while a data server doesn't answer: the deletion ends there, for the next controller
 /// to go on with.
 #[compio::test]

@@ -304,6 +304,7 @@ async fn test_follower_crash_after_wal_trim() {
     // A few segments of 128 KiB
     let last = 20;
     simulate(async move |env| {
+        let env = env.without_retention();
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);

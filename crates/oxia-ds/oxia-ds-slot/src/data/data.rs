@@ -23,7 +23,9 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::{CancellationToken, Tasks};
 use oxia_ds_db::{Factory, FactoryConfig};
 use oxia_ds_shard::transport::ReplicationProvider;
-use oxia_ds_shard::{Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector};
+use oxia_ds_shard::{
+    DEFAULT_SEGMENT_SIZE, Director, DirectorConfig, LeaderCount, LogConfig, ShardDirector,
+};
 use oxia_metrics as metric;
 use roble::Fs;
 
@@ -87,7 +89,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             databases: Rc::new(Factory::new(config.fs.clone(), databases)),
             log_config: LogConfig {
                 base_dir: storage.wal.dir.clone(),
-                ..LogConfig::default()
+                segment_size: storage.wal.segment_size.unwrap_or(DEFAULT_SEGMENT_SIZE),
+                retention: storage.wal.retention.to_duration(),
             },
             log_buffer,
             replication_provider,

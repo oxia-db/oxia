@@ -14,13 +14,12 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
-use std::rc::Rc;
-
 use oxia_async::CancellationToken;
 use oxia_ds_db::Database;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::shard::Storage;
 use crate::transport::ReplicationProvider;
 use crate::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Shard, ShardControl, ShardLifecycle,
@@ -124,8 +123,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let state = self.inner.state.borrow().as_ref().map(Rc::clone);
-        state.ok_or(ShardError::NotMember)?.get_status().await
+        let state = self.inner.state.borrow().clone();
+        state.get_status().await
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
@@ -145,15 +144,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
                 return Err(ShardError::TermInvalid { term, current });
             }
             tracing::info!(namespace, shard = id, term = current, "Deleting shard");
-            let storage = state.close().await?;
+            let Storage { log, db, .. } = state.close().await?;
             // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
             // it adds this member again, would take them for the new one, caught up
             shard.become_closed();
-            // The log first, then the database, once its readers have ended, even if the log doesn't go
-            let log = storage.log.delete().await;
-            let db = storage.db.delete().await.map_err(ShardError::from);
-            db.and(log)
-                .map_err(|error| error.change_failed("delete shard failed"))?;
+            // The database goes once its readers have ended, and only if the log is gone. The next call opens
+            // what is left: a log without the database that has the entries before it would take those of a
+            // leader, and never apply one
+            let deleted = match log.delete().await {
+                Ok(()) => db.delete().await.map_err(ShardError::from),
+                Err(error) => {
+                    // What is left if this fails too is as after a crash
+                    let _ = db.close().await;
+                    Err(error)
+                }
+            };
+            deleted.map_err(|error| error.change_failed("delete shard failed"))?;
             shard.inner.tasks.ctx().cancel();
             Ok(())
         });

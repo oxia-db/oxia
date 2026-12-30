@@ -220,8 +220,8 @@ jobs:
   # The seed tiers (docs/rust/5-testing.md), for the tests of the `sim` profile
   # of .config/nextest.toml: a pull request runs 8 seeds per test, the first
   # twice to check that it replays; a push to main runs 64, 8 of them twice;
-  # the nightly run, 4,096. All in 8 shards. A failure prints its seed and
-  # `just sim-replay <seed> <test>`.
+  # the nightly run, 1,024, other ones each night. All in 8 shards. A failure
+  # prints its seed and `just sim-replay <seed> <test>`.
   #
   # The shards of a pull request split the tests, by `slice`: `count` starts
   # again with the first shard for each binary, which gets the most then. Those

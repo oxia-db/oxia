@@ -27,6 +27,7 @@ use oxia_proto::replication::KeySortingType;
 use oxia_signal::notify_context;
 use oxia_yaml::Duration;
 
+use crate::common::open_files;
 use crate::common::version::{self, Info};
 
 #[derive(Debug, Args)]
@@ -99,6 +100,7 @@ impl Cmd {
         let tasks = Tasks::new(CancellationToken::new());
         let signalled = notify_context(&tasks)?;
         version::register_metric(&Info::current());
+        open_files::raise_limit();
         tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         let mut server = DataServer::new(signalled, config).initial_shards(shards);
         let served = async {

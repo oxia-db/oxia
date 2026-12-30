@@ -93,6 +93,8 @@ pub struct ShardController<P: MetadataProvider, C> {
     /// The changes, and the workers that aren't those of a term or of a split.
     pub(super) tasks: Tasks,
     turn: Mutex<Turn>,
+    /// Held while the leader is asked whether it leads the shard: one question at a time.
+    pub(super) question: Mutex<()>,
     /// The data servers whose features were discovered since a task last looked at them.
     pub(super) discovered: RefCell<BTreeSet<String>>,
     pub(super) is_deleting: Cell<bool>,
@@ -107,6 +109,8 @@ pub(super) struct Turn {
     pub(super) term: Option<ElectedTerm>,
     /// Whether an election failed, which a worker tries again.
     pub(super) is_election_due: bool,
+    /// How many leaders in a row were chosen and didn't get to lead. An election that chose none doesn't count.
+    pub(super) failed_leaders: usize,
     /// The features that the elections that failed found enabled on the shard, which the next one pins.
     pub(super) required_features: Features,
     /// Whether the members may support features that the term doesn't pin.
@@ -159,6 +163,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
             metrics: ShardMetrics::new(namespace, shard),
             tasks: Tasks::new(ctx),
             turn: Mutex::default(),
+            question: Mutex::default(),
             discovered: RefCell::default(),
             is_deleting: Cell::default(),
             bootstrap_term: Cell::default(),
