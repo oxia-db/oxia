@@ -289,17 +289,26 @@ impl Env {
 }
 
 impl Env {
-    /// Seeds the shard with the writes 0 to 9 in its database, of term
-    /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
-    /// before `wal_term_two_offset` of term 1, the others of term 2.
-    pub(super) async fn seed(&self, wal_first_offset: i64, wal_term_two_offset: i64, db_term: i64) {
+    /// Seeds the shard with the writes 0 to `db_offset` in its database, of
+    /// term `db_term`, and those up to 9 in its log from `wal_first_offset`,
+    /// if not -1: those before `wal_term_two_offset` of term 1, the others of
+    /// term 2.
+    pub(super) async fn seed(
+        &self,
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+        db_offset: i64,
+        db_term: i64,
+    ) {
         for offset in 0..10 {
             let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
             entry.term = if offset < wal_term_two_offset { 1 } else { 2 };
             if wal_first_offset != INVALID_OFFSET && offset >= wal_first_offset {
                 self.append(&entry).await;
             }
-            self.apply(&entry).await;
+            if offset <= db_offset {
+                self.apply(&entry).await;
+            }
         }
         self.update_term(db_term).await;
     }
@@ -309,7 +318,7 @@ impl Env {
         wal_first_offset: i64,
         wal_term_two_offset: i64,
     ) -> Lc {
-        self.seed(wal_first_offset, wal_term_two_offset, 2).await;
+        self.seed(wal_first_offset, wal_term_two_offset, 9, 2).await;
         let lc = self.open().await;
         new_term(&lc, 3).await.unwrap();
         lc

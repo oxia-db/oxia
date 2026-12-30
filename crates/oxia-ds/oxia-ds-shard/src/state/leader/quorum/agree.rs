@@ -169,14 +169,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Whether the entries of the log bring up to date a member whose database holds the
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
+    ///
+    /// The leader has every committed entry, so its log tells. What it knows to be committed doesn't:
+    /// until it leads, that is what its database holds, which a crash takes back to the last flush. A
+    /// snapshot of that database can be older than what the member has.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.committed.get();
-        if offset == INVALID_OFFSET || offset > commit_offset {
+        let head_offset = self.log.durable_offset();
+        if offset == INVALID_OFFSET || offset > head_offset {
             return false;
         }
         let first_offset = self.log.first_offset();
         if first_offset == INVALID_OFFSET {
-            return offset == commit_offset;
+            return offset == head_offset;
         }
         offset + 1 >= first_offset
     }
