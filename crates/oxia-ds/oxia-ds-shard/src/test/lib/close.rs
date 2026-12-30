@@ -23,7 +23,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
-use crate::{NewTermConfig, ShardControl, ShardDirector, ShardReplication};
+use crate::{NewTermConfig, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
 
 #[compio::test]
 async fn test_shards_director_get_or_create_follower_after_close() {
@@ -119,8 +119,8 @@ async fn a_close_of_the_director_that_was_dropped_behind_a_change_closes_the_fil
 }
 
 /// A server that is dropped without its close, as by a panic or a simulated crash, drops its director: the
-/// shards refuse their calls at once, and count no more as leaders, and their files go with their last tasks.
-/// A handle that is dropped ends nothing.
+/// shards refuse their calls at once. Their files go with their last handles and tasks, and they count no more as
+/// leaders then. A handle that is dropped before that ends nothing.
 #[compio::test]
 async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
     simulate(async |env| {
@@ -134,7 +134,6 @@ async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
         assert!(db.upgrade().is_some());
 
         drop(env);
-        assert_eq!(leaders.get(), 0);
         for err in [
             sd.reading().await.unwrap_err(),
             sd.new_term(Some(2), None).await.unwrap_err(),
@@ -145,8 +144,42 @@ async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
         let shard = Rc::downgrade(&sd.inner);
         drop(sd);
         wait_until(|| db.upgrade().is_none() && shard.strong_count() == 0).await;
+        assert_eq!(leaders.get(), 0);
     })
     .await;
+}
+
+/// A shard that is dropped without a close, whatever its role, goes with its last handle, though its director goes
+/// on: its state and the parts of that have its context, and give back the database as it ends.
+#[compio::test]
+async fn a_shard_that_is_dropped_without_a_close_is_freed() {
+    for role in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
+        simulate(async |env| {
+            let sd = if role == Role::Leader {
+                let sd = lead(&env, 1, 1, None).await;
+                sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
+                sd
+            } else {
+                env.shard(1)
+            };
+            match role {
+                Role::NotMember => drop(sd.open(None).await.unwrap()),
+                Role::Fenced => drop(sd.new_term(Some(1), None).await.unwrap()),
+                Role::Follower => follow_with_entry(&sd).await,
+                Role::Leader => {}
+            }
+            assert_eq!(sd.role(), role);
+            let db = sd.db().await.unwrap().downgrade();
+            let (shard, context) = (Rc::downgrade(&sd.inner), Rc::downgrade(&sd.inner.context));
+
+            env.director.remove(1);
+            drop(sd);
+            assert_eq!(shard.strong_count(), 0, "{role:?}");
+            assert_eq!(env.director.leaders(), 0);
+            wait_until(|| db.upgrade().is_none() && context.strong_count() == 0).await;
+        })
+        .await;
+    }
 }
 
 /// The director's close goes on with every shard once its caller is gone, as the slot drops its shutdown after a
@@ -173,8 +206,8 @@ async fn a_close_of_the_director_goes_on_without_its_caller() {
     .await;
 }
 
-/// A director that is dropped while its shards close, wherever they are, takes their state from under them:
-/// they still close their files, and count once.
+/// The shards of a director that is dropped while they close, wherever they are, still close their files, and
+/// count once.
 #[compio::test]
 async fn a_director_that_is_dropped_as_its_shards_close_leaves_nothing() {
     for turns in 0..30 {
@@ -192,7 +225,6 @@ async fn a_director_that_is_dropped_as_its_shards_close_leaves_nothing() {
             }
 
             drop(env);
-            assert_eq!(leaders.get(), 0, "{turns}");
             drop(reading);
             wait_until(|| shards.iter().all(|shard| shard.strong_count() == 0)).await;
             assert!(db.upgrade().is_none(), "{turns}");

@@ -24,7 +24,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::state::follower::snapshot;
 use crate::transport::ReplicationProvider;
-use crate::{Shard, ShardReplication, SplitRange};
+use crate::{Shard, ShardLifecycle, ShardReplication, SplitRange};
 
 /// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads
 /// beside them, and has the control only as it takes its place.
@@ -33,7 +33,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         let shard = self.clone();
         let truncated = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            shard.state(None).await?.truncate(term, head_offset).await
+            let state = shard.state(None).await?;
+            let (next, truncated) = state.truncate(term, head_offset).await?;
+            shard.change_state(next);
+            truncated
         });
         truncated.await.unwrap_or(Err(ShardError::Closed))
     }
@@ -48,11 +51,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         let shard = self.clone();
         let started = self.inner.tasks.run(async move {
             let _control = shard.inner.control.lock().await;
-            shard
-                .state(None)
-                .await?
-                .append_entries(term, split, requests, replies)
-                .await
+            let state = shard.state(None).await?;
+            let started = state.append_entries(term, split, requests, replies);
+            let (next, started) = started.await?;
+            shard.change_state(next);
+            started
         });
         started.await.unwrap_or(Err(ShardError::Closed))
     }

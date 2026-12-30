@@ -112,7 +112,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     /// Has the shard, whose files aren't open, go on with these.
     pub(crate) fn begin(&self, (log, db, commit): OpenFiles<F>) {
-        self.become_fenced(Storage { log, db, commit });
+        let storage = Storage { log, db, commit };
+        self.change_state(self.inner.context.fenced(storage, None));
     }
 
     /// Closes the state of the shard, and takes the files out of it. The shard is of no use then.
