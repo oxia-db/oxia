@@ -117,7 +117,7 @@ async fn test_follower_refuses_a_truncate_past_the_end_of_its_log() {
 }
 
 /// The log of the member starts after what its database holds, as a snapshot brought it, and the leader has
-/// none of its entries: they all go, and it goes on after the database.
+/// none of its entries: they all go. It answers with the offset of the database, and goes on after it.
 #[compio::test]
 async fn test_follower_truncate_drops_the_whole_log_after_its_database() {
     simulate(async |env| {
@@ -126,7 +126,7 @@ async fn test_follower_truncate_drops_the_whole_log_after_its_database() {
         append(&fc, 3, 4..6).await;
         new_term(&fc, 5).await.unwrap();
         let truncated = truncate_to(&fc, 5, (2, 5)).await.unwrap();
-        assert_eq!(truncated, (INVALID_TERM, INVALID_OFFSET));
+        assert_eq!(truncated, (INVALID_TERM, 3));
         take_entry(&env, &fc, 5, (2, 4)).await;
         assert_eq!(terms(&fc).await, [2]);
         fc.close().await;

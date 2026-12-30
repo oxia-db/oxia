@@ -196,6 +196,28 @@ async fn test_leader_leaves_a_member_behind_its_log_its_entries_for_a_snapshot()
     }
 }
 
+/// The member dropped its whole log, and its database holds the entries up to 3. It gets the next ones if the
+/// leader still has them, and a snapshot otherwise.
+#[compio::test]
+async fn test_leader_goes_on_after_the_database_of_a_member_that_drops_its_whole_log() {
+    let cases: [(i64, &[i64], i64); 3] = [
+        (0, &[1, 1, 1, 1, 2, 4], 3),
+        (4, &[2, 4], 3),
+        (5, &[2, 4], INVALID_OFFSET),
+    ];
+    for (first, leader, agreed) in cases {
+        simulate(async |env| {
+            answer_truncates(&env, |_| entry_id(INVALID_TERM, 3));
+            let quorum = Leading::new(&env, first, leader).await;
+            let result = quorum.agree(&[1, 1, 1, 1, 3], Some(3)).await.unwrap();
+            assert_eq!(result, agreed, "{first}");
+            assert_eq!(requests(&env).len(), 1, "{first}");
+            quorum.close().await;
+        })
+        .await;
+    }
+}
+
 /// A caller that goes away, as for a new term, ends the wait for the answer to any of the questions.
 #[compio::test]
 async fn test_leader_stops_asking_once_nobody_waits() {

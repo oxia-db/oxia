@@ -47,6 +47,7 @@ use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::log::Log;
 use crate::shard::Storage;
 use crate::state::fenced::Fenced;
 use crate::state::follower::{Follower, LeaderStream};
@@ -167,18 +168,13 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         shard.become_fenced(storage);
         return Err(ShardError::from(error).change_failed("persistent term failed"));
     }
-    let mut head_entry_id = match storage.log.last_entry_id().await {
+    let head_entry_id = match end_of(&storage.log).await {
         Ok(last) => last,
         Err(error) => {
             shard.become_fenced(storage);
             return Err(error.change_failed("get head entry failed"));
         }
     };
-    if head_entry_id.offset == INVALID_OFFSET {
-        // A log without an entry, as after a snapshot, ends where the database does, at an
-        // entry of no term
-        head_entry_id.offset = storage.log.applied_offset();
-    }
     let commit = &storage.commit;
     let commit_offset = commit.committed().get().max(commit.heard());
     tracing::info!(
@@ -201,9 +197,23 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     Ok(head)
 }
 
+/// Where `log` ends: its last entry, or, without one, as after a snapshot, where the database does, at an entry of no
+/// term.
+///
+/// # Errors
+///
+/// Those of [`Log::entry_id`].
+async fn end_of(log: &Log) -> Result<EntryId, ShardError> {
+    let mut last = log.last_entry_id().await?;
+    if last.offset == INVALID_OFFSET {
+        last.offset = log.applied_offset();
+    }
+    Ok(last)
+}
+
 /// Drops the entries of the log of `storage`, of `shard`, whose state has closed, after the offset of `head`, and
-/// those of a later term than `head`, if that has one: the leader of its term has none of them. Returns the last
-/// entry left, or the invalid one. The shard follows that leader, in the range of `split`, if it
+/// those of a later term than `head`, if that has one: the leader of its term has none of them. Returns
+/// [where the log then ends](end_of). The shard follows that leader, in the range of `split`, if it
 /// [has](leader_has) that entry. Otherwise, and if it fails, the others see the shard fenced, and the leader can
 /// ask again.
 ///
@@ -213,7 +223,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
 ///   applied.
 /// - [`ShardError::ChangeFailed`]: the log failed, ends before `head`, or refused to drop an entry that
 ///   a majority committed.
-/// - Those of [`Log::entry_id`](crate::log::Log::entry_id).
+/// - Those of [`Log::entry_id`].
 pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
     storage: Storage<F>,
@@ -237,7 +247,7 @@ pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
             });
         }
         if last_offset == INVALID_OFFSET {
-            return log.last_entry_id().await;
+            return end_of(log).await;
         }
         let truncated = log.truncate(head_offset).await;
         if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
@@ -254,7 +264,7 @@ pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
             ))
         })?;
-        log.last_entry_id().await
+        end_of(log).await
     };
     let truncated = truncated.await;
     let follows = truncated.as_ref().is_ok_and(|last| leader_has(head, last));

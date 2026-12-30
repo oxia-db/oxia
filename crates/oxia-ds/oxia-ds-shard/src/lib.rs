@@ -401,7 +401,8 @@ pub trait ShardReplication {
     /// Truncates the log for the leader of `term`, to `head`: its last entry that isn't of a later term
     /// than the last one here. The shard drops the entries after that offset, as in Go's `Truncate`, and
     /// also those of a later term than `head`, if that has a term. The leader has none of them. Returns
-    /// the last entry left, or the invalid one. A leader of the term steps down first.
+    /// the last entry left, or, if none is, the offset of the last one in the database, without a term. A
+    /// leader of the term steps down first.
     ///
     /// The fenced shard becomes a follower, unless the entry left is of an earlier term than `head`: the
     /// leader may have another one there, and then truncates the shard again.
