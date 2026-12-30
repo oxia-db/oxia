@@ -78,8 +78,9 @@ const STREAM_WINDOW_SIZE: u32 = 65_535;
 /// back as the bytes come. So it has room for many of them: one doesn't hold back the others.
 const CONNECTION_WINDOW_SIZE: u32 = 16 << 20;
 
-/// How long a client has to start HTTP/2 on a new connection, before the
-/// server closes it: grpc-go's `connectionTimeout`.
+/// How long a client has for the TLS handshake of a new connection, and then to
+/// start HTTP/2 on it, before the server closes it: grpc-go's
+/// `connectionTimeout`, which covers both.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most often that a client may ping the server: Go's
@@ -267,8 +268,9 @@ where
                         server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
+                        let tls = ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                         server = server
-                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .tls_config(tls)
                             .expect("a rustls configuration of its own is a valid one");
                     }
                     let mut router = server
@@ -327,8 +329,9 @@ where
                         server = server.authenticate(delegator);
                     }
                     if let Some(tls) = port.tls {
+                        let tls = ServerTlsConfig::from_rustls(tls).handshake_timeout(HANDSHAKE_TIMEOUT);
                         server = server
-                            .tls_config(ServerTlsConfig::from_rustls(tls))
+                            .tls_config(tls)
                             .expect("a rustls configuration of its own is a valid one");
                     }
                     Ok::<_, BoxError>(
