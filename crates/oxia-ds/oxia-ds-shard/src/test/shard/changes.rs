@@ -20,8 +20,8 @@ use std::pin::pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use oxia_async::CancellationToken;
 use futures_util::stream;
+use oxia_async::CancellationToken;
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -151,7 +151,8 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
                 become_leader(&lc, 2, 1, &[]).await,
                 lc.truncate(1, 0).await.map(drop),
                 freeze(&lc, 1, true).await.map(drop),
-                lc.remove_observer(&CancellationToken::new(), 3, "observer", 1).await,
+                lc.remove_observer(&CancellationToken::new(), 3, "observer", 1)
+                    .await,
                 lc.delete(1).await,
             ] {
                 refused.unwrap_err();
@@ -286,7 +287,8 @@ async fn the_clients_of_a_leader_that_ends_hear_that_it_does_not_lead() {
             lc.keep_alive(session).await,
             lc.close_session(session).await,
             lc.freeze(1, true).await.map(drop),
-            lc.remove_observer(&CancellationToken::new(), 1, "f1", 1).await,
+            lc.remove_observer(&CancellationToken::new(), 1, "f1", 1)
+                .await,
             add_follower(&lc, 1, "f1", (INVALID_TERM, INVALID_OFFSET), None).await,
         ] {
             let (err, role) = (refused.unwrap_err(), Role::Fenced);
@@ -362,7 +364,8 @@ async fn a_shard_that_no_call_opened_does_not_open_for_a_call_to_its_leader() {
         let lc = env.shard();
         for refused in [
             add_follower(&lc, 1, "f1", (0, 0), None).await,
-            lc.remove_observer(&CancellationToken::new(), 1, "f1", 2).await,
+            lc.remove_observer(&CancellationToken::new(), 1, "f1", 2)
+                .await,
             freeze(&lc, 1, true).await.map(drop),
         ] {
             let err = refused.unwrap_err();

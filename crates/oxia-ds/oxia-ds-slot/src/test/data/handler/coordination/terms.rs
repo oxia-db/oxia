@@ -16,6 +16,8 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use buffa::Message;
+use http::HeaderMap;
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::error::ShardError;
 use oxia_ds_shard::tests::{append_all, open};
@@ -25,7 +27,9 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_rt::yield_now;
 
-use super::fixtures::{BECOME_LEADER, NEW_TERM, become_leader, new_term, simulate, simulate_with};
+use super::fixtures::{
+    BECOME_LEADER, NEW_TERM, become_leader, capture_logs, new_term, simulate, simulate_with,
+};
 
 #[compio::test]
 async fn test_internal_new_term_follower_error() {
@@ -129,21 +133,39 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
-        let mut electing = Box::pin(env.call(BECOME_LEADER, &request));
+        let server = env.serve().await;
+        let client = server.client();
+        let electing = client.invoke(
+            BECOME_LEADER,
+            request.encode_to_bytes(),
+            HeaderMap::new(),
+            None,
+        );
         let is_waiting = async {
             fake.append("f1", 0).await;
             oxia_rt::sleep(Duration::from_millis(10)).await;
         };
         tokio::select! {
-            (_, status) = &mut electing => panic!("the election ended: {status}"),
+            ended = electing => panic!("the election ended: {ended:?}"),
             () = is_waiting => {}
         }
         assert_eq!(fake.open.get(), 1);
 
-        // As the transport drops the call
-        drop(electing);
-        assert_eq!(shard.settled_role().await, oxia_ds_shard::Role::Fenced);
-        assert_eq!(fake.open.get(), 0);
+        // The coordinator is gone
+        let fenced = async {
+            while fake.open.get() > 0 {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+            shard.settled_role().await
+        };
+        let logs = capture_logs(async {
+            let role = oxia_rt::timeout(Duration::from_secs(10), fenced).await;
+            assert_eq!(role.expect("it goes on"), oxia_ds_shard::Role::Fenced);
+            oxia_rt::yield_now().await;
+        });
+        let logs = logs.await;
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(logs[0].contains("BecomeLeader failed"), "{logs:?}");
         shard.close().await;
     })
     .await;

@@ -232,9 +232,13 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
                 observer: None,
                 features_supported: None,
             };
-            sd.add_follower(&CancellationToken::new(), new_follower).await
+            sd.add_follower(&CancellationToken::new(), new_follower)
+                .await
         }
-        "RemoveObserver" => sd.remove_observer(&CancellationToken::new(), term, "f1", 1).await,
+        "RemoveObserver" => {
+            sd.remove_observer(&CancellationToken::new(), term, "f1", 1)
+                .await
+        }
         "Freeze" => sd.freeze(term, true).await.map(drop),
         "Delete" => sd.delete(term).await,
         change => panic!("{change}"),

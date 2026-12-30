@@ -83,7 +83,9 @@ async fn test_leader_controller_add_observer_follower_of_a_split_child() {
             }),
             ..NewFollower::default()
         };
-        lc.add_follower(&CancellationToken::new(), new_follower).await.unwrap();
+        lc.add_follower(&CancellationToken::new(), new_follower)
+            .await
+            .unwrap();
         assert_eq!(lc.quorum().await.members(), ["child-1:10"]);
 
         env.eventually(async || !env.replication_provider.snapshots.borrow().is_empty())

@@ -48,7 +48,10 @@ async fn test_internal_remove_observer() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(&CancellationToken::new(), add).await.unwrap();
+        leader
+            .add_follower(&CancellationToken::new(), add)
+            .await
+            .unwrap();
 
         let request = RemoveObserverRequest {
             shard: 1,
