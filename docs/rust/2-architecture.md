@@ -281,10 +281,11 @@ never apply one.
 **A change gives the shard its next state.** The state looks first whether it takes the call, and to refuse it is to
 return an error: nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its
 `Storage` back, still open. It returns the next state, made of that, also if the change fails, with the answer to the
-call (`Changed`), and the shard puts it in the place of the one before, in one function (`change_state`). An install
-does the same, as it takes the place of the files. Until then the shard keeps the one that has closed, which still
-tells its term and how far its log is. So the shard always has a state, and whoever hears the answer finds it in the
-next one, or in a later one.
+call (`Changed`), and the shard puts it in the place of the one before, in one function (`change_state`). If the close
+itself fails, as a part of the state panicked, the closed state stays, and takes no other change. An install does the
+same, as it takes the place of the files. Until then the shard keeps the one that has closed, which still tells its
+term and how far its log is. So the shard always has a state, and whoever hears the answer finds it in the next one, or
+in a later one.
 
 A change that panics leaves the state that has closed behind. It has nothing to give out any more, so every
 later change hears that the shard is closed: the process ends then. A

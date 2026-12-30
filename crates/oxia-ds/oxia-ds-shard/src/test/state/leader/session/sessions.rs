@@ -184,8 +184,9 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             std::thread::sleep(Duration::from_millis(2));
             match stop {
                 "new term" => {
-                    let (next, _) = leader.new_term(Some(3), None).await.unwrap();
+                    let (next, fenced) = leader.new_term(Some(3), None).await.unwrap();
                     lc.change_state(next);
+                    fenced.unwrap();
                 }
                 "close" => lc.close().await,
                 _ => lc.delete(2).await.unwrap(),
@@ -726,8 +727,9 @@ impl Sessions {
 /// Has the shard, which leads, lead `term`, before anything else runs: not in a task of the shard.
 async fn lead_again(lc: &Lc, term: i64) {
     let state = lc.state(None).await.unwrap();
-    let (next, _) = state.new_term(Some(term), None).await.unwrap();
+    let (next, fenced) = state.new_term(Some(term), None).await.unwrap();
     lc.change_state(next);
+    fenced.unwrap();
     let state = lc.state(None).await.unwrap();
     let (ctx, leadership) = (
         CancellationToken::new(),
