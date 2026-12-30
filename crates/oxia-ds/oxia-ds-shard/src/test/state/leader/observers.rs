@@ -15,6 +15,7 @@
 //! The tests of the observers.
 
 use crate::{NewFollower, Observer, Role, ShardControl};
+use oxia_async::CancellationToken;
 use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
@@ -82,7 +83,7 @@ async fn test_leader_controller_add_observer_follower_of_a_split_child() {
             }),
             ..NewFollower::default()
         };
-        lc.add_follower(new_follower).await.unwrap();
+        lc.add_follower(&CancellationToken::new(), new_follower).await.unwrap();
         assert_eq!(lc.quorum().await.members(), ["child-1:10"]);
 
         env.eventually(async || !env.replication_provider.snapshots.borrow().is_empty())

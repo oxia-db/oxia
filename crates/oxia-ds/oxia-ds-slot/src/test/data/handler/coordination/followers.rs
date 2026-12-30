@@ -14,6 +14,7 @@
 
 use std::rc::Rc;
 
+use oxia_async::CancellationToken;
 use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_ds_shard::{FollowerHead, NewFollower, Observer, ShardControl};
 use oxia_error::{Code, ProtocolError};
@@ -47,7 +48,7 @@ async fn test_internal_remove_observer() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(add).await.unwrap();
+        leader.add_follower(&CancellationToken::new(), add).await.unwrap();
 
         let request = RemoveObserverRequest {
             shard: 1,

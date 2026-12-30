@@ -17,6 +17,7 @@
 
 use crate::log::tests::entry_at;
 use buffa::Message;
+use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetResponse, PutRequest, ReadRequest, SecondaryIndex,
 };
@@ -278,7 +279,7 @@ pub(crate) async fn add_follower(
     (head_term, head_offset): (i64, i64),
     commit_offset: Option<i64>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(NewFollower {
+    lc.add_follower(&CancellationToken::new(), NewFollower {
         term,
         head: follower_head(follower, (head_term, head_offset), commit_offset),
         ..NewFollower::default()
@@ -311,7 +312,7 @@ pub(crate) async fn add_observer(
     (head_term, head_offset): (i64, i64),
     target_shard: Option<i64>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(NewFollower {
+    lc.add_follower(&CancellationToken::new(), NewFollower {
         term,
         head: follower_head(follower, (head_term, head_offset), None),
         observer: Some(Observer {
@@ -333,7 +334,7 @@ pub(super) async fn remove_observer(
     follower: &str,
     target_shard: i64,
 ) -> Result<(), ShardError> {
-    lc.remove_observer(term, follower, target_shard).await
+    lc.remove_observer(&CancellationToken::new(), term, follower, target_shard).await
 }
 
 /// The value of the record at `key` that a read of the leader returns.
