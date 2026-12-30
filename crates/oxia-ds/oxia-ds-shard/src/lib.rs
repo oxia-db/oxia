@@ -85,7 +85,7 @@ use self::transport::ReplicationProvider;
 // The states, for `enum_dispatch`, which has them take the calls below: it writes its code where it finds the last
 // of the two, the traits and their enum. So the traits stay below the `mod` lines
 use self::shard::Storage;
-use self::state::ShardState;
+use self::state::ShardStateInner;
 use self::state::fenced::Fenced;
 use self::state::follower::Follower;
 use self::state::leader::Leader;

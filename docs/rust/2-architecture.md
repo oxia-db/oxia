@@ -387,8 +387,10 @@ find the ones nobody has guarded ([testing](5-testing.md) §5).
 ### 3.3 The states and their parts
 
 A shard always has a state: the role that it has in its term, with all that belongs to
-it. It starts as `NotMember`, without files, which the first change opens. The state is one of the four values of the enum `ShardState` of
-`oxia-ds-shard`. Each is a type with a module of its own in `state`, so that what only a
+it. It starts as `NotMember`, without files, which the first change opens. `ShardState` of
+`oxia-ds-shard` is a handle on it, whose clones are the same state: a call that has one goes
+on with it while the shard goes to the next. Behind it is one of the four values of the enum
+`ShardStateInner`. Each is a type with a module of its own in `state`, so that what only a
 leader has, for example, is all in one place. What each change does in each state is in
 `state/state.rs`, as a table.
 

@@ -38,7 +38,7 @@ use crate::state::fenced::Fenced;
 use crate::state::follower::Follower;
 use crate::state::leader::Leader;
 use crate::state::notmember::NotMember;
-use crate::state::{CommitOffset, ShardState};
+use crate::state::{CommitOffset, ShardState, ShardStateInner};
 use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 
@@ -81,7 +81,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     pub(crate) control: Mutex<()>,
     /// The state of the shard, which starts as [`NotMember`], without files. One that a change has closed stays here
     /// until the change has the shard become the next one.
-    pub(crate) state: RefCell<Rc<ShardState<F, R>>>,
+    pub(crate) state: RefCell<ShardState<F, R>>,
     /// Its director was dropped without a close: nobody closes a state any more, so none stays.
     is_abandoned: Cell<bool>,
     /// The latency of the writes of a leader, from the proposal to the answer.
@@ -186,7 +186,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                 "The number of follower controller in a dataserver",
             ),
             control: Mutex::default(),
-            state: RefCell::new(Rc::new(NotMember::new(None).into())),
+            state: RefCell::new(ShardState::new(NotMember::new(None).into())),
             is_abandoned: Cell::default(),
             #[cfg(any(test, feature = "test-util"))]
             files: RefCell::default(),
@@ -227,7 +227,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     pub(crate) async fn state(
         &self,
         key_sorting: Option<Encoder>,
-    ) -> Result<Rc<ShardState<F, R>>, ShardError> {
+    ) -> Result<ShardState<F, R>, ShardError> {
         // Whoever closes a shard doesn't look for files that open later
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
@@ -375,18 +375,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     /// Puts `next` in the place of the state that the shard has, and counts the shard by it.
-    fn change_state(&self, mut next: ShardState<F, R>) {
+    fn change_state(&self, mut next: ShardStateInner<F, R>) {
         let shard = &*self.inner;
         // A change that still runs can come to its next state after that
         if shard.is_abandoned.get() {
             next = NotMember::new(None).into();
         }
-        let next = Rc::new(next);
-        let before = shard.state.replace(Rc::clone(&next));
+        let next = ShardState::new(next);
+        let before = shard.state.replace(next.clone());
         // The next one first: the ctl slot reads the leaders from its thread, and would see one too few
         for (state, change) in [(next, 1), (before, -1)] {
             match &*state {
-                ShardState::Leader(_) => {
+                ShardStateInner::Leader(_) => {
                     shard.leaders_count.add(change);
                     shard.config.leaders.add(change);
                 }
@@ -401,7 +401,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Closed`]: the shard is closed, or closes.
-    pub(crate) fn current(&self) -> Result<Rc<ShardState<F, R>>, ShardError> {
+    pub(crate) fn current(&self) -> Result<ShardState<F, R>, ShardError> {
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }

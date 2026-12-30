@@ -13,8 +13,6 @@
 // limitations under the License.
 //! The install of the snapshot of a leader, in place of the log and the database.
 
-use std::rc::Rc;
-
 use buffa::MessageView;
 use oxia_ds_db::{Database, DatabaseReader, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::SnapshotChunkView;
@@ -24,7 +22,7 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::shard::Storage;
-use crate::state::{ShardState, check_term};
+use crate::state::{ShardState, ShardStateInner, check_term};
 use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardLifecycle, SplitRange};
 
@@ -33,7 +31,7 @@ pub(crate) struct Loaded<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// It has the files, and is to be closed whatever becomes of them.
     pub(crate) loader: SnapshotLoader<F>,
     /// The state of the shard as the snapshot came.
-    came: Rc<ShardState<F, R>>,
+    came: ShardState<F, R>,
     /// The range that it has, of the split child.
     split: Option<SplitRange>,
     /// The offset of the last entry that it holds.
@@ -175,7 +173,7 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// - [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed.
 pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
-    state: &Rc<ShardState<F, R>>,
+    state: &ShardState<F, R>,
     term: i64,
     loaded: &mut Loaded<F, R>,
 ) -> Result<i64, ShardError> {
@@ -196,7 +194,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
     // A term has one leader: this one doesn't give way to a snapshot
-    let leads = matches!(&**state, ShardState::Leader(_));
+    let leads = matches!(&**state, ShardStateInner::Leader(_));
     let has_term = state.term() != INVALID_TERM;
     let is_applied = has_term && log.applied_offset() > offset;
     let is_past = has_term && last.offset > offset || is_applied;
@@ -220,7 +218,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         );
         return Ok(offset);
     }
-    let has_changed = !Rc::ptr_eq(state, &loaded.came);
+    let has_changed = !state.is_same(&loaded.came);
     let keeps_entries = last.offset > offset && (is_of_leader || has_changed);
     // A member whose log goes on past what it applied never needs a snapshot that holds less than that. What it
     // applied is committed, so the leader has it, and sends a snapshot without a truncation before only once it
@@ -276,11 +274,11 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
     term: i64,
 ) -> Result<Option<&SplitRange>, ShardError> {
-    let split = match state {
-        ShardState::Follower(follower) if follower.is_streaming() => {
+    let split = match &**state {
+        ShardStateInner::Follower(follower) if follower.is_streaming() => {
             return Err(ShardError::StreamAlreadyOpen);
         }
-        ShardState::Follower(follower) => follower.split.as_ref(),
+        ShardStateInner::Follower(follower) => follower.split.as_ref(),
         _ => None,
     };
     // A member without a term takes any

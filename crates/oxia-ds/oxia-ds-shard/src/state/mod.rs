@@ -31,4 +31,6 @@ pub(crate) mod notmember;
 mod state;
 
 pub(crate) use self::commit_offset::CommitOffset;
-pub(crate) use self::state::{ShardState, check_new_term, check_term, fence, follow, truncate};
+pub(crate) use self::state::{
+    ShardState, ShardStateInner, check_new_term, check_term, fence, follow, truncate,
+};
