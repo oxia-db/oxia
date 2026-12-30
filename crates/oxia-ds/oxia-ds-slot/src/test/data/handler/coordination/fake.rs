@@ -172,8 +172,7 @@ impl ShardReplication for FakeShard {
         _: i64,
         _: Option<SplitRange>,
         _: Requests,
-        _: Replies,
-    ) -> Result<(), ShardError> {
+    ) -> Result<Option<i64>, ShardError> {
         unimplemented!()
     }
 }

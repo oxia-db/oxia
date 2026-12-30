@@ -15,9 +15,7 @@
 //! The calls of the leaders of other servers to a shard, what comes in from them: its
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::transport`].
 
-use buffa::Message;
 use oxia_async::Promise;
-use oxia_proto::replication::SnapshotResponse;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -63,13 +61,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
-        replies: Replies,
-    ) -> Result<(), ShardError> {
+    ) -> Result<Option<i64>, ShardError> {
         let installed = self.inner.tasks.track(async {
             // Without the control, as its leader can take its time, or be gone
             let loaded = snapshot::load(self, term, split, requests).await?;
             let Some(mut loaded) = loaded else {
-                return Ok(());
+                return Ok(None);
             };
             let swapped = async {
                 let _control = self.inner.control.lock().await;
@@ -79,15 +76,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
             let swapped = swapped.await;
             // With the files that it wrote, unless they are the database now
             let _ = loaded.loader.close().await;
-            let response = SnapshotResponse {
-                ack_offset: swapped?,
-                ..SnapshotResponse::default()
-            };
-            let replied = replies.send(response.encode_to_vec());
-            match self.inner.tasks.ctx().run_until_cancelled(replied).await {
-                Some(Ok(())) => Ok(()),
-                _ => Err(ShardError::StreamEnded.change_failed("failed to send snapshot response")),
-            }
+            swapped.map(Some)
         });
         installed.await
     }
