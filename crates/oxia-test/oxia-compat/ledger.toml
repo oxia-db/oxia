@@ -796,7 +796,7 @@ TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia
 TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_ds_shard::state::follower::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
 TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_ds_shard::state::follower::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
 TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_ds_shard::state::follower::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
-TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_ds_shard::state::follower::tests::replication::test_follower_controller_install_snapshot_fails_when_response_fails" }
+TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_ds_shard::state::follower::tests::replication::test_follower_controller_install_snapshot_without_its_leader" }
 TestFollowerControllerDeleteFailsWhenCloseFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 
