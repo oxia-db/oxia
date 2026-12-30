@@ -32,7 +32,9 @@ use roble::Fs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::entry_at;
-use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
+use crate::{
+    Leadership, Role, ShardControl, ShardDirector, ShardLifecycle, ShardReplication, ShardRole,
+};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
 struct Loading {
@@ -669,7 +671,7 @@ async fn a_close_of_the_director_that_was_dropped_as_a_snapshot_takes_its_place_
         }
         drop(using);
         tokio::join!(closing, finishing).1.ok();
-        assert!(fc.inner.state.borrow().is_none(), "its files are open");
+        assert!(!fc.inner.state.borrow().is_open(), "its files are open");
     })
     .await;
 }

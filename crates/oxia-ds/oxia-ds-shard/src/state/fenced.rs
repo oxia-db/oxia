@@ -99,8 +99,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fe
         self.term
     }
 
-    fn log(&self) -> &Log {
-        &self.log
+    fn log(&self) -> Option<&Log> {
+        Some(&self.log)
     }
 
     fn has_followed(&self) -> bool {

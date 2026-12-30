@@ -14,8 +14,6 @@
 
 //! The calls of the coordinator to a shard: its [`ShardControl`].
 
-use std::rc::Rc;
-
 use oxia_async::CancellationToken;
 use oxia_ds_db::Database;
 use roble::Fs;
@@ -125,8 +123,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         if self.inner.tasks.is_closing() {
             return Err(ShardError::Closed);
         }
-        let state = self.inner.state.borrow().as_ref().map(Rc::clone);
-        state.ok_or(ShardError::NotMember)?.get_status().await
+        let state = self.inner.state.borrow().clone();
+        state.get_status().await
     }
 
     async fn delete(&self, term: i64) -> Result<(), ShardError> {
