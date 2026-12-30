@@ -96,7 +96,7 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The shards of the server that lead, where each [counts](Shard::change_state) itself, as Go's director counts
     /// them.
     leaders_count: UpDownCounter,
-    /// Those that have a term and don't lead it: followers, as Go's controllers count them.
+    /// Those that are open and don't lead: followers, as Go's controllers count them.
     followers_count: UpDownCounter,
     /// The database and the log since the files opened last, for the tests, which look at them in any
     /// state.
@@ -390,10 +390,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
                     shard.leaders_count.add(change);
                     shard.config.leaders.add(change);
                 }
-                ShardState::Fenced(_) | ShardState::Follower(_) => {
-                    shard.followers_count.add(change);
-                }
-                ShardState::NotMember(_) => {}
+                state if state.is_open() => shard.followers_count.add(change),
+                _ => {}
             }
         }
     }

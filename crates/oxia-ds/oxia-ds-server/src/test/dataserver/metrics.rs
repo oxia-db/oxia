@@ -24,13 +24,14 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderResponse, DeleteShardRequest, DeleteShardResponse, Feature,
-    NewTermRequest, NewTermResponse,
+    NewTermRequest, NewTermResponse, TruncateRequest, TruncateResponse,
 };
 
 use super::fixtures::{
     BECOME_LEADER, DELETE_SHARD, DataDir, GET_SHARD_ASSIGNMENTS, INSTANCE, NEW_TERM,
-    PUSH_SHARD_ASSIGNMENTS, bind_instance, boot, call, config, connect, coordinate, get_metrics,
-    new_server, new_term_request, ports, run_alone, seed_shard, standalone, start, value,
+    PUSH_SHARD_ASSIGNMENTS, TRUNCATE, bind_instance, boot, call, config, connect, coordinate,
+    get_metrics, new_server, new_term_request, ports, run_alone, seed_shard, standalone, start,
+    value,
 };
 use super::standalone::ONE_SHARD;
 
@@ -163,6 +164,18 @@ async fn test_server_counts_its_shards_by_their_role() {
     new_term(0, 1).await;
     assert_eq!(counts().await, [1.0, 1.0]);
     lead(0, 1).await;
+    assert_eq!(counts().await, [2.0, 0.0]);
+    // A leader calls this member before the coordinator does: it has no term, and doesn't lead
+    let request = TruncateRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard: 3,
+        term: 1,
+        ..TruncateRequest::default()
+    };
+    let refused = call::<TruncateResponse>(&coordinator, TRUNCATE, &INSTANCE, &request).await;
+    refused.unwrap_err();
+    assert_eq!(counts().await, [2.0, 1.0]);
+    delete(3, 1).await;
     assert_eq!(counts().await, [2.0, 0.0]);
     server.close().await.unwrap();
     // The metrics are the process's, which outlive the server
