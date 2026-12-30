@@ -59,7 +59,7 @@ pub struct CtlSlot<D: ShardDirector> {
     pub(super) manifest: Option<Manifest<D::Fs>>,
     /// Held by a handshake as it binds the server: two coordinators may call at once, as one takes
     /// over from the other, and the write of the `MANIFEST` waits for the disk.
-    binding: Mutex<()>,
+    pub(super) binding: Mutex<()>,
     /// The data slot of each shard, and how many of those of each slot lead.
     pub(crate) routes: RefCell<RouteTable>,
     /// Gives the latest assignments, which the data slots watch, and the health checks.
