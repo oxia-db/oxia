@@ -15,9 +15,7 @@
 //! The tests of the deletion of a shard.
 
 use oxia_ds_db::INVALID_OFFSET;
-use std::future::{Future, poll_fn};
 use std::pin::pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use oxia_ds_db::tests::{poll_now, put, puts};
@@ -25,6 +23,7 @@ use oxia_rt::yield_now;
 
 use crate::director::tests::{INVALID_NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
+use crate::tests::called;
 use crate::{Role, ShardControl, ShardDirector, ShardReplication};
 
 #[compio::test]
@@ -61,7 +60,7 @@ async fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
                 sd
             };
             let reading = sd.db().await.unwrap();
-            let mut deleting = pin!(sd.delete(1));
+            let mut deleting = called(&sd, async |sd| sd.delete(1).await);
             let told = async {
                 loop {
                     match sd.get_status().await {
@@ -129,19 +128,15 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let reading = sd.db().await.unwrap();
-        let mut deleting = pin!(sd.delete(1));
-        let mut fencing = pin!(sd.new_term(Some(2), None));
-        let mut truncating = pin!(sd.truncate(1, 0));
-        assert!(poll_now(deleting.as_mut()).is_pending());
+        let mut deleting = called(&sd, async |sd| sd.delete(1).await);
+        let mut fencing = called(&sd, async |sd| sd.new_term(Some(2), None).await);
+        let mut truncating = called(&sd, async |sd| sd.truncate(1, 0).await);
+        assert!(poll_now(&mut deleting).is_pending());
         // It is under way
         yield_now().await;
-        poll_fn(|cx| {
-            assert!(deleting.as_mut().poll(cx).is_pending());
-            assert!(fencing.as_mut().poll(cx).is_pending());
-            assert!(truncating.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        assert!(poll_now(&mut deleting).is_pending());
+        assert!(poll_now(&mut fencing).is_pending());
+        assert!(poll_now(&mut truncating).is_pending());
         drop(reading);
         deleting.await.unwrap();
         let err = env.director.get(1).unwrap().reading().await.unwrap_err();
@@ -169,9 +164,10 @@ async fn a_later_term_behind_a_deletion_finds_the_shard_closed() {
         sd.write_and_wait(puts(vec![put("k1", "hello")]))
             .await
             .unwrap();
-        let mut deleting = pin!(sd.delete(1));
-        assert!(poll_now(deleting.as_mut()).is_pending());
-        let err = sd.new_term(Some(2), None).await.unwrap_err();
+        let mut deleting = called(&sd, async |sd| sd.delete(1).await);
+        assert!(poll_now(&mut deleting).is_pending());
+        let fencing = called(&sd, async |sd| sd.new_term(Some(2), None).await);
+        let err = fencing.await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         deleting.await.unwrap();
 
@@ -189,7 +185,7 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
         let reading = sd.db().await.unwrap();
-        let mut deleting = pin!(sd.delete(1));
+        let mut deleting = called(&sd, async |sd| sd.delete(1).await);
         let mut closing = pin!(sd.close());
         tokio::select! {
             biased;
@@ -218,15 +214,11 @@ async fn a_close_waits_for_the_deletion_that_is_under_way() {
 async fn test_shards_director_delete_shard_twice_at_once() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let mut first = pin!(sd.delete(1));
-        let mut second = pin!(sd.delete(1));
+        let mut first = called(&sd, async |sd| sd.delete(1).await);
+        let mut second = called(&sd, async |sd| sd.delete(1).await);
         // The first is under way, and the second waits for it
-        poll_fn(|cx| {
-            assert!(first.as_mut().poll(cx).is_pending());
-            assert!(second.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        assert!(poll_now(&mut first).is_pending());
+        assert!(poll_now(&mut second).is_pending());
         first.await.unwrap();
 
         let reopened = lead(&env, 1, 1, None).await;
