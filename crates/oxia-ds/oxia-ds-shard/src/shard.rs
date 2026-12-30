@@ -58,7 +58,7 @@ use crate::{DirectorConfig, Role, ShardLifecycle, ShardRole};
 /// closes, it refuses every call, with [`ShardError::Closed`].
 ///
 /// This is a handle, whose clones are the same shard: its director has one, and so do its calls, its
-/// changes, and the parts of its state. The shard doesn't end as they are dropped.
+/// changes, and its state, whose parts have the `ShardContext` alone. The shard doesn't end as they are dropped.
 pub struct Shard<F: Fs + 'static, R: ReplicationProvider + 'static> {
     pub(crate) inner: Rc<ShardInner<F, R>>,
 }
