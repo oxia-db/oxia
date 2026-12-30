@@ -312,12 +312,9 @@ pub trait ShardControl: ShardRole {
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
-        _ctx: &CancellationToken,
-        _leadership: Leadership,
-    ) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::RoleInvalid { role })
-    }
+        ctx: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError>;
 
     /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once the
     /// leader truncates the follower's log where it diverges from its own, it sends the follower
@@ -331,10 +328,7 @@ pub trait ShardControl: ShardRole {
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
-    async fn add_follower(&self, _new_follower: NewFollower) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
 
     /// Detaches from the shard, which leads `term`, the observer `follower` of `target_shard`, as
     /// Go's `RemoveObserver`. One not attached is left as it is.
@@ -344,13 +338,10 @@ pub trait ShardControl: ShardRole {
     /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
     async fn remove_observer(
         &self,
-        _term: i64,
-        _follower: &str,
-        _target_shard: i64,
-    ) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError>;
 
     /// Freezes the writes of the shard, which leads `term`, or ends the freeze, as Go's `Freeze`. A
     /// frozen leader refuses them with [`ShardError::NotLeader`], so that the clients route them
@@ -362,10 +353,7 @@ pub trait ShardControl: ShardRole {
     /// # Errors
     ///
     /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
-    async fn freeze(&self, _term: i64, _frozen: bool) -> Result<i64, ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it, but that a leader that ends doesn't say that it leads.
@@ -382,10 +370,7 @@ pub trait ShardControl: ShardRole {
     ///
     /// - [`ShardError::TermInvalid`]: the term is before the shard's.
     /// - Those of the log and of the database. What is left opens again for the next call.
-    async fn delete(&self, _term: i64) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::RoleInvalid { role })
-    }
+    async fn delete(&self, term: i64) -> Result<(), ShardError>;
 }
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
@@ -456,13 +441,11 @@ pub trait ShardReplication {
     /// - [`ShardError::Closed`]: the shard was closed, or deleted, meanwhile.
     async fn install_snapshot(
         &self,
-        _term: i64,
-        _split: Option<SplitRange>,
-        _requests: Requests,
-        _replies: Replies,
-    ) -> Result<(), ShardError> {
-        Err(ShardError::NotMember)
-    }
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
 }
 
 /// What every state has, for whoever ends it, or looks at how far the shard is, and the calls of the coordinator and

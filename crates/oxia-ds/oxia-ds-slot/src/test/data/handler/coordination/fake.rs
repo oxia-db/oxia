@@ -156,4 +156,14 @@ impl ShardReplication for FakeShard {
     ) -> Result<oxia_async::Promise<Result<(), ShardError>>, ShardError> {
         unimplemented!()
     }
+
+    async fn install_snapshot(
+        &self,
+        _: i64,
+        _: Option<SplitRange>,
+        _: Requests,
+        _: Replies,
+    ) -> Result<(), ShardError> {
+        unimplemented!()
+    }
 }
