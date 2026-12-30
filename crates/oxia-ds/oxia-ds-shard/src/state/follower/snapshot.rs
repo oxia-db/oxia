@@ -65,8 +65,8 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
     split: Option<SplitRange>,
     mut requests: Requests,
 ) -> Result<Option<Loaded<F, R>>, ShardError> {
-    let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
-    let databases = &shard.inner.config.databases;
+    let (namespace, id) = (&shard.inner.context.namespace, shard.inner.context.id);
+    let databases = &shard.inner.context.config.databases;
     let ctx = shard.inner.tasks.ctx();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
@@ -209,8 +209,8 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         //
         // Not for a split child, whose range the install records
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.inner.context.namespace,
+            shard = shard.inner.context.id,
             term,
             snapshot_offset = offset,
             head_offset = last.offset,
@@ -244,7 +244,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         completed.map_err(|error| {
             ShardError::from(error).change_failed("failed to complete snapshot")
         })?;
-        let opened = shard.open_storage(None).await;
+        let opened = shard.inner.context.open_storage(None).await;
         opened.map_err(|error| error.change_failed("failed to initialize database"))
     };
     let storage = match replaced.await {
@@ -256,8 +256,8 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     };
     let ack_offset = storage.log.applied_offset();
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.inner.context.namespace,
+        shard = shard.inner.context.id,
         term = storage.db.reader().term().number,
         snapshot_size = loaded.size,
         commit_offset = ack_offset,

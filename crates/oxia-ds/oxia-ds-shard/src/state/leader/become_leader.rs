@@ -31,7 +31,7 @@ use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::shard::Storage;
+use crate::shard::{ShardContext, Storage};
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::transport::ReplicationProvider;
@@ -93,14 +93,14 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let tasks = Tasks::new(shard.inner.tasks.ctx().child_token());
     let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
-        shard,
+        &shard.inner.context,
         term,
         &log,
         commit,
         head,
         leadership.replication_factor,
     );
-    let mut applier = Applier::new(shard, term, &log, &committed).finishing(writes);
+    let mut applier = Applier::new(&shard.inner.context, term, &log, &committed).finishing(writes);
     let caught_up = catch_up(ctx, shard, &log, &mut db, &quorum, &mut applier, leadership);
     let StoredSessions {
         sessions,
@@ -121,7 +121,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let quorum = Rc::new(quorum);
     let sessions = Sessions::new(
         tasks.ctx().child_token(),
-        shard,
+        &shard.inner.context,
         Rc::clone(&quorum),
         sessions,
     );
@@ -144,8 +144,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         return Err(error);
     }
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.inner.context.namespace,
+        shard = shard.inner.context.id,
         term,
         "Started leading the shard"
     );
@@ -172,14 +172,18 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.inner.context.namespace,
+            shard = shard.inner.context.id,
             term = quorum.term(),
             %error,
             "Failed to initialize session manager"
         );
     })?;
-    check_features(shard, db.reader(), &leadership.features_supported)?;
+    check_features(
+        &shard.inner.context,
+        db.reader(),
+        &leadership.features_supported,
+    )?;
     Ok(sessions)
 }
 
@@ -216,7 +220,7 @@ async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// the database `db` enabled: a member without them would apply the entries
 /// differently.
 fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard: &Shard<F, R>,
+    shard: &ShardContext<F, R>,
     db: &DbReader<F>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
@@ -227,8 +231,8 @@ fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let term = db.term().number;
     tracing::warn!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.namespace,
+        shard = shard.id,
         term,
         missing = ?features,
         "Refusing to lead: the ensemble does not support features already enabled on the shard"
@@ -250,7 +254,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let running = self.running.borrow();
         let tasks = &running.as_ref().ok_or(ShardError::Closed)?.tasks;
-        if let Some(interval) = self.shard.inner.config.checksum_interval {
+        if let Some(interval) = self.shard.inner.context.config.checksum_interval {
             let records = checksums::record_checksums(Rc::clone(quorum), db.clone(), interval);
             tasks.spawn(records);
         }
@@ -294,8 +298,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         }
         let (shard, term) = (&self.shard, self.term);
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.inner.context.namespace,
+            shard = shard.inner.context.id,
             term,
             count = keys.len(),
             "Deleting the ephemeral records of sessions that are gone"
@@ -310,7 +314,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     ..DeleteRequest::default()
                 });
                 let request = WriteRequest {
-                    shard: Some(shard.inner.id),
+                    shard: Some(shard.inner.context.id),
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
@@ -324,8 +328,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         };
         if let Err(error) = deleted.await {
             tracing::warn!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.inner.context.namespace,
+                shard = shard.inner.context.id,
                 term,
                 %error,
                 "Failed to delete the ephemeral records of sessions that are gone"

@@ -53,7 +53,7 @@ pub(super) async fn record_checksums<F: Fs + 'static, R: ReplicationProvider + '
 /// Has each member record the checksum of its database at the same offset, that of an entry of
 /// `quorum`, as Go's `ProposeRecordChecksum`. It logs whether the entry was applied.
 async fn record<F: Fs + 'static, R: ReplicationProvider + 'static>(quorum: &Quorum<F, R>) {
-    let (shard, term) = (quorum.shard().inner.id, quorum.term());
+    let (shard, term) = (quorum.shard().id, quorum.term());
     let request = ControlRequest {
         value: RecordChecksumRequest::default().into(),
         ..ControlRequest::default()

@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::future::poll_fn;
 use std::mem;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::Poll;
 use std::time::Instant;
 
@@ -33,9 +34,9 @@ use roble::Fs;
 
 use super::snapshot_metrics::SnapshotMetrics;
 use super::target::Target;
-use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
+use crate::shard::ShardContext;
 use crate::state::leader::quorum::Voter;
 use crate::transport::ReplicationProvider;
 use crate::transport::{ReplicateClient, SendSnapshotClient};
@@ -50,7 +51,7 @@ pub(in crate::state::leader::quorum) struct ReplicationSender<
     R: ReplicationProvider + 'static,
 > {
     pub(in crate::state::leader::quorum) ctx: CancellationToken,
-    pub(in crate::state::leader::quorum) shard: Shard<F, R>,
+    pub(in crate::state::leader::quorum) shard: Rc<ShardContext<F, R>>,
     pub(in crate::state::leader::quorum) term: i64,
     pub(in crate::state::leader::quorum) log: Log,
     pub(in crate::state::leader::quorum) committed: WatchedOffset,
@@ -87,7 +88,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
             needs_snapshot = matches!(error, ShardError::LogFailed(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
-                    namespace = shard.inner.namespace,
+                    namespace = shard.namespace,
                     shard = self.target_shard,
                     term,
                     follower = self.member,
@@ -101,7 +102,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
                 && ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember)
             {
                 tracing::warn!(
-                    namespace = shard.inner.namespace,
+                    namespace = shard.namespace,
                     shard = self.target_shard,
                     term,
                     follower = self.member,
@@ -115,7 +116,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
             }
             let retry_after = back_off.next().unwrap_or_default();
             tracing::warn!(
-                namespace = shard.inner.namespace,
+                namespace = shard.namespace,
                 shard = self.target_shard,
                 term,
                 follower = self.member,
@@ -145,7 +146,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
     fn ack(&self, offset: i64) {
         if offset > self.log.durable_offset() {
             tracing::warn!(
-                namespace = self.shard.inner.namespace,
+                namespace = self.shard.namespace,
                 shard = self.target_shard,
                 term = self.term,
                 follower = self.member,
@@ -197,9 +198,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
         let shard = &self.shard;
-        let opened = shard.inner.config.replication_provider.send_snapshot(
+        let opened = shard.config.replication_provider.send_snapshot(
             &self.member,
-            &shard.inner.namespace,
+            &shard.namespace,
             self.target_shard,
             self.term,
             self.split_metadata(),
@@ -226,7 +227,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
         let start = Instant::now();
         while let Some(chunk) = snapshot.next().await? {
             tracing::debug!(
-                namespace = shard.inner.namespace,
+                namespace = shard.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 chunk_name = chunk.name(),
@@ -249,7 +250,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
             self.metrics.bytes_sent.add(size);
         }
         tracing::debug!(
-            namespace = shard.inner.namespace,
+            namespace = shard.namespace,
             shard = self.target_shard,
             follower = self.member,
             "Sent the complete snapshot, waiting for response"
@@ -257,7 +258,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
         let response = stream.close_and_recv().await?;
         let elapsed = start.elapsed();
         tracing::info!(
-            namespace = shard.inner.namespace,
+            namespace = shard.namespace,
             shard = self.target_shard,
             term,
             follower = self.member,
@@ -282,20 +283,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
         let shard = &self.shard;
-        let stream = shard
-            .inner
-            .config
-            .replication_provider
-            .get_replicate_stream(
-                &self.member,
-                &shard.inner.namespace,
-                self.target_shard,
-                self.term,
-                self.split_metadata(),
-            );
+        let stream = shard.config.replication_provider.get_replicate_stream(
+            &self.member,
+            &shard.namespace,
+            self.target_shard,
+            self.term,
+            self.split_metadata(),
+        );
         let stream = stream.await?;
         tracing::info!(
-            namespace = shard.inner.namespace,
+            namespace = shard.namespace,
             shard = self.target_shard,
             term = self.term,
             follower = self.member,
@@ -360,7 +357,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
                 source,
             })?;
             tracing::debug!(
-                namespace = self.shard.inner.namespace,
+                namespace = self.shard.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 offset = entry.offset,
@@ -393,7 +390,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
                 Ok(Some(ack)) => ack,
                 Ok(None) => {
                     tracing::info!(
-                        namespace = shard.inner.namespace,
+                        namespace = shard.namespace,
                         shard = self.target_shard,
                         term,
                         follower = self.member,
@@ -404,7 +401,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
                 Err(status) => {
                     if !matches!(status.code(), Code::Cancelled | Code::Unavailable) {
                         tracing::warn!(
-                            namespace = shard.inner.namespace,
+                            namespace = shard.namespace,
                             shard = self.target_shard,
                             term,
                             follower = self.member,
@@ -416,7 +413,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
                 }
             };
             tracing::debug!(
-                namespace = shard.inner.namespace,
+                namespace = shard.namespace,
                 shard = self.target_shard,
                 follower = self.member,
                 offset = ack.offset,

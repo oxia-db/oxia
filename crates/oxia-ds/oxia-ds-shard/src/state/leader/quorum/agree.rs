@@ -40,8 +40,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let (shard, term) = (&self.shard, self.term);
         let (log, leader_head) = (&self.log, &self.leader_head);
         tracing::debug!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term,
             follower = member,
             leader_head_term = leader_head.term,
@@ -83,8 +83,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let mut last_common = highest_entry_of_term(log, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 follower = member,
                 "No need to truncate follower"
@@ -94,8 +94,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let first_offset = log.first_offset();
         let needs_snapshot = || {
             tracing::info!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 follower = member,
                 ?commit_offset,
@@ -138,25 +138,21 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     ) -> Result<i64, ShardError> {
         let shard = &self.shard;
         let request = TruncateRequest {
-            namespace: shard.inner.namespace.as_bytes().to_vec(),
+            namespace: shard.namespace.as_bytes().to_vec(),
             shard: target_shard,
             term: self.term,
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
         // The member may never answer. Neither the term nor the caller waits for it then
-        let truncated = shard
-            .inner
-            .config
-            .replication_provider
-            .truncate(member, request);
+        let truncated = shard.config.replication_provider.truncate(member, request);
         let truncated = ctx.run_until_cancelled(truncated);
         let truncated = self.ctx().run_until_cancelled(truncated).await;
         let head = truncated.flatten().ok_or(ShardError::Cancelled)??;
         let head = head.head_entry_id;
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = self.term,
             follower = member,
             follower_head_term = head.term,

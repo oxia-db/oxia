@@ -125,7 +125,7 @@ async fn a_close_of_the_director_that_was_dropped_behind_a_change_closes_the_fil
 async fn a_director_that_is_dropped_gives_back_the_files_of_its_shards() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        let leaders = sd.inner.config.leaders.clone();
+        let leaders = sd.inner.context.config.leaders.clone();
         drop(sd);
         let sd = env.director.get(1).unwrap();
         sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
@@ -181,7 +181,7 @@ async fn a_director_that_is_dropped_as_its_shards_close_leaves_nothing() {
         simulate(async |env| {
             let (sd, other) = (lead(&env, 1, 1, None).await, lead(&env, 2, 1, None).await);
             sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
-            let leaders = sd.inner.config.leaders.clone();
+            let leaders = sd.inner.context.config.leaders.clone();
             let shards = [&sd, &other].map(|shard| Rc::downgrade(&shard.inner));
             let reading = sd.db().await.unwrap();
             let db = reading.downgrade();
@@ -209,7 +209,7 @@ async fn a_director_that_is_dropped_as_a_shard_changes_leaves_nothing() {
         let sd = lead(&env, 1, 1, None).await;
         let using = sd.db().await.unwrap();
         let (db, shard) = (using.downgrade(), Rc::downgrade(&sd.inner));
-        let leaders = sd.inner.config.leaders.clone();
+        let leaders = sd.inner.context.config.leaders.clone();
         // It converts the database, which waits for whoever uses it
         let config = NewTermConfig {
             key_sorting: Some(Encoder::Natural),

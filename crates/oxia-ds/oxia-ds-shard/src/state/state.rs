@@ -134,7 +134,7 @@ pub(crate) fn check_new_term<F: Fs + 'static, R: ReplicationProvider + 'static>(
     term: Option<i64>,
     config: Option<&NewTermConfig>,
 ) -> Result<i64, ShardError> {
-    let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
+    let (namespace, id) = (&shard.inner.context.namespace, shard.inner.context.id);
     // After the last term, it is one that the shard refuses
     let term = term.unwrap_or(current.wrapping_add(1));
     if term < current {
@@ -182,7 +182,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let converted = async {
             // The open converts the database, once the two are closed. The log stays
             storage.close().await?;
-            shard.open_storage(Some(key_sorting)).await
+            shard.inner.context.open_storage(Some(key_sorting)).await
         };
         storage = match converted.await {
             Ok(converted) => converted,
@@ -217,8 +217,8 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let commit = &storage.commit;
     let commit_offset = commit.committed().get().max(commit.heard());
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.inner.context.namespace,
+        shard = shard.inner.context.id,
         term,
         head_term = head_entry_id.term,
         head_offset = head_entry_id.offset,
@@ -268,8 +268,8 @@ pub(crate) async fn truncate<F: Fs + 'static, R: ReplicationProvider + 'static>(
         let truncated = log.truncate(head_offset).await;
         if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
             tracing::error!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.inner.context.namespace,
+                shard = shard.inner.context.id,
                 head_offset,
                 commit,
                 "Bug: the leader truncates entries that a quorum committed"
