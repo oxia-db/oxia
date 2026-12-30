@@ -81,13 +81,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
         led.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    /// Once it has its turn, it goes on without its caller: the follower truncates its log all the same, and
-    /// refuses to do it again in the term. The term ends it, and so does the time that the follower has for
-    /// its answer.
-    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        let state = self.current()?;
-        let caller = CancellationToken::new();
-        let _gone_with_the_call = caller.clone().drop_guard();
+    async fn add_follower(
+        &self,
+        ctx: &CancellationToken,
+        new_follower: NewFollower,
+    ) -> Result<(), ShardError> {
+        let (state, caller) = (self.current()?, ctx.clone());
         let (shard, term) = (self.inner.context.id, new_follower.term);
         let added = self.inner.tasks.run(async move {
             let added = async {
@@ -107,13 +106,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Shard<F
 
     async fn remove_observer(
         &self,
+        ctx: &CancellationToken,
         term: i64,
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let (state, follower) = (self.current()?, follower.to_owned());
-        let caller = CancellationToken::new();
-        let _gone_with_the_call = caller.clone().drop_guard();
+        let (state, follower, caller) = (self.current()?, follower.to_owned(), ctx.clone());
         let removed = self.inner.tasks.run(async move {
             let _joining = state.joining(term, &caller).await?;
             state.remove_observer(term, &follower, target_shard).await
