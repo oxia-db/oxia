@@ -82,7 +82,8 @@ pub(crate) struct ShardInner<F: Fs + 'static, R: ReplicationProvider + 'static> 
     /// The state of the shard, which starts as [`NotMember`], without files. One that a change has closed stays here
     /// until the change has the shard become the next one.
     pub(crate) state: RefCell<ShardState<F, R>>,
-    /// Its director was dropped without a close: nobody closes a state any more, so none stays.
+    /// Its director was dropped without a close: nobody closes a state any more, so only a
+    /// [`NotMember`] without files stays.
     is_abandoned: Cell<bool>,
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,

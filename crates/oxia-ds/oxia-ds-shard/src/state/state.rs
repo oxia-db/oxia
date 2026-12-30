@@ -35,11 +35,11 @@
 //! has that has the shard [become](crate::Shard::become_fenced) the next state, also if the change fails. Until
 //! then the others still see the one that has closed, which tells its term and how far its log is.
 
-use buffa::EnumValue;
-use enum_dispatch::enum_dispatch;
 use std::ops::Deref;
 use std::rc::Rc;
 
+use buffa::EnumValue;
+use enum_dispatch::enum_dispatch;
 use oxia_async::Promise;
 use oxia_ds_db::{
     Database, DatabaseReader, INVALID_OFFSET, NewTermConfig, SplitRange, Term, TermConfig, feature,

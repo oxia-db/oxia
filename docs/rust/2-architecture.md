@@ -261,13 +261,14 @@ and RPCs. The clients don't take it.
 
 **The shard decides when a call runs, and the state what it does.** Every call is a method of the shard
 (`handler/`), and each of its functions has no logic of its own: it gets the state, and makes the same call on it.
-`ShardState` has the traits of the shard, for each of its callers: the macro `enum_dispatch` passes a call on to the
-state that it is. Each state implements the calls that it takes, in its own file, and refuses the others. The
-traits refuse by default, with the role of the shard, so that only `Leader` has the calls of the clients.
+`ShardStateInner`, which a `ShardState` derefs to, has the traits of the shard, for each of its callers: the macro
+`enum_dispatch` passes a call on to the state that it is. Each state implements the calls that it takes, in its own
+file, and refuses the others. The traits refuse by default, with the role of the shard, so that only `Leader` has the
+calls of the clients.
 
 A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
-also if the caller goes away. It takes the `control`, opens the files of the shard if they
-aren't open, and then has the state. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+also if the caller goes away. It takes the `control`, opens the files of the shard if they aren't open, and then has
+the state. What several states do for a change is in one function each, in `state/state.rs`, right under the table
 of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
 a stream.
 
@@ -300,12 +301,13 @@ its namespace, its configuration, its tasks, what it shows, and its metrics.
 
 A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
 context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
-The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves no
-state: a leader has its quorum, which holds the shard, so the two would keep each other for ever. The director closes
-its shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its
-grace is over, and the close of the director as the slot stops waits for those that still run. A director that is
-dropped without its close, as by a panic, has each shard forget its state, which gives back the files and the memory.
-No part of a shard asks it for a change, or closes it: a change waits for the parts, which would wait for the change.
+The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves
+a `NotMember` without files, which holds nothing: a leader has its quorum, which holds the shard, so the two would
+keep each other for ever. The director closes its shards at the same time, each in a task of its own that goes on to
+its end: the slot drops its shutdown once its grace is over, and the close of the director as the slot stops waits for
+those that still run. A director that is dropped without its close, as by a panic, has each shard forget its state,
+which gives back the files and the memory. No part of a shard asks it for a change, or closes it: a change waits for
+the parts, which would wait for the change.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
 new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
