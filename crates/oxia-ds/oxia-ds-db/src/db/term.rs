@@ -157,9 +157,9 @@ impl<F: Fs> Db<F> {
     /// notifications are enabled as it says from then on.
     ///
     /// After an error, the term may be recorded, with its configuration, or not,
-    /// and durably or not. The store may also record nothing more until the
-    /// database opens again: a store whose MANIFEST failed refuses the next
-    /// commits, where Go panics.
+    /// and durably or not. The store may also take no change any more until the
+    /// database opens again, if its MANIFEST failed: the next one panics, where
+    /// Go does so at once.
     pub(super) async fn record_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
         let inner = &self.reader.inner;
         let recorded = inner.term.borrow().number;

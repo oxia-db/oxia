@@ -18,6 +18,7 @@
 )]
 
 use std::cell::{Cell, RefCell};
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -293,8 +294,8 @@ async fn test_generated_client_refuses_a_response_that_does_not_decode() {
     server.close().await;
 }
 
-#[test]
-fn test_client_pool_refuses_malformed_targets() {
+#[compio::test]
+async fn test_client_pool_refuses_malformed_targets() {
     let pool = ClientPool::new(None, None);
     let client = pool.client("tls://localhost:1").unwrap();
     assert_eq!(format!("{client:?}"), "Client { .. }");
@@ -311,6 +312,121 @@ fn test_client_pool_refuses_malformed_targets() {
     ] {
         let status = pool.client(target).unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument, "{target}");
+    }
+}
+
+/// A server behind a proxy, which keeps the first connection open once the server it led to is gone:
+/// HTTP/2 still answers its pings, but no call is answered on it any more. A new connection goes to a
+/// server that answers.
+#[derive(Default)]
+struct Proxied {
+    first: Cell<Option<SocketAddr>>,
+    is_gone: Cell<bool>,
+    /// How many health checks fail before one is answered.
+    failures: u32,
+    checks: Cell<u32>,
+}
+
+impl Service for Proxied {
+    async fn call(&self, mut call: Call) -> Status {
+        let client = call.remote_addr();
+        let first = self.first.get().or(client);
+        self.first.set(first);
+        let served = async {
+            if call.path() == HEALTH_CHECK {
+                self.checks.set(self.checks.get() + 1);
+                if !self.checks.get().is_multiple_of(self.failures + 1) {
+                    return Err(Status::unavailable("the server is busy"));
+                }
+            }
+            if call.path() == "/grpc.health.v1.Health/Watch" {
+                return Err(Status::unimplemented(""));
+            }
+            while let Some(message) = call.requests.message().await? {
+                call.responses.send_message(message).await?;
+            }
+            Ok(())
+        };
+        let gone = async {
+            while client != first || !self.is_gone.get() {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = gone => std::future::pending().await,
+            served = served => served.err().unwrap_or_else(|| Status::new(Code::Ok, "")),
+        }
+    }
+
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        find_call_type(method)
+    }
+}
+
+/// As Go's `TestClientPool_RemovesConnectionWhenHealthPingHangs`, and
+/// `TestClientPoolRemoveConnectionKeepsOtherTargets`: both kinds of pools drop a connection that answers
+/// no call. The calls that are left on it end, and the next one goes on a new connection.
+#[compio::test]
+async fn test_client_pool_drops_a_connection_that_answers_no_call() {
+    for checks_health in [true, false] {
+        let proxied = Rc::new(Proxied::default());
+        let server = TestServer::start(Rc::clone(&proxied)).await;
+        let other = start(&Fake::new()).await;
+        let mut pool = ClientPool::new(None, None);
+        pool.checks_health = checks_health;
+        pool.check_interval = Duration::from_millis(50);
+        pool.check_timeout = Duration::from_millis(50);
+        let client = pool.client(&target_of(&server)).unwrap();
+        let stream = client.open(ECHO, HeaderMap::new(), None).await.unwrap();
+        stream.send_message(Bytes::from("a")).await.unwrap();
+        assert_eq!(stream.message().await.unwrap().unwrap(), "a");
+        let kept = pool.client(&target_of(&other)).unwrap();
+        let kept = kept.open(ECHO, HeaderMap::new(), None).await.unwrap();
+
+        proxied.is_gone.set(true);
+        let ended = oxia_rt::timeout(Duration::from_secs(10), stream.message()).await;
+        let ended = ended.expect("the connection is dropped");
+        assert_eq!(ended.unwrap_err().code(), Code::Cancelled);
+        let client = pool.client(&target_of(&server)).unwrap();
+        assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
+
+        kept.send_message(Bytes::from("b")).await.unwrap();
+        assert_eq!(kept.message().await.unwrap().unwrap(), "b");
+        drop((stream, kept, pool));
+        server.close().await;
+        other.close().await;
+    }
+}
+
+/// As Go's `TestClientPool_KeepsConnectionOnTransientHealthFailures`, and
+/// `TestClientPool_RemovesConnectionAfterConsecutiveHealthFailures`: only so many failures in a row drop
+/// a connection, as a server that is busy misses a check.
+#[compio::test]
+async fn test_client_pool_drops_a_connection_after_consecutive_failures() {
+    for (failures, is_kept) in [(MAX_FAILED_CHECKS - 1, true), (MAX_FAILED_CHECKS, false)] {
+        let proxied = Rc::new(Proxied {
+            failures,
+            ..Proxied::default()
+        });
+        let server = TestServer::start(Rc::clone(&proxied)).await;
+        let mut pool = ClientPool::new(None, None);
+        pool.check_interval = Duration::from_millis(5);
+        let client = pool.client(&target_of(&server)).unwrap();
+        let stream = client.open(ECHO, HeaderMap::new(), None).await.unwrap();
+        let checked = async {
+            while proxied.checks.get() < 4 * MAX_FAILED_CHECKS {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let ended = tokio::select! {
+            ended = stream.message() => Some(ended.unwrap_err().code()),
+            () = checked => None,
+            () = oxia_rt::sleep(Duration::from_secs(10)) => panic!("the pool checks nothing"),
+        };
+        assert_eq!(ended, (!is_kept).then_some(Code::Cancelled), "{failures}");
+        drop(stream);
+        server.close().await;
     }
 }
 

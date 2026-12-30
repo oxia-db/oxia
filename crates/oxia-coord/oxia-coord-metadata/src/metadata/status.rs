@@ -158,7 +158,7 @@ impl<P: MetadataProvider> Metadata<P> {
     /// # Errors
     ///
     /// The coordinator doesn't lead any more, the status can't be loaded or stored, or it has namespaces while there
-    /// is no configuration.
+    /// is no configuration. The caller waits before it tries again.
     pub(super) async fn take_over_status(self: Rc<Self>) -> Result<(), MetadataError> {
         let _turn = self.status_turn.lock().await;
         // One of an earlier leadership of this coordinator, which could end after the load
@@ -167,6 +167,7 @@ impl<P: MetadataProvider> Metadata<P> {
             // Its changes hear of the error
             let _ = end.await;
         }
+        let mut refused = None;
         loop {
             self.status.borrow_mut().stored = None;
             let Versioned {
@@ -192,8 +193,11 @@ impl<P: MetadataProvider> Metadata<P> {
                 version: version.clone(),
             });
             match stored {
-                Err(MetadataError::VersionOutdated(_)) => {
+                // If it is the version of the last try, nobody has stored the status since, and the next one would be
+                // refused too: such as for a `ConfigMap` that is there without its key, which can't be created
+                Err(MetadataError::VersionOutdated(_)) if refused.as_ref() != Some(&version) => {
                     info!("The last leader stored the status meanwhile");
+                    refused = Some(version);
                 }
                 stored => return stored.map(drop),
             }

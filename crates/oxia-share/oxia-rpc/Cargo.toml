@@ -26,22 +26,23 @@ publish.workspace = true
 bytes.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
+oxia-async.workspace = true
 oxia-auth.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-net.workspace = true
 oxia-proto.workspace = true
-oxia-rt = { workspace = true, optional = true }
+oxia-rt.workspace = true
 oxia-tls.workspace = true
 oxia-yaml.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"], optional = true }
+tracing.workspace = true
 
 [dev-dependencies]
 buffa.workspace = true
-oxia-rt.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
 # compio-sim's hooks (compio-dst, whose library is still `compio`).
@@ -56,4 +57,4 @@ workspace = true
 
 [features]
 # The server of the tests, for the tests of the crates that build on this one
-test-util = ["dep:oxia-rt", "dep:tokio"]
+test-util = ["dep:tokio"]

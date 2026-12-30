@@ -33,6 +33,7 @@ use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
+    without_retention,
 };
 use crate::tests::files::OpenFiles;
 use crate::tests::new_shard;
@@ -560,6 +561,14 @@ pub(super) async fn assert_split_test_keys<F: Fs + 'static>(fc: &Fc<F>, expected
 impl Env<DirFs> {
     pub(super) fn sim() -> Self {
         Env::new(DirFs::default(), Path::new(""))
+    }
+
+    /// The environment whose logs trim the entries once they are applied.
+    pub(super) fn without_retention(self) -> Self {
+        Env {
+            wal: without_retention(self.wal),
+            ..self
+        }
     }
 
     pub(super) fn crash(&self, fc: Fc) -> Crashed {
