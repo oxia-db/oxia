@@ -20,6 +20,7 @@
     reason = "each test runs alone on its thread, which may wait for the others with ports"
 )]
 
+mod callers;
 mod close;
 mod config;
 mod coordinator;

@@ -347,15 +347,19 @@ where
                             .route_by(ShardPlacement::new(slot_ctx.clone()), find_internal_route)
                             .bridge(&calls)
                             .interceptor(InstanceControl(slot_ctx.clone()))
+                            // A change of a shard has more than one step: it goes on to its end once its caller, the
+                            // coordinator or a leader, is gone
                             .add_service(
                                 OxiaCoordinationServer::new(CoordinationService::new(
                                     slot_ctx.clone(),
                                 ))
-                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                                .max_decoding_message_size(MAX_GRPC_FRAME_SIZE)
+                                .shielded(),
                             )
                             .add_service(
                                 OxiaLogReplicationServer::new(ReplicationService::new(&slot_ctx))
-                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                                    .max_decoding_message_size(MAX_GRPC_FRAME_SIZE)
+                                    .shielded(),
                             ),
                     )
                 }
