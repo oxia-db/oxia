@@ -16,14 +16,24 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::{Duration, Instant};
 
 use compio::net::ToSocketAddrsAsync;
 use grpc_compio::server::{Listener, ListenerOptions};
+use oxia_rt::sleep;
 use socket2::{Domain, Protocol, Socket, Type};
 
 #[cfg(test)]
 #[path = "test/address.rs"]
 mod tests;
+
+/// How long a port that is taken has to come free. With io_uring, the kernel closes the sockets of a
+/// process that was killed some milliseconds after it is gone: a server that starts again at once
+/// finds its port taken.
+const TAKEN_PORT_WAIT: Duration = Duration::from_secs(1);
+
+/// How often a port that is taken is tried meanwhile.
+const TAKEN_PORT_RETRY: Duration = Duration::from_millis(10);
 
 /// The address that `bind_address` names, `host:port`, as Go's `net.Listen`
 /// takes it: the host is an IP address, or a name, which binds its first IPv4
@@ -33,14 +43,20 @@ mod tests;
 ///
 /// # Errors
 ///
-/// If it isn't an address, or if the port is taken: the sockets of the slots
+/// If it isn't an address, or if the port is still taken after a second: the sockets of the slots
 /// share the port, and would let another server share it too.
 pub async fn resolve_bind_address(bind_address: &str) -> io::Result<SocketAddr> {
     let address = lookup(bind_address).await?;
     if address.port() != 0 {
         // Its options are Go's: another server that has just closed on
         // the port doesn't keep it
-        Listener::bind(address, ListenerOptions::new()).await?;
+        let deadline = Instant::now() + TAKEN_PORT_WAIT;
+        while let Err(error) = Listener::bind(address, ListenerOptions::new()).await {
+            if error.kind() != io::ErrorKind::AddrInUse || Instant::now() >= deadline {
+                return Err(error);
+            }
+            sleep(TAKEN_PORT_RETRY).await;
+        }
     }
     Ok(address)
 }

@@ -3114,6 +3114,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "grpc-compio",
+ "oxia-rt",
  "socket2",
 ]
 

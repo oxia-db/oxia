@@ -24,6 +24,7 @@ publish.workspace = true
 
 [dependencies]
 grpc-compio.workspace = true
+oxia-rt.workspace = true
 socket2.workspace = true
 
 # The macro of the tests. compio, or under `--cfg compio_sim` the same release with
