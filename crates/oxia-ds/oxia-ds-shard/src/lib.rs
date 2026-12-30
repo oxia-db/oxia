@@ -438,7 +438,8 @@ pub trait ShardReplication {
     /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: once its
     /// last chunk is there, it replaces the log and the database, and makes the shard a follower. Returns the
     /// commit offset of the snapshot, or none if the leader ends the stream without a chunk. Until then, the shard goes
-    /// on as it was, and takes other calls; if it fails after that, the shard is fenced with the database that is on disk, whole.
+    /// on as it was, and takes other calls; if it fails after that, the shard is fenced with the database that is
+    /// on disk, whole.
     /// `split` is as for [`append_entries`](Self::append_entries).
     ///
     /// A member that has more than the snapshot, and nothing that the leader may not have, keeps it, and returns

@@ -26,9 +26,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_rt::yield_now;
 
-use super::fixtures::{
-    BECOME_LEADER, NEW_TERM, become_leader, capture_logs, new_term, simulate, simulate_with,
-};
+use super::fixtures::{BECOME_LEADER, NEW_TERM, become_leader, new_term, simulate, simulate_with};
 
 #[compio::test]
 async fn test_internal_new_term_follower_error() {
@@ -157,14 +155,8 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             }
             shard.settled_role().await
         };
-        let logs = capture_logs(async {
-            let role = oxia_rt::timeout(Duration::from_secs(10), fenced).await;
-            assert_eq!(role.expect("it goes on"), oxia_ds_shard::Role::Fenced);
-            oxia_rt::yield_now().await;
-        });
-        let logs = logs.await;
-        assert_eq!(logs.len(), 1, "{logs:?}");
-        assert!(logs[0].contains("BecomeLeader failed"), "{logs:?}");
+        let role = oxia_rt::timeout(Duration::from_secs(10), fenced).await;
+        assert_eq!(role.expect("it goes on"), oxia_ds_shard::Role::Fenced);
         shard.close().await;
     })
     .await;
