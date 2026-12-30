@@ -153,7 +153,11 @@ with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, a
 call without a deadline gets 30 s. A channel watches its server's health
 (`Health/Watch`), where Go's pool pings it every 10 s: the calls fail with
 `UNAVAILABLE` while the server says that it doesn't serve, and go again once it does. A
-server that answers `UNIMPLEMENTED` counts as healthy. Once its connection breaks, the
+server that answers `UNIMPLEMENTED` counts as healthy. The watch and the pings don't find a
+connection that a proxy keeps open, and answers the pings of, once the server it led to is
+gone. So the pool also calls `Health/Check` every 10 s, and drops a connection after three
+calls in a row that fail, as Go's does, 40 s at most after it stopped answering: the calls
+left on it end with `CANCELLED`, and the next one dials again. Once its connection breaks, the
 channel dials again on its own, 100 ms after a dial that failed at first and 1 s at most,
 where gRPC's own backoff grows to 120 s. As the Go data server's pools, the
 Rust ones send no token, nor does the watch, which a port that requires one refuses. The
