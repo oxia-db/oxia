@@ -23,7 +23,7 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
-use grpc_compio::{Request, Response, Status};
+use grpc_compio::{Code, Request, Response, Status};
 use oxia_ds_shard::{ShardDirector, feature};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::{
@@ -75,12 +75,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
         );
         let instance_id = String::from_utf8(instance_id.to_vec())
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
-        let slot_ctx = self.slot_ctx.clone();
-        // Even if the coordinator goes away: the write of the MANIFEST isn't cut halfway
-        let tasks = &self.slot_ctx.local().tasks;
-        let bound = tasks.run(async move { slot_ctx.local().bind(&instance_id).await });
-        let panicked = || Status::internal("the shard ended the call without a status");
-        let status = match bound.await.ok_or_else(panicked)? {
+        let status = match self.slot_ctx.local().bind(&instance_id).await {
             Ok(Binding::Bound) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(Binding::AlreadyBound) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
             Err(SlotError::InstanceIdMismatch { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
@@ -151,7 +146,10 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
             ended = pushed => ended,
         };
         ended.inspect_err(|error: &Status| {
-            tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
+            // The coordinator is gone, which is no failure, as in Go
+            if error.code() != Code::Cancelled {
+                tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
+            }
         })?;
         let response = CoordinationShardAssignmentsResponse::default();
         Ok(Response::new(response.encode_to_bytes()))
