@@ -22,17 +22,16 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::BoxError;
 use grpc_compio::server::{Slot, SlotContext};
-use grpc_compio::{BoxError, Request};
+use http::HeaderMap;
 use oxia_async::{CancellationToken, watch};
 use oxia_ds_config::Config;
-use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::transport::GrpcReplicationProvider;
 use oxia_ds_shard::{Director, LeaderCount};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_proto::services::FromWire;
-use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use roble::sim::SimFs;
 
 use super::super::CtlService;
@@ -41,6 +40,8 @@ use crate::CtlSlot;
 use crate::ctl::manifest::{Binding, Manifest};
 use crate::error::SlotError;
 use crate::tests::fixtures::{leading, no_routes, run_alone};
+use crate::tests::local::LocalServer;
+use crate::tests::server::{GET_INFO, HANDSHAKE};
 
 /// The features that the server announces, as their encoding lists them.
 const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -431,13 +432,23 @@ async fn test_handshake_binds_the_server_once_its_coordinator_is_gone() {
             Ok::<_, BoxError>(slot)
         })
         .add_server(|slot_ctx: SlotContext<SimCtl>| async move {
-            let service = CtlService::new(slot_ctx.clone());
-            let request = FromWire::from_wire(Bytes::from_static(b"\x0a\x09cluster-a")).unwrap();
-            let mut shaking = Box::pin(service.handshake(Request::new(request)));
-            assert!(poll_now(shaking.as_mut()).is_pending());
-            // The task has begun to write
-            oxia_rt::yield_now().await;
-            drop(shaking);
+            let service = OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone())).shielded();
+            let server = LocalServer::start(|mut server| server.add_service(service)).await;
+            let client = server.client();
+            // Of another handshake, until the coordinator is gone
+            let binding = slot_ctx.local().binding.lock().await;
+            let call = async |path: &str, message: &'static [u8]| {
+                let headers = HeaderMap::new();
+                client.invoke(path, message.into(), headers, None).await
+            };
+            tokio::select! {
+                biased;
+                shaken = call(HANDSHAKE, b"\x0a\x09cluster-a") => panic!("it doesn't wait: {shaken:?}"),
+                // The server takes the calls of a connection in their order
+                answer = call(GET_INFO, b"") => drop(answer.unwrap()),
+            }
+            call(GET_INFO, b"").await.unwrap();
+            drop(binding);
             let refused = slot_ctx.local().bind("cluster-b").await.unwrap_err();
             assert!(
                 matches!(refused, SlotError::InstanceIdMismatch { .. }),
