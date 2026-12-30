@@ -118,11 +118,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         if self.state()?.senders.contains_key(&member) {
             return Ok(());
         }
-        let agreed = self.agree(ctx, name, shard.inner.id, head, follower.commit_offset);
+        let agreed = self.agree(ctx, name, shard.id, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -140,13 +140,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_follower_ack_offset_count",
-            shard.inner.id,
+            shard.id,
             name.clone(),
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = self.term,
             leader_election_head_term = self.leader_head.term,
             leader_election_head_offset = self.leader_head.offset,
@@ -187,7 +187,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     ) -> Result<(), ShardError> {
         let shard = &self.shard;
         let (name, head) = (&member.name, &member.head_entry_id);
-        let target_shard = observer.target_shard.unwrap_or(shard.inner.id);
+        let target_shard = observer.target_shard.unwrap_or(shard.id);
         let member = Member::Observer {
             name: name.clone(),
             target_shard,
@@ -200,8 +200,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let agreed = self.agree(ctx, name, target_shard, head, None);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
@@ -218,13 +218,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         let gauge = ack_offset_gauge(
             "oxia_server_observer_ack_offset_count",
-            shard.inner.id,
+            shard.id,
             format!("{name}:{target_shard}"),
         );
         self.attach(member, name, target, ack_offset, gauge, db)?;
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
@@ -254,8 +254,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         };
         observer.close().await;
         tracing::info!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.namespace,
+            shard = self.shard.id,
             term = self.term,
             observer = name,
             target_shard,
@@ -289,16 +289,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             Member::Observer { .. } => None,
         };
         let shard = &self.shard;
-        let (namespace, is_observer) = (&shard.inner.namespace, target.is_observer());
+        let (namespace, is_observer) = (&shard.namespace, target.is_observer());
         let target_shard = match place.key() {
-            Member::Follower(_) => shard.inner.id,
+            Member::Follower(_) => shard.id,
             Member::Observer { target_shard, .. } => *target_shard,
         };
         gauge.record(ack_offset);
         let tasks = Tasks::new(self.tasks.ctx().child_token());
         let sender = ReplicationSender {
             ctx: tasks.ctx().clone(),
-            shard: shard.clone(),
+            shard: Rc::clone(shard),
             term: self.term,
             log: self.log.clone(),
             committed: self.committed.clone(),

@@ -29,13 +29,14 @@ use tokio::sync::Mutex;
 use super::leader::{Leader, Running};
 use super::session::Sessions;
 use super::{checksums, split_filter};
+use crate::ShardLifecycle;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::shard::Storage;
+use crate::shard::{ShardContext, Storage};
+use crate::state::Changed;
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::quorum::{FollowerHead, Proposal, ProposalWriter, Quorum};
 use crate::transport::ReplicationProvider;
-use crate::{Shard, ShardLifecycle};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -62,6 +63,8 @@ pub struct Leadership {
 ///
 /// # Errors
 ///
+/// With the next state, but for a part of the leader that panicked:
+///
 /// - Those of [`Quorum::add_follower`].
 /// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
 ///   commit its entries.
@@ -70,16 +73,14 @@ pub struct Leadership {
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard: &Shard<F, R>,
+    shard: &Rc<ShardContext<F, R>>,
     storage: Storage<F>,
     leadership: &Leadership,
-) -> Result<(), ShardError> {
+    followed: Option<i64>,
+) -> Result<Changed<F, R, ()>, ShardError> {
     let head = match storage.log.last_entry_id().await {
         Ok(head) => head,
-        Err(error) => {
-            shard.become_fenced(storage);
-            return Err(error);
-        }
+        Err(error) => return Ok((shard.fenced(storage, followed), Err(error))),
     };
     let heard = storage.commit.heard();
     let Storage {
@@ -90,7 +91,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     let config = db.reader().term();
     let term = config.number;
     let committed = commit.committed().clone();
-    let tasks = Tasks::new(shard.inner.tasks.ctx().child_token());
+    let tasks = Tasks::new(shard.ctx.child_token());
     let (quorum, writes) = Quorum::new(
         tasks.ctx().child_token(),
         shard,
@@ -109,13 +110,14 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
             let commit = quorum.close().await?;
-            shard.become_fenced(Storage { log, db, commit });
             // The quorum ends first as the shard closes, and only says that the member doesn't lead
-            return Err(if shard.inner.tasks.is_closing() {
+            let error = if shard.ctx.is_cancelled() {
                 ShardError::Closed
             } else {
                 error
-            });
+            };
+            let storage = Storage { log, db, commit };
+            return Ok((shard.fenced(storage, followed), Err(error)));
         }
     };
     let quorum = Rc::new(quorum);
@@ -127,7 +129,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
     );
     let worker = ApplyWorker::new(tasks.ctx().child_token(), applier, db);
     let leader = Leader {
-        shard: shard.clone(),
+        shard: Rc::clone(shard),
         term,
         log,
         quorum,
@@ -140,24 +142,22 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationProvider + 'sta
         let mut storage = leader.close().await?;
         // It never led: it still knows what the leaders before told it
         storage.commit.hear(heard);
-        shard.become_fenced(storage);
-        return Err(error);
+        return Ok((shard.fenced(storage, followed), Err(error)));
     }
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.namespace,
+        shard = shard.id,
         term,
         "Started leading the shard"
     );
-    shard.become_leading(leader);
-    Ok(())
+    Ok((leader.into(), Ok(())))
 }
 
 /// Commits `log`, once the followers of `leadership` are attached, and applies it to `db` with
 /// `applier`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     ctx: &CancellationToken,
-    shard: &Shard<F, R>,
+    shard: &ShardContext<F, R>,
     log: &Log,
     db: &mut Db<F>,
     quorum: &Quorum<F, R>,
@@ -172,8 +172,8 @@ async fn catch_up<F: Fs + 'static, R: ReplicationProvider + 'static>(
     let sessions = db.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = quorum.term(),
             %error,
             "Failed to initialize session manager"
@@ -216,7 +216,7 @@ async fn commit_log<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// the database `db` enabled: a member without them would apply the entries
 /// differently.
 fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
-    shard: &Shard<F, R>,
+    shard: &ShardContext<F, R>,
     db: &DbReader<F>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
@@ -227,8 +227,8 @@ fn check_features<F: Fs + 'static, R: ReplicationProvider + 'static>(
     }
     let term = db.term().number;
     tracing::warn!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.namespace,
+        shard = shard.id,
         term,
         missing = ?features,
         "Refusing to lead: the ensemble does not support features already enabled on the shard"
@@ -250,7 +250,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let running = self.running.borrow();
         let tasks = &running.as_ref().ok_or(ShardError::Closed)?.tasks;
-        if let Some(interval) = self.shard.inner.config.checksum_interval {
+        if let Some(interval) = self.shard.config.checksum_interval {
             let records = checksums::record_checksums(Rc::clone(quorum), db.clone(), interval);
             tasks.spawn(records);
         }
@@ -294,8 +294,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         }
         let (shard, term) = (&self.shard, self.term);
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term,
             count = keys.len(),
             "Deleting the ephemeral records of sessions that are gone"
@@ -310,7 +310,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
                     ..DeleteRequest::default()
                 });
                 let request = WriteRequest {
-                    shard: Some(shard.inner.id),
+                    shard: Some(shard.id),
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
@@ -324,8 +324,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
         };
         if let Err(error) = deleted.await {
             tracing::warn!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 %error,
                 "Failed to delete the ephemeral records of sessions that are gone"

@@ -106,13 +106,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         &self,
         key_sorting: Option<Encoder>,
     ) -> Result<OpenFiles<F>, ShardError> {
-        let Storage { log, db, commit } = self.open_storage(key_sorting).await?;
+        let Storage { log, db, commit } = self.inner.context.open_storage(key_sorting).await?;
         Ok((log, db, commit))
     }
 
     /// Has the shard, whose files aren't open, go on with these.
     pub(crate) fn begin(&self, (log, db, commit): OpenFiles<F>) {
-        self.become_fenced(Storage { log, db, commit });
+        let storage = Storage { log, db, commit };
+        self.change_state(self.inner.context.fenced(storage, None));
     }
 
     /// Closes the state of the shard, and takes the files out of it. The shard is of no use then.
@@ -196,7 +197,7 @@ async fn test_files_flush_the_database_before_the_log_trims() {
             if fails {
                 fs.fail_at(1);
             }
-            let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+            let mut applier = Applier::new(&shard.inner.context, 1, &log, commit.committed());
             applier.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -222,7 +223,7 @@ async fn test_files_close_the_database_while_the_log_is_open() {
             open_files(SimFs::new(), config, Rc::default(), 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+        let mut applier = Applier::new(&shard.inner.context, 1, &log, commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applier.apply_up_to(&mut db, 39).await.unwrap();
         drop(applier);

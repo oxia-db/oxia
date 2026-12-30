@@ -35,13 +35,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leade
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Result<Gets<'request, F>, ShardError> {
-        tracing::debug!(shard = self.shard.inner.id, "Received read request");
+        tracing::debug!(shard = self.shard.id, "Received read request");
         Ok(self.db()?.read(request))
     }
 
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.shard.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received list request"
@@ -54,7 +54,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leade
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.shard.id,
             start_inclusive = %request.start_inclusive.escape_ascii(),
             end_exclusive = %request.end_exclusive.escape_ascii(),
             "Received range-scan request"
@@ -64,7 +64,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leade
 
     async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
-            shard = self.shard.inner.id,
+            shard = self.shard.id,
             key = %key.escape_ascii(),
             "Received get sequence updates request"
         );
@@ -86,7 +86,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Leade
             },
             None => self.quorum.committed.get(),
         };
-        let shard = self.shard.inner.id;
+        let shard = self.shard.id;
         tracing::debug!(shard, offset, "Sending first dummy notification");
         // It tells the client that it gets those after `offset`
         let confirmation = NotificationBatch {

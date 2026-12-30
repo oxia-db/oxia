@@ -73,16 +73,6 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Director<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> Drop for Director<F, R> {
-    /// A server that is dropped without its close, as by a panic or a simulated crash, gives back its
-    /// files and its memory: its shards would stay, and with them the runtime that their files keep.
-    fn drop(&mut self) {
-        for shard in self.shards.get_mut().values().flatten() {
-            shard.abandon();
-        }
-    }
-}
-
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Director<F, R> {
     type Fs = F;
     type Shard = Shard<F, R>;
@@ -111,9 +101,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardDirector for Direct
             return Err(ShardError::NotMember);
         };
         if let Some(shard) = place {
-            if namespace != shard.inner.namespace {
+            if namespace != shard.inner.context.namespace {
                 tracing::warn!(
-                    namespace = shard.inner.namespace,
+                    namespace = shard.inner.context.namespace,
                     shard = id,
                     called = namespace,
                     "The call names another namespace than the one of the shard, which it keeps"

@@ -305,7 +305,9 @@ async fn an_election_whose_caller_is_gone_before_it_commits_leaves_the_shard_as_
             let caller = CancellationToken::new();
             caller.cancel();
             let leadership = become_leader_request(2, 1, &[]);
-            let elected = become_leader(&caller, &lc, storage, &leadership).await;
+            let elected = become_leader(&caller, &lc.inner.context, storage, &leadership, None);
+            let (next, elected) = elected.await.ok().unwrap();
+            lc.change_state(next);
             let err = elected.unwrap_err();
             assert!(matches!(err, ShardError::Cancelled), "{err}");
         }

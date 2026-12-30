@@ -645,8 +645,15 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     record_term(&mut db, 1).await;
     let head = log.last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (quorum, durable, settling) =
-        Quorum::with_worker_held_back(ctx, &shard, 1, &log, commit, head, replication_factor);
+    let (quorum, durable, settling) = Quorum::with_worker_held_back(
+        ctx,
+        &shard.inner.context,
+        1,
+        &log,
+        commit,
+        head,
+        replication_factor,
+    );
     (quorum, durable, settling, db)
 }
 
