@@ -266,9 +266,11 @@ the coordinator and of the leaders of other servers: the macro `enum_dispatch` p
 is. Each state implements the calls that it takes, in its own file, and refuses the others. The traits refuse by
 default, with the role of the shard, so that only `Leader` has the calls of the clients.
 
-A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
-also if the caller goes away. It takes the `control`, opens the files of the shard if they aren't open, and then has
-the state. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+A change, of the coordinator or of a leader on another server, runs on the task of its call, which goes on to its end
+also if the caller goes away: the services of the internal port are shielded. The `Tasks` of the shard track it, so that
+the close and the deletion wait for it. It takes the `control`, opens the files of the shard if they aren't open, and
+then has the state. Only the end of its slot cuts it, as a slot fails, or as the last grace of a port is over: that
+leaves on disk what a crash does. What several states do for a change is in one function each, in `state/state.rs`, right under the table
 of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
 a stream.
 
@@ -362,7 +364,7 @@ little as can be holds up a change:
   gives a call 30 s, which the server keeps by itself, but for the election of a split child, which has no
   limit. A later term, or a deletion, waits for it until then: a coordinator sends one election at a time. The
   shard is then fenced in the term of the election, with all of its entries, also the one that the election
-  proposed, and the later term goes on from there. An election whose caller is gone logs its failure itself.
+  proposed, and the later term goes on from there.
 
 Nothing else ends a change of the shard: one that waits has its turn also if its caller is gone. A
 truncation whose leader is gone cuts nothing under the stream of the next one, as a shard whose stream is

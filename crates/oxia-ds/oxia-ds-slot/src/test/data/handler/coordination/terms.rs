@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,7 +19,7 @@ use buffa::Message;
 use http::HeaderMap;
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::error::ShardError;
-use oxia_ds_shard::tests::{append_all, open};
+use oxia_ds_shard::tests::{append_all, called, open};
 use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_ds_shard::{INVALID_OFFSET, ShardControl};
 use oxia_error::{Code, ProtocolError};
@@ -193,8 +192,8 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
 
-        let mut earlier = pin!(shard.new_term(Some(2), None));
-        assert!(poll_now(earlier.as_mut()).is_pending());
+        let mut earlier = called(&shard, async |shard| shard.new_term(Some(2), None).await);
+        assert!(poll_now(&mut earlier).is_pending());
         // It is under way: a later one that waits with it would go ahead of it
         yield_now().await;
         let (_, status) = env.call(NEW_TERM, &new_term(1, 3)).await;

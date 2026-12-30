@@ -23,7 +23,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::transport::tests::FakeReplicationProvider;
-use crate::{NewFollower, Role, ShardControl};
+use crate::{NewFollower, Observer, Role, ShardControl};
 use oxia_ds_db::tests::{get_value, poll_now, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
@@ -33,6 +33,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::state::leader::quorum::NO_OP_VALUE;
+use crate::tests::called;
 use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
@@ -658,7 +659,9 @@ async fn streams_ended(env: Env) -> Vec<String> {
 async fn a_follower_joins_without_its_caller() {
     simulate(async |env| {
         let lc = leader_without_f2(&env).await;
-        let adding = add_follower(&lc, 2, "f2", (0, 5), None);
+        let adding = called(&lc, async |lc| {
+            add_follower(lc, 2, "f2", (0, 5), None).await
+        });
         let added = oxia_rt::timeout(Duration::from_millis(20), adding).await;
         added.expect_err("the follower answered");
         let mut again = pin!(add_follower(&lc, 2, "f2", (0, 5), None));
@@ -681,7 +684,20 @@ async fn a_call_whose_caller_is_gone_does_not_wait_for_its_turn() {
     simulate(async |env| {
         let lc = leader_without_f2(&env).await;
         for _ in 0..3 {
-            let adding = add_observer(&lc, 2, "f2", (0, 5), Some(7));
+            let ctx = CancellationToken::new();
+            let _ends_with_the_call = ctx.clone().drop_guard();
+            let new_follower = NewFollower {
+                term: 2,
+                head: follower_head("f2", (0, 5), None),
+                observer: Some(Observer {
+                    target_shard: Some(7),
+                    ..Observer::default()
+                }),
+                ..NewFollower::default()
+            };
+            let adding = called(&lc, async move |lc| {
+                lc.add_follower(&ctx, new_follower).await
+            });
             let added = oxia_rt::timeout(Duration::from_millis(20), adding).await;
             added.expect_err("the observer answered");
         }

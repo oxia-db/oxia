@@ -17,6 +17,8 @@ use std::error::Error;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -37,6 +39,9 @@ const START_LIMIT: Duration = Duration::from_secs(600);
 /// coordinator, which fails with `E`.
 pub(super) struct Host<E> {
     pub(super) machine: Machine,
+    /// Its server has the scenario's leave to panic, and does as it opens a store
+    /// ([`SimFileFs`](crate::fs::SimFileFs)).
+    pub(super) fails: Arc<AtomicBool>,
     running: RefCell<Option<Running<E>>>,
 }
 
@@ -59,6 +64,7 @@ impl<E: Error + 'static> Host<E> {
     pub(super) fn new(name: String, datacenter: Datacenter) -> Self {
         Host {
             machine: machine::add(name, datacenter),
+            fails: Arc::default(),
             running: RefCell::default(),
         }
     }
@@ -94,6 +100,8 @@ impl<E: Error + 'static> Host<E> {
         let addresses = ports.map(|port| self.address(port));
         let (starts, started) = oneshot::channel();
         let (closes, closed) = oneshot::channel();
+        self.fails.store(false, Ordering::Relaxed);
+        let fails = Arc::clone(&self.fails);
         let main = Rc::new(Cell::new(Some((server, addresses, starts, closes))));
         // A process boots its main again only on a restart, which the harness
         // doesn't do: a crashed server starts as a new process
@@ -101,7 +109,7 @@ impl<E: Error + 'static> Host<E> {
             .cores(cores.get())
             .machine(self.machine)
             .spawn(move || {
-                let main = main.take();
+                let (main, fails) = (main.take(), Arc::clone(&fails));
                 async move {
                     let main = main.expect("a process boots once");
                     let (mut server, addresses, starts, closes) = main;
@@ -120,7 +128,10 @@ impl<E: Error + 'static> Host<E> {
                     if !serving.is_finished() {
                         let _ = starts.send(());
                     }
-                    let _ = closes.send(serving.await.expect("a server doesn't panic"));
+                    match serving.await {
+                        Ok(ended) => drop(closes.send(ended)),
+                        Err(_) => assert!(fails.load(Ordering::Relaxed), "a server doesn't panic"),
+                    }
                 }
             });
         if started.await.is_err() {
