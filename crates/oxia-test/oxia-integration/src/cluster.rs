@@ -15,6 +15,8 @@
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
@@ -204,7 +206,10 @@ impl Cluster {
         let config = self.config();
         let start = self.servers[i].start(self.cores, [PUBLIC_PORT, INTERNAL_PORT], |ctx| {
             let replication = ReplicationProviderFactory::default();
-            DataServer::with_providers(ctx, config, SimFileFs, replication)
+            let fs = SimFileFs {
+                fails: Arc::clone(&self.servers[i].fails),
+            };
+            DataServer::with_providers(ctx, config, fs, replication)
         });
         start.await
     }
@@ -253,6 +258,13 @@ impl Cluster {
     /// wrote, synced or not, as the page cache of a machine that stays up does.
     pub fn kill(&self, i: usize) {
         self.servers[i].kill();
+    }
+
+    /// Has a slot of server `i` fail as it opens the next store, of a shard that is new to it: every call that the
+    /// server runs is cut where it is, the changes of the shards with them. The server is then to be
+    /// [killed](Self::kill), as its process ends.
+    pub fn fail_a_slot(&self, i: usize) {
+        self.servers[i].fails.store(true, Ordering::Relaxed);
     }
 
     fn config(&self) -> Config {
