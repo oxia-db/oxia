@@ -320,6 +320,11 @@ pub trait ShardControl: ShardRole {
     /// leader truncates the follower's log where it diverges from its own, it sends the follower
     /// the entries it misses. A follower already attached is left as it is.
     ///
+    /// It waits for its turn, behind the other followers that join, no longer than `ctx` lasts, which its caller
+    /// cancels as it goes away. Once it has its turn, it goes on without its caller: the follower truncates its log
+    /// all the same, and refuses to do it again in the term. The term ends it, and so does the time that the follower
+    /// has for its answer.
+    ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
@@ -328,16 +333,22 @@ pub trait ShardControl: ShardRole {
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
-    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
+    async fn add_follower(
+        &self,
+        ctx: &CancellationToken,
+        new_follower: NewFollower,
+    ) -> Result<(), ShardError>;
 
     /// Detaches from the shard, which leads `term`, the observer `follower` of `target_shard`, as
-    /// Go's `RemoveObserver`. One not attached is left as it is.
+    /// Go's `RemoveObserver`. One not attached is left as it is. It waits for its turn as
+    /// [`add_follower`](Self::add_follower) does, no longer than `ctx` lasts.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
     async fn remove_observer(
         &self,
+        ctx: &CancellationToken,
         term: i64,
         follower: &str,
         target_shard: i64,
