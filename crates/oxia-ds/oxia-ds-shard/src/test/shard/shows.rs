@@ -15,11 +15,10 @@
 //! The tests of what a shard shows, before its files open, and of what its states refuse.
 
 use oxia_ds_db::INVALID_OFFSET;
-use oxia_stream::LocalClient;
 
 use crate::director::tests::{Env, simulate};
 use crate::shard::*;
-use crate::{Leadership, NewFollower, ShardControl, ShardReplication};
+use crate::{NewFollower, ShardControl, ShardReplication};
 
 /// A shard whose files aren't open has no member here.
 #[compio::test]
@@ -37,51 +36,29 @@ async fn a_shard_whose_files_are_closed_has_no_member() {
     );
 }
 
-/// A state refuses the calls that the shard does itself, the deletion and the snapshot, in every role, and all
-/// but a leader refuse those that only a leader takes. So whoever calls a state past the shard gets a refusal,
-/// and no half of a change.
+/// All states but a leader refuse the calls that only a leader takes.
 #[compio::test]
 async fn a_state_refuses_the_calls_that_it_does_not_take() {
     simulate(async |env| {
-        for expected in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
+        for expected in [Role::NotMember, Role::Fenced, Role::Follower] {
             let sd = env.shard(1);
             sd.open(None).await.unwrap();
             if expected != Role::NotMember {
                 sd.new_term(Some(1), None).await.unwrap();
             }
-            match expected {
-                Role::Follower => {
-                    sd.truncate(1, INVALID_OFFSET).await.unwrap();
-                }
-                Role::Leader => {
-                    let leadership = Leadership {
-                        term: 1,
-                        replication_factor: 1,
-                        ..Leadership::default()
-                    };
-                    sd.lead(leadership).await.unwrap();
-                }
-                _ => {}
+            if expected == Role::Follower {
+                sd.truncate(1, INVALID_OFFSET).await.unwrap();
             }
             let state = sd.current().unwrap();
             assert_eq!(state.role(), expected);
 
-            let err = state.delete(1).await.unwrap_err();
-            let refused = matches!(err, ShardError::RoleInvalid { role } if role == expected);
-            assert!(refused, "{expected:?}: {err}");
-            let (_leader, requests, replies) = LocalClient::open(1);
-            let err = state.install_snapshot(1, None, requests, replies).await;
-            let err = err.unwrap_err();
-            assert!(matches!(err, ShardError::NotMember), "{expected:?}: {err}");
-            if expected != Role::Leader {
-                for err in [
-                    state.add_follower(NewFollower::default()).await,
-                    state.remove_observer(1, "f1", 1).await,
-                ] {
-                    let err = err.unwrap_err();
-                    let refused = matches!(err, ShardError::NotLeader { role } if role == expected);
-                    assert!(refused, "{expected:?}: {err}");
-                }
+            for err in [
+                state.add_follower(NewFollower::default()).await,
+                state.remove_observer(1, "f1", 1).await,
+            ] {
+                let err = err.unwrap_err();
+                let refused = matches!(err, ShardError::NotLeader { role } if role == expected);
+                assert!(refused, "{expected:?}: {err}");
             }
             sd.close().await;
         }

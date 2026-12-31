@@ -85,11 +85,11 @@ use self::transport::ReplicationProvider;
 // The states, for `enum_dispatch`, which has them take the calls below: it writes its code where it finds the last
 // of the two, the traits and their enum. So the traits stay below the `mod` lines
 use self::shard::Storage;
-use self::state::ShardStateInner;
 use self::state::fenced::Fenced;
 use self::state::follower::Follower;
 use self::state::leader::Leader;
 use self::state::notmember::NotMember;
+use self::state::{Changed, ShardStateInner};
 
 /// The role of a shard, which every one of its callers can ask for. The calls that only one role takes tell it to
 /// those who come to another.
@@ -268,7 +268,6 @@ pub trait ShardSession: ShardRole {
 /// What the coordinator calls a shard with, whatever its role: it moves the shard between terms and
 /// roles. The leader alone takes [`add_follower`](Self::add_follower),
 /// [`remove_observer`](Self::remove_observer) and [`freeze`](Self::freeze).
-#[enum_dispatch]
 pub trait ShardControl: ShardRole {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the term
     /// before, records the term, with `config`, if the call has one, and returns where its log ends
@@ -313,12 +312,9 @@ pub trait ShardControl: ShardRole {
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
-        _ctx: &CancellationToken,
-        _leadership: Leadership,
-    ) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::RoleInvalid { role })
-    }
+        ctx: &CancellationToken,
+        leadership: Leadership,
+    ) -> Result<(), ShardError>;
 
     /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once the
     /// leader truncates the follower's log where it diverges from its own, it sends the follower
@@ -332,10 +328,7 @@ pub trait ShardControl: ShardRole {
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
-    async fn add_follower(&self, _new_follower: NewFollower) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
 
     /// Detaches from the shard, which leads `term`, the observer `follower` of `target_shard`, as
     /// Go's `RemoveObserver`. One not attached is left as it is.
@@ -345,13 +338,10 @@ pub trait ShardControl: ShardRole {
     /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
     async fn remove_observer(
         &self,
-        _term: i64,
-        _follower: &str,
-        _target_shard: i64,
-    ) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError>;
 
     /// Freezes the writes of the shard, which leads `term`, or ends the freeze, as Go's `Freeze`. A
     /// frozen leader refuses them with [`ShardError::NotLeader`], so that the clients route them
@@ -363,10 +353,7 @@ pub trait ShardControl: ShardRole {
     /// # Errors
     ///
     /// [`ShardError::NotLeader`], and [`ShardError::TermInvalid`]: the term isn't the shard's.
-    async fn freeze(&self, _term: i64, _frozen: bool) -> Result<i64, ShardError> {
-        let role = self.role();
-        Err(ShardError::NotLeader { role })
-    }
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it, but that a leader that ends doesn't say that it leads.
@@ -379,16 +366,11 @@ pub trait ShardControl: ShardRole {
     /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. The
     /// caller then has the director [forget](ShardDirector::remove) the shard.
     ///
-    /// The shard does it itself, whatever its state, and none of the states implements this: they refuse it.
-    ///
     /// # Errors
     ///
     /// - [`ShardError::TermInvalid`]: the term is before the shard's.
     /// - Those of the log and of the database. What is left opens again for the next call.
-    async fn delete(&self, _term: i64) -> Result<(), ShardError> {
-        let role = self.role();
-        Err(ShardError::RoleInvalid { role })
-    }
+    async fn delete(&self, term: i64) -> Result<(), ShardError>;
 }
 
 /// What the leader of a shard, on another server, calls this member with: a fenced shard, or a
@@ -396,7 +378,6 @@ pub trait ShardControl: ShardRole {
 ///
 /// It is what a follower takes from its leader. What a leader calls its followers with is a
 /// [`ReplicationProvider`].
-#[enum_dispatch]
 pub trait ShardReplication {
     /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
     /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader
@@ -448,8 +429,7 @@ pub trait ShardReplication {
     /// A member that has more than the snapshot, and nothing that the leader may not have, keeps it, and answers
     /// the offset of the snapshot too.
     ///
-    /// The shard loads the snapshot itself, beside its state, and none of the states implements this: they
-    /// refuse it.
+    /// The snapshot loads beside the state of the shard.
     ///
     /// # Errors
     ///
@@ -461,18 +441,24 @@ pub trait ShardReplication {
     /// - [`ShardError::Closed`]: the shard was closed, or deleted, meanwhile.
     async fn install_snapshot(
         &self,
-        _term: i64,
-        _split: Option<SplitRange>,
-        _requests: Requests,
-        _replies: Replies,
-    ) -> Result<(), ShardError> {
-        Err(ShardError::NotMember)
-    }
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
 }
 
-/// What every state has, for whoever ends it, or looks at how far the shard is.
+/// What every state has, for whoever ends it, or looks at how far the shard is, and the calls of the coordinator and
+/// of the leaders of other servers, as the shard makes them on it.
+///
+/// Those that change the shard, [`new_term`](Self::new_term), [`become_leader`](Self::become_leader),
+/// [`truncate`](Self::truncate) and [`append_entries`](Self::append_entries), give the next state to the shard, by
+/// [`Changed`]. With an error in the place of that, the shard keeps this one: the state refused the change, or its
+/// [`close`](Self::close) failed.
 #[enum_dispatch]
-pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
+pub(crate) trait ShardLifecycle<F: Fs + 'static, R: ReplicationProvider + 'static>:
+    ShardRole
+{
     /// The term, or [`INVALID_TERM`](oxia_ds_db::INVALID_TERM). It tells it also once it has closed.
     fn term(&self) -> i64;
 
@@ -485,14 +471,14 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
         self.log().is_some()
     }
 
-    /// Whether the member has followed the leader of the term, also if it is fenced again in that term since. The
+    /// The term, if the member has followed its leader, also if it is fenced again in that term since. The
     /// leader then counts on the log, also on its entries of earlier terms: the member told it that it has them.
-    fn has_followed(&self) -> bool {
-        false
+    fn followed(&self) -> Option<i64> {
+        None
     }
 
-    /// Ends what runs in the state, and gives back the files, still open, for the next state. Whoever calls it
-    /// has the shard become that one, whatever fails.
+    /// Ends what runs in the state, and gives back the files, still open, for the next state. A change that calls it
+    /// returns that one, whatever fails then, and the shard [goes on](Shard::change_state) with it.
     ///
     /// Nothing works on them then, but the reads in progress of the clients, which have the only
     /// other handles on the database: what the state appended to the log is durable, or dropped,
@@ -520,6 +506,62 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static>: ShardRole {
         let role = self.role();
         Err(ShardError::NotLeader { role })
     }
+
+    /// As [`ShardControl::new_term`].
+    async fn new_term(
+        &self,
+        term: Option<i64>,
+        config: Option<NewTermConfig>,
+    ) -> Result<Changed<F, R, FencedHead>, ShardError>;
+
+    /// As [`ShardControl::become_leader`].
+    async fn become_leader(
+        &self,
+        _ctx: &CancellationToken,
+        _leadership: Leadership,
+    ) -> Result<Changed<F, R, ()>, ShardError> {
+        let role = self.role();
+        Err(ShardError::RoleInvalid { role })
+    }
+
+    /// As [`ShardControl::add_follower`], in its [turn](Self::joining).
+    async fn add_follower(&self, _new_follower: NewFollower) -> Result<(), ShardError> {
+        let role = self.role();
+        Err(ShardError::NotLeader { role })
+    }
+
+    /// As [`ShardControl::remove_observer`], in its [turn](Self::joining).
+    async fn remove_observer(
+        &self,
+        _term: i64,
+        _follower: &str,
+        _target_shard: i64,
+    ) -> Result<(), ShardError> {
+        let role = self.role();
+        Err(ShardError::NotLeader { role })
+    }
+
+    /// As [`ShardControl::freeze`].
+    async fn freeze(&self, _term: i64, _frozen: bool) -> Result<i64, ShardError> {
+        let role = self.role();
+        Err(ShardError::NotLeader { role })
+    }
+
+    /// As [`ShardControl::get_status`].
+    async fn get_status(&self) -> Result<ShardStatus, ShardError>;
+
+    /// As [`ShardReplication::truncate`].
+    async fn truncate(&self, term: i64, head_offset: i64)
+    -> Result<Changed<F, R, i64>, ShardError>;
+
+    /// As [`ShardReplication::append_entries`].
+    async fn append_entries(
+        &self,
+        term: i64,
+        split: Option<SplitRange>,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>, ShardError>;
 }
 
 /// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
