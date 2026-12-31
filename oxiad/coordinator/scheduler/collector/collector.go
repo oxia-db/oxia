@@ -35,7 +35,15 @@ const (
 	statusTimeout = 5 * time.Second
 	// parallelism bounds the status requests in flight.
 	parallelism = 16
+	// StableTime is how long a data server that was down has to stay up before
+	// it takes leaders back. One that fails its health checks under load gets
+	// that load back with them, and fails again: a loop of elections.
+	StableTime = 5 * time.Minute
 )
+
+// Availability reports whether a data server is running, and since when: zero
+// for one that never failed.
+type Availability func(name string) (running bool, since time.Time)
 
 // Collector collects the snapshot of each round, and the stats of its shards
 // from their leaders, at most once per collection interval of the auto-split.
@@ -48,11 +56,11 @@ const (
 //
 // A Collector is not safe for concurrent use: the scheduler loop owns it.
 type Collector struct {
-	ctx      context.Context
-	logger   *slog.Logger
-	metadata coordmetadata.Metadata
-	running  func(name string) bool
-	rpc      rpc.ControllerRPCProvider
+	ctx          context.Context
+	logger       *slog.Logger
+	metadata     coordmetadata.Metadata
+	availability Availability
+	rpc          rpc.ControllerRPCProvider
 	// sampled is the time of the last sample, and overshoots its result.
 	sampled    time.Time
 	overshoots map[int64]float64
@@ -76,27 +84,29 @@ type tracker struct {
 }
 
 // New returns a Collector that reads metadata, whether each data server is
-// running with running, and the stats of the shards with provider, until ctx
-// is done.
-func New(ctx context.Context, metadata coordmetadata.Metadata, running func(name string) bool,
+// running with availability, and the stats of the shards with provider, until
+// ctx is done.
+func New(ctx context.Context, metadata coordmetadata.Metadata, availability Availability,
 	provider rpc.ControllerRPCProvider) *Collector {
 	return &Collector{
-		ctx:      ctx,
-		logger:   slog.With(slog.String("component", "snapshot-collector")),
-		metadata: metadata,
-		running:  running,
-		rpc:      provider,
-		trackers: make(map[int64]*tracker),
+		ctx:          ctx,
+		logger:       slog.With(slog.String("component", "snapshot-collector")),
+		metadata:     metadata,
+		availability: availability,
+		rpc:          provider,
+		trackers:     make(map[int64]*tracker),
 		evaluationsCounter: metric.NewCounter("oxia_coordinator_autosplit_evaluations_total",
 			"Number of threshold evaluation cycles", "count", map[string]any{}),
 	}
 }
 
 // Collect returns the snapshot of the cluster from the metadata, with the data
-// servers that are down, so that the plan moves nothing that needs them; the
-// dispatch checks them again before it sends an action. It doesn't sample the stats of the shards: see Sample. It returns the error of
-// a read that failed.
-func (c *Collector) Collect() (*stats.ClusterStats, error) {
+// servers that are down at now, so that the plan moves nothing that needs
+// them, and the ones that came back less than StableTime before, which take no
+// leader; the dispatch checks the ones that are down again before it sends an
+// action. It doesn't sample the stats of the shards: see Sample. It returns
+// the error of a read that failed.
+func (c *Collector) Collect(now time.Time) (*stats.ClusterStats, error) {
 	dataServers, errDataServers := c.metadata.ListDataServer()
 	dataServerStatuses, errDataServerStatuses := c.metadata.ListDataServerStatus()
 	namespaces, errNamespaces := c.metadata.ListNamespace()
@@ -106,7 +116,9 @@ func (c *Collector) Collect() (*stats.ClusterStats, error) {
 	}
 	s := stats.New(dataServers, namespaces, statuses)
 	for name, dataServer := range s.DataServers {
-		dataServer.Down = !c.running(name)
+		running, since := c.availability(name)
+		dataServer.Down = !running
+		dataServer.Recovering = running && now.Sub(since) < StableTime
 		// A removed data server is no longer in the configuration: its stored
 		// status keeps its labels, which the anti-affinities of its replicas
 		// still need until they are drained
