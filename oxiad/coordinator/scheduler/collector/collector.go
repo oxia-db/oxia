@@ -73,6 +73,9 @@ type Collector struct {
 	// quarantines holds until when each shard whose transfer failed takes no
 	// other one.
 	quarantines map[int64]time.Time
+	// elected holds the shards that an action elected, until their ensembles
+	// caught up.
+	elected map[int64]bool
 
 	evaluationsCounter metric.Counter
 }
@@ -100,6 +103,7 @@ func New(ctx context.Context, metadata coordmetadata.Metadata, availability Avai
 		rpc:          provider,
 		trackers:     make(map[int64]*tracker),
 		quarantines:  make(map[int64]time.Time),
+		elected:      make(map[int64]bool),
 		evaluationsCounter: metric.NewCounter("oxia_coordinator_autosplit_evaluations_total",
 			"Number of threshold evaluation cycles", "count", map[string]any{}),
 	}
@@ -109,7 +113,8 @@ func New(ctx context.Context, metadata coordmetadata.Metadata, availability Avai
 // servers that are down at now, so that the plan moves nothing that needs
 // them, and the ones that came back less than StableTime before, which take no
 // leader; the dispatch checks the ones that are down again before it sends an
-// action. It marks the shards that are quarantined at now. It doesn't sample the stats of the shards: see Sample. It returns
+// action. It marks the shards that are quarantined at now, and the ones that
+// catch up with an election of the scheduler. It doesn't sample the stats of the shards: see Sample. It returns
 // the error of a read that failed.
 func (c *Collector) Collect(now time.Time) (*stats.ClusterStats, error) {
 	dataServers, errDataServers := c.metadata.ListDataServer()
@@ -138,7 +143,21 @@ func (c *Collector) Collect(now time.Time) (*stats.ClusterStats, error) {
 			shard.Quarantined = true
 		}
 	}
+	for id := range c.elected {
+		if shard := s.GetShard(id); shard == nil || shard.CaughtUp {
+			delete(c.elected, id)
+		} else {
+			shard.CatchingUp = true
+		}
+	}
 	return s, nil
+}
+
+// SetElected records that an action ran an election of a shard, which its
+// members then catch up with. The status alone doesn't tell: nothing reports
+// the catch-up of a child of a split before its first election.
+func (c *Collector) SetElected(shard int64) {
+	c.elected[shard] = true
 }
 
 // Quarantine keeps the leader of a shard where it is until a time, as its last

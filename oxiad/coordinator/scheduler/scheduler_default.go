@@ -150,8 +150,9 @@ func (s *scheduler) run() {
 }
 
 // dispatch sends the actions of the round that started at now, waits for them,
-// and reports whether they all succeeded. The shard of a transfer that failed
-// is quarantined.
+// and reports whether they all succeeded. The leader of a shard then stays
+// until its members caught up, and for the quarantine time after its transfer
+// failed.
 func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, now time.Time,
 	quarantine time.Duration) bool {
 	succeeded := true
@@ -161,7 +162,10 @@ func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, 
 			succeeded = false
 		}
 		switch result.Action.(type) {
+		case *action.ChangeEnsembleAction:
+			s.collector.SetElected(result.Action.GetShard())
 		case *action.ElectionAction:
+			s.collector.SetElected(result.Action.GetShard())
 			// Each attempt is an election, and nothing in the metadata tells
 			// the next plan that this one failed
 			if result.Err != nil {

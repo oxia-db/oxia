@@ -61,11 +61,11 @@ func TestNew(t *testing.T) {
 		"r":  {DataServer: &proto.DataServer{Identity: r}, Removed: true},
 	}, s.DataServers)
 	assert.Equal(t, &NamespaceStats{AntiAffinities: zones, Shards: map[int64]*ShardStats{
-		1: {Ensemble: []string{"n0", "r"}, Leader: "n0", Splittable: true},
-		2: {Ensemble: []string{"n0"}, Splitting: true, CatchingUp: true},
-		3: {Ensemble: []string{"n0"}, Changing: true, CatchingUp: true},
-		5: {Ensemble: []string{"n0"}, CatchingUp: true},
-		6: {Ensemble: []string{"n0"}, CatchingUp: true},
+		1: {Ensemble: []string{"n0", "r"}, Leader: "n0", Splittable: true, CaughtUp: true},
+		2: {Ensemble: []string{"n0"}, Splitting: true},
+		3: {Ensemble: []string{"n0"}, Changing: true},
+		5: {Ensemble: []string{"n0"}},
+		6: {Ensemble: []string{"n0"}},
 	}, DeletingShards: 1}, s.Namespaces["a"])
 	assert.Equal(t, &NamespaceStats{Shards: map[int64]*ShardStats{}}, s.Namespaces["b"])
 }

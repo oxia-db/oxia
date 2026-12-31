@@ -19,8 +19,12 @@ type ShardStats struct {
 	Leader    string
 	Changing  bool
 	Splitting bool
-	// CatchingUp is set from an election until every member of the ensemble has
-	// the entries of the leader: one can still be copying them.
+	// CaughtUp is set once every member of the ensemble has the entries that
+	// the leader had at its election. No election has set it yet for a child of
+	// a split.
+	CaughtUp bool
+	// CatchingUp is set while a member copies the shard after an action of the
+	// scheduler.
 	CatchingUp bool
 	// Quarantined is set for a while after a transfer of the leader failed.
 	Quarantined bool

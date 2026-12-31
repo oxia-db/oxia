@@ -63,11 +63,11 @@ func New(dataServers map[string]commonobject.Borrowed[*proto.DataServer],
 			}
 			hashRange := shard.GetInt32HashRange()
 			ns.Shards[id] = &ShardStats{
-				Ensemble:   ensemble,
-				Leader:     shard.GetLeader().GetNameOrDefault(),
-				Changing:   shard.GetEnsembleChange() != nil,
-				Splitting:  shard.GetSplit() != nil,
-				CatchingUp: !shard.GetEnsembleCaughtUp(),
+				Ensemble:  ensemble,
+				Leader:    shard.GetLeader().GetNameOrDefault(),
+				Changing:  shard.GetEnsembleChange() != nil,
+				Splitting: shard.GetSplit() != nil,
+				CaughtUp:  shard.GetEnsembleCaughtUp(),
 				Splittable: shard.GetStatusOrDefault() == proto.ShardStatusSteadyState &&
 					hashRange.GetMax()-hashRange.GetMin() >= 1 && len(shard.GetPendingDeleteShardNodes()) == 0,
 			}
