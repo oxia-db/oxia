@@ -19,6 +19,7 @@ import (
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	"github.com/oxia-db/oxia/oxiad/coordinator/metadata/provider"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
+	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/collector"
 )
 
 func TestSchedulerDrainsARemovedDataServer(t *testing.T) {
@@ -191,7 +193,7 @@ func TestSchedulerPlansAroundADataServerDown(t *testing.T) {
 		1: {Ensemble: identities("r", "n0")},
 		2: {Ensemble: identities("r", "n2")},
 	})
-	s := New(t.Context(), metadata, func(name string) bool { return name != "n1" }, nil)
+	s := New(t.Context(), metadata, func(name string) (bool, time.Time) { return name != "n1", time.Time{} }, nil)
 	t.Cleanup(func() { assert.NoError(t, s.Close()) })
 
 	targets := map[int64]string{}
@@ -206,6 +208,34 @@ func TestSchedulerPlansAroundADataServerDown(t *testing.T) {
 	assert.Equal(t, map[int64]string{1: "n2", 2: "n0"}, targets)
 }
 
+// The leaders of a data server that failed don't go back to it as soon as it
+// answers again, however uneven they are: only once it stayed up.
+func TestSchedulerKeepsTheLeadersOffARecoveringDataServer(t *testing.T) {
+	metadata := newFakeMetadata(t)
+	metadata.config.LoadBalancer = &proto.LoadBalancer{ScheduleInterval: "10ms"}
+	shards := make(map[int64]*proto.ShardMetadata)
+	for id := range int64(6) {
+		// n2 failed, and n0 and n1 lead its shards
+		shards[id] = &proto.ShardMetadata{Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0", "n1")[id%2]}
+	}
+	metadata.setShards("a", shards)
+	var since atomic.Value
+	since.Store(time.Now())
+	s := New(t.Context(), metadata, func(name string) (bool, time.Time) {
+		if name == "n2" {
+			return true, since.Load().(time.Time)
+		}
+		return true, time.Time{}
+	}, nil)
+	t.Cleanup(func() { assert.NoError(t, s.Close()) })
+
+	assert.Never(t, func() bool { return len(s.GetActions()) > 0 }, 200*time.Millisecond, 10*time.Millisecond)
+
+	since.Store(time.Now().Add(-collector.StableTime))
+	election := (<-s.GetActions()).(*action.ElectionAction)
+	assert.Equal(t, "n2", election.PreferredLeader)
+}
+
 func start(t *testing.T, metadata *fakeMetadata) Scheduler {
 	t.Helper()
 	s := New(t.Context(), metadata, running, nil)
@@ -213,9 +243,9 @@ func start(t *testing.T, metadata *fakeMetadata) Scheduler {
 	return s
 }
 
-// running reports every data server running.
-func running(string) bool {
-	return true
+// running reports every data server running, since it joined.
+func running(string) (bool, time.Time) {
+	return true, time.Time{}
 }
 
 func identities(names ...string) []*proto.DataServerIdentity {

@@ -28,7 +28,8 @@ import (
 //  1. Replicas: it drains the removed data servers, then evens out the
 //     replicas of each namespace, then of all of them.
 //  2. Leaders: once no replica moves, it evens out the leaders the same way,
-//     since every replace runs an election that may move a leader.
+//     since every replace runs an election that may move a leader. A data
+//     server that was down takes none until it stayed up for a while.
 //  3. Shard load: once nothing else moves, it splits a shard over the size or
 //     the throughput threshold of the auto-split, one at a time, and the next
 //     rounds balance its children.

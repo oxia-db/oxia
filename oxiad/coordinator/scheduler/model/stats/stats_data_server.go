@@ -20,4 +20,7 @@ type DataServerStats struct {
 	*proto.DataServer
 	Removed bool
 	Down    bool
+	// Recovering is set while the data server hasn't stayed up long enough
+	// since it was last down.
+	Recovering bool
 }
