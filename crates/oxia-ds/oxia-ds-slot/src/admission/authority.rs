@@ -18,7 +18,7 @@
 use std::rc::Rc;
 
 use grpc_compio::server::Call;
-use grpc_compio::service::{Layer, Next};
+use grpc_compio::service::{Interceptor, Next};
 use oxia_error::{ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 
@@ -43,7 +43,7 @@ pub(crate) struct AuthorityControl {
     pub(crate) validate: bool,
 }
 
-impl Layer for AuthorityControl {
+impl Interceptor for AuthorityControl {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         if self.validate {
             if !self.assignments.initialized() {

@@ -120,10 +120,10 @@ futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.14.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # Its generator of the services that the servers implement. Its default features
 # are those of prost-build, which it is made on.
-grpc-compio-build = "0.13.0"
+grpc-compio-build = "0.14.0"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
 # RustCrypto, as the crate has no ring backend, and its PEM keys, which the

@@ -15,12 +15,14 @@
 //! The tests of which entries a member drops for its leader. Go's member goes by the offset alone, so
 //! they are not in the Go tests.
 
+use oxia_ds_db::tests::poll_now;
 use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::Append;
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::{append_all, entry_id};
+use crate::tests::called;
 use crate::{Role, ShardReplication};
 
 /// The member led term 3, and nobody got its entry. The leader of term 5 has one of term 2 at the same
@@ -89,6 +91,29 @@ async fn test_follower_truncates_again_until_the_leader_has_its_last_entry() {
             }
             let err = truncate_to(&fc, 7, (2, 2)).await.unwrap_err();
             assert!(matches!(err, ShardError::RoleInvalid { .. }), "{err}");
+            assert_eq!(terms(&fc).await, [1, 1, 2]);
+            fc.close().await;
+        })
+        .await;
+    }
+}
+
+/// The leader is gone before it hears the answer. The member has truncated its log all the same, stays fenced,
+/// and tells its new last entry to the next new term, of the same number or a later one, whose leader goes on
+/// from there.
+#[compio::test]
+async fn test_follower_truncates_for_a_leader_that_is_gone() {
+    for term in [7, 8] {
+        simulate(async |env| {
+            let fc = fenced_with(&env, &[1, 1, 2, 3, 5], 7).await;
+            let mut truncating = called(&fc, async |fc| fc.truncate(7, entry_id(4, 4)).await);
+            assert!(poll_now(&mut truncating).is_pending());
+            drop(truncating);
+            let fencing = called(&fc, async move |fc| new_term(fc, term).await);
+            let fenced = fencing.await.unwrap();
+            assert_eq!(head(&fenced), (3, 3));
+            assert_eq!(truncate_to(&fc, term, (2, 3)).await.unwrap(), (2, 2));
+            assert_eq!(fc.settled_role().await, Role::Follower);
             assert_eq!(terms(&fc).await, [1, 1, 2]);
             fc.close().await;
         })

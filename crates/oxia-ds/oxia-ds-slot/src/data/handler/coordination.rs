@@ -17,13 +17,14 @@
 //! server are the ctl slot's ([routing](../../../../../../docs/rust/3-routing.md) §9): they never come
 //! here, and would get `Unimplemented`.
 
-use oxia_async::CancellationToken;
-use std::rc::Rc;
+use std::convert::Infallible;
+use std::future::pending;
 
 use buffa::Message;
 use bytes::Bytes;
-use grpc_compio::server::SlotContext;
+use grpc_compio::server::{CallerGone, SlotContext};
 use grpc_compio::{Request, Response, Status};
+use oxia_async::CancellationToken;
 use oxia_ds_shard::{
     FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, ShardControl,
     ShardDirector,
@@ -45,11 +46,20 @@ use crate::{DataSlot, ToCtl};
 /// The answer to a call: the encoding of its response, or the status that it ends with.
 type Answer = Result<Response<Bytes>, Status>;
 
+/// Cancels `ctx` once `caller` is gone, and never ends: a change that waits no longer than its caller runs beside it.
+async fn cancel_with_caller(caller: Option<CallerGone>, ctx: &CancellationToken) -> Infallible {
+    if let Some(caller) = caller {
+        caller.gone().await;
+        ctx.cancel();
+    }
+    pending().await
+}
+
 /// The service of the coordinator on a data slot.
 ///
-/// A call goes with the coordinator, if it gives up on it, and the shard goes on without it, but for an
-/// election: `BecomeLeader` stops waiting for the followers, as Go's leader, which waits for them with
-/// the context of the call. `DeleteShard` goes on to its end, as it has two steps.
+/// The service is shielded: a call that has started goes on to its end if the coordinator gives up on it. But an
+/// election stops waiting for the followers then, as Go's leader, which waits for them with the context of the call,
+/// and a member that joins, or is removed, doesn't wait for its turn.
 #[derive(Debug)]
 pub(crate) struct CoordinationService<D: ShardDirector + 'static> {
     slot_ctx: SlotContext<DataSlot<D>>,
@@ -95,6 +105,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
 
     /// The shard, which the server opens if no call did, leads its term.
     async fn become_leader(&self, request: Request<RequestView<BecomeLeaderRequest>>) -> Answer {
+        let caller = request.caller_gone();
         let request = request.get_ref().reborrow();
         let namespace = String::from_utf8_lossy(request.namespace);
         let (shard, term) = (request.shard, request.term);
@@ -115,16 +126,19 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             followers: followers.collect(),
             features_supported: request.features_supported.to_vec(),
         };
-        // The leader waits for its followers no longer than this call lasts
+        // The leader waits for its followers no longer than its caller
         let ctx = CancellationToken::new();
-        let _ends_with_the_call = ctx.clone().drop_guard();
         let led = async {
             let director = &self.slot_ctx.local().director;
             let shard = director.get_or_create(shard, &namespace)?;
             shard.become_leader(&ctx, leadership).await
         };
-        led.await
-            .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
+        let led = tokio::select! {
+            biased;
+            led = led => led,
+            never = cancel_with_caller(caller, &ctx) => match never {},
+        };
+        led.inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
         Ok(Response::new(
             BecomeLeaderResponse::default().encode_to_bytes(),
         ))
@@ -132,6 +146,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
 
     /// The leader of the shard replicates to one more follower.
     async fn add_follower(&self, request: Request<RequestView<AddFollowerRequest>>) -> Answer {
+        let caller = request.caller_gone();
         let request = request.get_ref().reborrow();
         let follower = String::from_utf8_lossy(request.follower_name);
         let (shard, term) = (request.shard, request.term);
@@ -165,13 +180,20 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
                     .map(hash_range),
             }),
         };
+        // It waits for its turn no longer than its caller
+        let ctx = CancellationToken::new();
         let added = async {
             // In another role, the shard refuses it once it has checked its term: a call of an earlier one
             // isn't to be tried again
             let leader = self.slot_ctx.local().director.get_leader(shard)?;
-            leader.add_follower(new_follower).await
+            leader.add_follower(&ctx, new_follower).await
         };
-        added.await.inspect_err(|error| {
+        let added = tokio::select! {
+            biased;
+            added = added => added,
+            never = cancel_with_caller(caller, &ctx) => match never {},
+        };
+        added.inspect_err(|error| {
             tracing::warn!(shard, term, %follower, %error, "AddFollower failed");
         })?;
         Ok(Response::new(
@@ -184,15 +206,23 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         &self,
         request: Request<RequestView<RemoveObserverRequest>>,
     ) -> Answer {
+        let caller = request.caller_gone();
         let request = request.get_ref().reborrow();
         let follower = String::from_utf8_lossy(request.follower_name);
         let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
         tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
+        let ctx = CancellationToken::new();
         let removed = async {
             let leader = self.slot_ctx.local().director.get_leader(shard)?;
-            leader.remove_observer(term, &follower, target_shard).await
+            let removed = leader.remove_observer(&ctx, term, &follower, target_shard);
+            removed.await
         };
-        removed.await.inspect_err(|error| {
+        let removed = tokio::select! {
+            biased;
+            removed = removed => removed,
+            never = cancel_with_caller(caller, &ctx) => match never {},
+        };
+        removed.inspect_err(|error| {
             tracing::warn!(shard, term, %follower, %error, "RemoveObserver failed");
         })?;
         Ok(Response::new(
@@ -219,33 +249,27 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         Ok(Response::new(response.encode_to_bytes()))
     }
 
-    /// The shard is deleted, and its slot forgets it before the answer. Both go on to their end if the
-    /// coordinator gives up on the call: in between, the slot would keep a shard that refuses every
-    /// call.
+    /// The shard is deleted, and its slot forgets it before the answer.
     async fn delete_shard(&self, request: Request<RequestView<DeleteShardRequest>>) -> Answer {
-        let (slot_ctx, request) = (self.slot_ctx.clone(), request.into_inner());
-        let tasks = Rc::clone(&slot_ctx.local().tasks);
-        let deleted = tasks.run(async move {
-            let request = request.reborrow();
-            let namespace = String::from_utf8_lossy(request.namespace);
-            let (shard, term) = (request.shard, request.term);
-            let deleted = async {
-                let director = &slot_ctx.local().director;
-                let shard = director.get_or_create(shard, &namespace)?;
-                shard.delete(term).await
-            };
-            deleted
-                .await
-                .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
-            // The ctl slot hears of it first, for its count: the call that makes the shard again may ask
-            // it, which counts the shard again. This fails only once it has stopped, and so the server
-            let ctl = slot_ctx.bridge().mailbox(CTL_SLOT);
-            let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
-            slot_ctx.local().director.remove(shard);
-            Ok(DeleteShardResponse::default().encode_to_bytes())
-        });
-        let panicked = || Status::internal("the shard ended the call without a status");
-        deleted.await.ok_or_else(panicked)?.map(Response::new)
+        let request = request.get_ref().reborrow();
+        let namespace = String::from_utf8_lossy(request.namespace);
+        let (shard, term) = (request.shard, request.term);
+        let deleted = async {
+            let director = &self.slot_ctx.local().director;
+            let shard = director.get_or_create(shard, &namespace)?;
+            shard.delete(term).await
+        };
+        deleted
+            .await
+            .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
+        // The ctl slot hears of it first, for its count: the call that makes the shard again may ask
+        // it, which counts the shard again. This fails only once it has stopped, and so the server
+        let ctl = self.slot_ctx.bridge().mailbox(CTL_SLOT);
+        let _ = ctl.mail(ToCtl::Left(Left { shard })).await;
+        self.slot_ctx.local().director.remove(shard);
+        Ok(Response::new(
+            DeleteShardResponse::default().encode_to_bytes(),
+        ))
     }
 
     /// The status of the shard, whatever its role.

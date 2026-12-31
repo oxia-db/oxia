@@ -244,6 +244,26 @@ async fn test_leader_stops_asking_once_nobody_waits() {
     .await;
 }
 
+/// Nor does it ask once more if the caller goes away just as a member answers.
+#[compio::test]
+async fn test_leader_asks_nothing_more_once_its_caller_is_gone() {
+    simulate(async |env| {
+        let quorum = Leading::new(&env, 0, &[1, 1, 2, 2, 4, 6]).await;
+        let (ctx, head) = (CancellationToken::new(), entry_id(5, 4));
+        let gone = ctx.clone();
+        answer_truncates(&env, move |_| {
+            gone.cancel();
+            entry_id(3, 3)
+        });
+        let agreed = (quorum.quorum).agree(&ctx, "f1", SHARD, &head, None).await;
+        let err = agreed.unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        assert_eq!(requests(&env), [(4, 4)]);
+        quorum.close().await;
+    })
+    .await;
+}
+
 /// A leader that leads term [`TERM`], alone, for the tests of where it agrees with a member.
 struct Leading {
     quorum: Quorum<SimFs, FakeReplicationProvider>,
@@ -261,7 +281,7 @@ impl Leading {
         let head = log.last_entry_id().await.unwrap();
         commit.commit(head.offset);
         let ctx = CancellationToken::new();
-        let (quorum, _) = Quorum::new(ctx, &shard, TERM, &log, commit, head, 3);
+        let (quorum, _) = Quorum::new(ctx, &shard.inner.context, TERM, &log, commit, head, 3);
         Leading { quorum, log, db }
     }
 

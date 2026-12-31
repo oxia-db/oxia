@@ -19,6 +19,7 @@ use std::fmt::Write;
 use std::pin::pin;
 
 use buffa::{EnumValue, Message};
+use oxia_async::CancellationToken;
 use oxia_ds_db::INVALID_OFFSET;
 use oxia_ds_db::tests::{poll_now, put, puts};
 use oxia_proto::replication::{Append, LogEntry};
@@ -216,10 +217,9 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
         }
         // Of a leader that sends no chunk
         "InstallSnapshot" => {
-            let (client, requests, replies) = LocalClient::open(1);
+            let (client, requests, _) = LocalClient::open(1);
             client.finish().await;
-            let installed = sd.install_snapshot(term, None, requests, replies);
-            installed.await
+            sd.install_snapshot(term, None, requests).await.map(drop)
         }
         "AddFollower" => {
             let new_follower = NewFollower {
@@ -231,9 +231,13 @@ async fn ask(sd: &Sd, change: &str) -> Result<(), ShardError> {
                 observer: None,
                 features_supported: None,
             };
-            sd.add_follower(new_follower).await
+            sd.add_follower(&CancellationToken::new(), new_follower)
+                .await
         }
-        "RemoveObserver" => sd.remove_observer(term, "f1", 1).await,
+        "RemoveObserver" => {
+            sd.remove_observer(&CancellationToken::new(), term, "f1", 1)
+                .await
+        }
         "Freeze" => sd.freeze(term, true).await.map(drop),
         "Delete" => sd.delete(term).await,
         change => panic!("{change}"),

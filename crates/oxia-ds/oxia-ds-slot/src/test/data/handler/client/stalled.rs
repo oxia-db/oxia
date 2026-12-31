@@ -77,13 +77,13 @@ impl Close {
             Close::Snapshot => {
                 led.new_term(Some(term + 1), None).await?;
                 let chunks = snapshot_of(led, term + 1).await;
-                let (client, requests, replies) = LocalClient::open(chunks.len() + 1);
+                let (client, requests, _) = LocalClient::open(chunks.len() + 1);
                 for chunk in chunks {
                     client.send(chunk).await;
                 }
                 client.finish().await;
-                let installed = led.install_snapshot(term + 1, None, requests, replies);
-                installed.await
+                let installed = led.install_snapshot(term + 1, None, requests);
+                installed.await.map(drop)
             }
             Close::Conversion => {
                 let config = NewTermConfig {

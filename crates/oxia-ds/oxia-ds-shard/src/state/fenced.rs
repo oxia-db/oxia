@@ -21,6 +21,7 @@
 //!   when the leader asks.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise};
@@ -31,15 +32,15 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::shard::Storage;
+use crate::shard::{ShardContext, Storage};
 use crate::state::CommitOffset;
 use crate::state::apply_worker::{Applier, ApplyWorker};
 use crate::state::leader::become_leader;
-use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::state::{Changed, check_new_term, check_term, fence, follow, truncate};
 use crate::transport::ReplicationProvider;
 use crate::{
-    Leadership, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
-    ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
+    Leadership, NewTermConfig, Role, ShardLifecycle, ShardReader, ShardRole, ShardSession,
+    ShardStatus, ShardWriter, SplitRange,
 };
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
@@ -61,7 +62,7 @@ pub struct FencedHead {
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
 /// it knows are committed.
 pub(crate) struct Fenced<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shard: Shard<F, R>,
+    shard: Rc<ShardContext<F, R>>,
     term: i64,
     log: Log,
     has_followed: bool,
@@ -71,15 +72,19 @@ pub(crate) struct Fenced<F: Fs + 'static, R: ReplicationProvider + 'static> {
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Fenced<F, R> {
     /// The shard of `storage`, whose state has closed, or that just opened. It may have
-    /// [followed](ShardLifecycle::has_followed) the leader of the term before.
-    pub(crate) fn new(shard: &Shard<F, R>, storage: Storage<F>, has_followed: bool) -> Self {
+    /// [followed](ShardLifecycle::followed) the leader of the term before.
+    pub(crate) fn new(
+        shard: &Rc<ShardContext<F, R>>,
+        storage: Storage<F>,
+        has_followed: bool,
+    ) -> Self {
         let Storage { log, db, commit } = storage;
         let term = db.reader().term().number;
-        let ctx = shard.inner.tasks.ctx().child_token();
+        let ctx = shard.ctx.child_token();
         let applier = Applier::new(shard, term, &log, commit.committed());
         let worker = ApplyWorker::new(ctx, applier, db);
         Fenced {
-            shard: shard.clone(),
+            shard: Rc::clone(shard),
             term,
             log,
             has_followed,
@@ -94,7 +99,12 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for Fenced<F, 
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fenced<F, R> {
+/// It refuses the clients, who go to the leader.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Fenced<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Fenced<F, R> {}
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Fenced<F, R> {}
+
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for Fenced<F, R> {
     fn term(&self) -> i64 {
         self.term
     }
@@ -103,8 +113,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fe
         Some(&self.log)
     }
 
-    fn has_followed(&self) -> bool {
-        self.has_followed
+    fn followed(&self) -> Option<i64> {
+        self.has_followed.then_some(self.term)
     }
 
     async fn close(&self) -> Result<Storage<F>, ShardError> {
@@ -113,42 +123,40 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Fe
         let log = self.log.clone();
         Ok(Storage { log, db, commit })
     }
-}
 
-/// It refuses the clients, who go to the leader.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for Fenced<F, R> {}
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for Fenced<F, R> {}
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for Fenced<F, R> {}
-
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Fenced<F, R> {
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
-    ) -> Result<FencedHead, ShardError> {
+    ) -> Result<Changed<F, R, FencedHead>, ShardError> {
         let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
-        fence(&self.shard, self.close().await?, term, config.as_ref()).await
+        let storage = self.close().await?;
+        Ok(fence(&self.shard, storage, term, config.as_ref(), self.followed()).await)
     }
 
     async fn become_leader(
         &self,
         ctx: &CancellationToken,
         leadership: Leadership,
-    ) -> Result<(), ShardError> {
+    ) -> Result<Changed<F, R, ()>, ShardError> {
         check_term(leadership.term, self.term)?;
-        become_leader(ctx, &self.shard, self.close().await?, &leadership).await
+        let storage = self.close().await?;
+        become_leader(ctx, &self.shard, storage, &leadership, self.followed()).await
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         Ok(ShardStatus::of_member(self.role(), self.term, &self.log))
     }
-}
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fenced<F, R> {
     /// It then follows the leader that asked.
-    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
+    async fn truncate(
+        &self,
+        term: i64,
+        head: EntryId,
+    ) -> Result<Changed<F, R, EntryId>, ShardError> {
         check_term(term, self.term)?;
-        truncate(&self.shard, self.close().await?, None, &head).await
+        let storage = self.close().await?;
+        Ok(truncate(&self.shard, storage, None, &head).await)
     }
 
     /// The first entry of the stream makes it a follower for the others.
@@ -158,7 +166,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Fen
         split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
-    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+    ) -> Result<Changed<F, R, Promise<Result<(), ShardError>>>, ShardError> {
         check_term(term, self.term)?;
         let storage = self.close().await?;
         Ok(follow(

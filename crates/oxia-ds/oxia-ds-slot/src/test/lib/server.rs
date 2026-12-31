@@ -174,9 +174,9 @@ impl TestServer {
                     if start.has_services() {
                         router = add_public_services(router, &slot_ctx);
                     }
-                    router = router.layer(check);
+                    router = router.interceptor(check);
                     if matches!(start, Start::InitialShards) {
-                        router = router.layer(NoteAuthority);
+                        router = router.interceptor(NoteAuthority);
                     }
                     Ok::<_, BoxError>(router)
                 }
@@ -190,7 +190,7 @@ impl TestServer {
                     if start.has_services() {
                         router = add_internal_services(router, &slot_ctx);
                     }
-                    Ok::<_, BoxError>(router.layer(InstanceControl(slot_ctx)))
+                    Ok::<_, BoxError>(router.interceptor(InstanceControl(slot_ctx)))
                 }
             })
             .serve();
@@ -387,10 +387,8 @@ fn add_public_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Rout
 fn add_internal_services(router: Router, slot_ctx: &SlotContext<TestData>) -> Router {
     let coordination = CoordinationService::new(slot_ctx.clone());
     router
-        .add_service(OxiaCoordinationServer::new(coordination))
-        .add_service(OxiaLogReplicationServer::new(ReplicationService::new(
-            slot_ctx,
-        )))
+        .add_service(OxiaCoordinationServer::new(coordination).shielded())
+        .add_service(OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx)).shielded())
 }
 
 /// The server of `port` on a data slot, whose number it adds to `ports`, with the bridge `calls` to
@@ -436,7 +434,7 @@ impl AuthenticationProvider for CountingProvider {
 }
 
 /// Answers each call with its slot, the shards that the slot runs, and the authority that it was sent
-/// to, if a layer noted it. As the handlers do, it makes the shard of a call that may make one, if the
+/// to, if an interceptor noted it. As the handlers do, it makes the shard of a call that may make one, if the
 /// slot is assigned it, and of no other call.
 struct Whereabouts(SlotContext<TestData>);
 

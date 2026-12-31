@@ -26,7 +26,6 @@ use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::SnapshotResponse;
 use roble::Fs;
 
 use crate::director::tests::closing_well;
@@ -47,7 +46,7 @@ use oxia_ds_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 pub(super) use oxia_ds_db::tests::log_to_nowhere;
 use oxia_ds_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
 use oxia_ds_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
-use oxia_stream::{LocalClient, Replies, Requests};
+use oxia_stream::{LocalClient, Requests};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -218,22 +217,21 @@ impl<F: Fs + 'static> Env<F> {
         split: Option<SplitRange>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), ShardError> {
-        let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
+        let (caller, requests, sender) = self.send_snapshot(chunks);
         let term = match chunks.first() {
             Some(chunk) => chunk.term,
             None => fc.term().await,
         };
         let handler = {
             let fc = fc.clone();
-            spawn(async move { install(&fc, term, split, requests, replies).await })
+            spawn(async move { install(&fc, term, split, requests).await })
         };
-        let result = handler.await.unwrap();
-        drop(sender);
-        while let Some(message) = caller.next().await {
-            let response = SnapshotResponse::decode_from_slice(&message).unwrap();
-            assert_eq!(response.ack_offset, fc.applied_offset().await);
+        let installed = handler.await.unwrap();
+        drop((caller, sender));
+        if let Some(offset) = installed? {
+            assert_eq!(offset, fc.applied_offset().await);
         }
-        result
+        Ok(())
     }
 
     /// The stream on which a leader sends `chunks`, and the task that sends
@@ -241,8 +239,8 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) fn send_snapshot(
         &self,
         chunks: &[SnapshotChunk],
-    ) -> (Rc<LocalClient>, (Requests, Replies), JoinHandle<()>) {
-        let (caller, requests, replies) = LocalClient::open(AHEAD);
+    ) -> (Rc<LocalClient>, Requests, JoinHandle<()>) {
+        let (caller, requests, _) = LocalClient::open(AHEAD);
         let caller = Rc::new(caller);
         let sender = {
             let caller = Rc::clone(&caller);
@@ -254,7 +252,7 @@ impl<F: Fs + 'static> Env<F> {
                 caller.finish().await;
             })
         };
-        (caller, (requests, replies), sender)
+        (caller, requests, sender)
     }
 
     pub(super) async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
@@ -511,9 +509,8 @@ pub(super) async fn install<F: Fs + 'static>(
     term: i64,
     split: Option<SplitRange>,
     requests: Requests,
-    replies: Replies,
-) -> Result<(), ShardError> {
-    let installed = fc.install_snapshot(term, split, requests, replies);
+) -> Result<Option<i64>, ShardError> {
+    let installed = fc.install_snapshot(term, split, requests);
     installed.await
 }
 

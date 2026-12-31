@@ -14,6 +14,7 @@
 //! A shard without a term, [`NotMember`].
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use oxia_async::Promise;
 use oxia_ds_db::INVALID_TERM;
@@ -23,31 +24,31 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::shard::Storage;
-use crate::state::{check_new_term, fence};
+use crate::shard::{ShardContext, Storage};
+use crate::state::{Changed, check_new_term, fence};
 use crate::transport::ReplicationProvider;
 use crate::{
-    FencedHead, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle, ShardReader,
-    ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
+    FencedHead, NewTermConfig, Role, ShardLifecycle, ShardReader, ShardRole, ShardSession,
+    ShardStatus, ShardWriter, SplitRange,
 };
 
 /// A shard that has no term, as far as anyone knows: nobody has opened its files yet, or they closed, or they have
 /// none. That is so if a leader called this member before the coordinator did, or if the member lost its files.
 /// Nothing works on them, and only a new term, a snapshot or its deletion changes it.
 pub(crate) struct NotMember<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    /// The shard, with its log, if a change opened its files: the next change opens them otherwise.
-    open: Option<(Shard<F, R>, Log)>,
+    shard: Rc<ShardContext<F, R>>,
+    /// The log, if a change opened the files: the next change opens them otherwise.
+    log: Option<Log>,
     /// None without files, and once it has closed.
     storage: Cell<Option<Storage<F>>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> NotMember<F, R> {
     /// The one of a shard whose files are open, with its storage, or are not.
-    pub(crate) fn new(files: Option<(&Shard<F, R>, Storage<F>)>) -> Self {
-        let files = files.map(|(shard, storage)| ((shard.clone(), storage.log.clone()), storage));
-        let (open, storage) = files.unzip();
+    pub(crate) fn new(shard: &Rc<ShardContext<F, R>>, storage: Option<Storage<F>>) -> Self {
         NotMember {
-            open,
+            shard: Rc::clone(shard),
+            log: storage.as_ref().map(|storage| storage.log.clone()),
             storage: Cell::new(storage),
         }
     }
@@ -59,44 +60,40 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for NotMember<
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for NotMember<F, R> {
-    fn term(&self) -> i64 {
-        INVALID_TERM
-    }
-
-    fn log(&self) -> Option<&Log> {
-        self.open.as_ref().map(|(_, log)| log)
-    }
-
-    async fn close(&self) -> Result<Storage<F>, ShardError> {
-        self.storage.take().ok_or(ShardError::Closed)
-    }
-}
-
 /// It refuses the clients, who go to the leader.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardWriter for NotMember<F, R> {}
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReader<F> for NotMember<F, R> {}
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardSession for NotMember<F, R> {}
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for NotMember<F, R> {
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for NotMember<F, R> {
+    fn term(&self) -> i64 {
+        INVALID_TERM
+    }
+
+    fn log(&self) -> Option<&Log> {
+        self.log.as_ref()
+    }
+
+    async fn close(&self) -> Result<Storage<F>, ShardError> {
+        self.storage.take().ok_or(ShardError::Closed)
+    }
+
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
-    ) -> Result<FencedHead, ShardError> {
-        let (shard, _) = self.open.as_ref().ok_or(ShardError::NotMember)?;
-        let term = check_new_term(shard, INVALID_TERM, term, config.as_ref())?;
-        fence(shard, self.close().await?, term, config.as_ref()).await
+    ) -> Result<Changed<F, R, FencedHead>, ShardError> {
+        let term = check_new_term(&self.shard, INVALID_TERM, term, config.as_ref())?;
+        let storage = self.close().await?;
+        Ok(fence(&self.shard, storage, term, config.as_ref(), None).await)
     }
 
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        let (_, log) = self.open.as_ref().ok_or(ShardError::NotMember)?;
+        let log = self.log.as_ref().ok_or(ShardError::NotMember)?;
         Ok(ShardStatus::of_member(self.role(), INVALID_TERM, log))
     }
-}
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for NotMember<F, R> {
-    async fn truncate(&self, _: i64, _: EntryId) -> Result<EntryId, ShardError> {
+    async fn truncate(&self, _: i64, _: EntryId) -> Result<Changed<F, R, EntryId>, ShardError> {
         let role = Role::NotMember;
         Err(ShardError::RoleInvalid { role })
     }
@@ -108,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Not
         _: Option<SplitRange>,
         _: Requests,
         _: Replies,
-    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+    ) -> Result<Changed<F, R, Promise<Result<(), ShardError>>>, ShardError> {
         Err(ShardError::NotMember)
     }
 }

@@ -66,6 +66,25 @@ const CALLS: [(Port, &str, &[u8]); 4] = [
     ),
 ];
 
+/// A wildcard binds IPv6 where it can take IPv4 too. Even where sockets start
+/// IPv6-only, an IPv4 client must reach both ports.
+#[compio::test]
+async fn test_each_wildcard_port_accepts_ipv4() {
+    let server = TestServer::start_on(GrpcPortConfig {
+        bind_address: "0.0.0.0:0".to_owned(),
+        ..GrpcPortConfig::default()
+    })
+    .await;
+    let addresses: [SocketAddr; 2] = server.data.local_addrs().try_into().unwrap();
+    let connected =
+        addresses.map(|addr| TcpStream::connect((Ipv4Addr::LOCALHOST, addr.port())).map(drop));
+    server.close().await;
+    assert!(
+        connected.iter().all(Result::is_ok),
+        "{addresses:?}: {connected:?}"
+    );
+}
+
 /// Each service of each port takes a message longer than the windows of HTTP/2, and than the 4 MiB that
 /// gRPC takes by default: it answers as to a short one.
 #[compio::test]
@@ -522,6 +541,15 @@ impl TestServer {
 
     /// A server whose ports have `tls`, and check the tokens of the calls as `auth` says.
     async fn start_with(tls: TlsOptions, auth: AuthOptions) -> Self {
+        Self::start_on(GrpcPortConfig {
+            bind_address: "127.0.0.1:0".to_owned(),
+            tls,
+            auth,
+        })
+        .await
+    }
+
+    async fn start_on(port: GrpcPortConfig) -> Self {
         let files = TempDir::new("ports");
         let mut config = Config::default();
         config.server.cores = 1;
@@ -529,11 +557,6 @@ impl TestServer {
         config.storage.database.dir = files.0.join("db");
         config.feature_flags.authority_validation = Some(false);
         config.fill_defaults();
-        let port = GrpcPortConfig {
-            bind_address: "127.0.0.1:0".to_owned(),
-            tls,
-            auth,
-        };
         let port = GrpcServer::new("test", &port).await.unwrap();
         let (health, calls) = (ServerBridge::new(), ServerBridge::new());
         let factory = ReplicationProviderFactory::default();
@@ -552,7 +575,10 @@ impl TestServer {
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
-        assert!(format!("{:?}", public.0).starts_with("GrpcServer { address: 127.0.0.1:"));
+        assert!(
+            format!("{:?}", public.0)
+                .starts_with(&format!("GrpcServer {{ address: {}", public.0.address))
+        );
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
         let ((data, _), ctl) = (data.bootstrap(), ctl.bootstrap());

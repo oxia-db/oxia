@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use buffa::Message;
+use http::HeaderMap;
 use oxia_ds_db::tests::poll_now;
 use oxia_ds_shard::error::ShardError;
-use oxia_ds_shard::tests::{append_all, open};
+use oxia_ds_shard::tests::{append_all, called, open};
 use oxia_ds_shard::transport::tests::FakeReplicationProvider;
 use oxia_ds_shard::{INVALID_OFFSET, ShardControl};
 use oxia_error::{Code, ProtocolError};
@@ -129,21 +130,33 @@ async fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
-        let mut electing = Box::pin(env.call(BECOME_LEADER, &request));
+        let server = env.serve().await;
+        let client = server.client();
+        let electing = client.invoke(
+            BECOME_LEADER,
+            request.encode_to_bytes(),
+            HeaderMap::new(),
+            None,
+        );
         let is_waiting = async {
             fake.append("f1", 0).await;
             oxia_rt::sleep(Duration::from_millis(10)).await;
         };
         tokio::select! {
-            (_, status) = &mut electing => panic!("the election ended: {status}"),
+            ended = electing => panic!("the election ended: {ended:?}"),
             () = is_waiting => {}
         }
         assert_eq!(fake.open.get(), 1);
 
-        // As the transport drops the call
-        drop(electing);
-        assert_eq!(shard.settled_role().await, oxia_ds_shard::Role::Fenced);
-        assert_eq!(fake.open.get(), 0);
+        // The coordinator is gone
+        let fenced = async {
+            while fake.open.get() > 0 {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+            shard.settled_role().await
+        };
+        let role = oxia_rt::timeout(Duration::from_secs(10), fenced).await;
+        assert_eq!(role.expect("it goes on"), oxia_ds_shard::Role::Fenced);
         shard.close().await;
     })
     .await;
@@ -171,8 +184,8 @@ async fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
 
-        let mut earlier = pin!(shard.new_term(Some(2), None));
-        assert!(poll_now(earlier.as_mut()).is_pending());
+        let mut earlier = called(&shard, async |shard| shard.new_term(Some(2), None).await);
+        assert!(poll_now(&mut earlier).is_pending());
         // It is under way: a later one that waits with it would go ahead of it
         yield_now().await;
         let (_, status) = env.call(NEW_TERM, &new_term(1, 3)).await;

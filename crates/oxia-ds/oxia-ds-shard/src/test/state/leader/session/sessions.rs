@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::ShardControl;
 use crate::state::leader::tests::Lc;
+use crate::{ShardControl, ShardLifecycle};
 use oxia_async::CancellationToken;
 use std::cell::Cell;
 use std::time::Duration;
@@ -183,7 +183,11 @@ async fn test_session_manager_stop_during_expiry_proposal() {
             // It is due, and nothing else runs before the term ends
             std::thread::sleep(Duration::from_millis(2));
             match stop {
-                "new term" => drop(leader.new_term(Some(3), None).await.unwrap()),
+                "new term" => {
+                    let (next, fenced) = leader.new_term(Some(3), None).await.unwrap();
+                    lc.change_state(next);
+                    fenced.unwrap();
+                }
                 "close" => lc.close().await,
                 _ => lc.delete(2).await.unwrap(),
             }
@@ -723,14 +727,18 @@ impl Sessions {
 /// Has the shard, which leads, lead `term`, before anything else runs: not in a task of the shard.
 async fn lead_again(lc: &Lc, term: i64) {
     let state = lc.state(None).await.unwrap();
-    state.new_term(Some(term), None).await.unwrap();
+    let (next, fenced) = state.new_term(Some(term), None).await.unwrap();
+    lc.change_state(next);
+    fenced.unwrap();
     let state = lc.state(None).await.unwrap();
     let (ctx, leadership) = (
         CancellationToken::new(),
         become_leader_request(term, 1, &[]),
     );
     let leading = state.become_leader(&ctx, leadership);
-    leading.await.unwrap();
+    let (next, led) = leading.await.unwrap();
+    lc.change_state(next);
+    led.unwrap();
 }
 
 /// Whether the database of the shard has the session `id`.
