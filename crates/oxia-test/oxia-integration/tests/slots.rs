@@ -203,12 +203,13 @@ fn test_a_shard_is_deleted_as_calls_open_it() {
     });
 }
 
-/// The data slots of the server whose one slot fails: the other one has changes to cut too.
+/// The data slots of the server whose one slot fails: the other one runs changes too.
 const FAILING_SLOTS: usize = 2;
 
 /// A slot fails, as by a bug, at any time of the changes of the other shards: the election of one waits for a member
-/// that is gone, and the others lead one term after the other. The process goes on for a moment before it ends, and the
-/// server starts again on what they left: every shard leads a new term, and has all the writes that it acknowledged.
+/// that is gone, and the others lead one term after the other. The process goes on for a moment, until it is killed: that
+/// cuts the changes, and not the slot that failed. The server starts again on what they left: every shard leads a new
+/// term, and has all the writes that it acknowledged.
 #[test]
 fn test_a_slot_fails_in_the_middle_of_a_change() {
     scenario(

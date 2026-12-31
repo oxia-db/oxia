@@ -17,6 +17,7 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
+use futures_util::future::LocalBoxFuture;
 use futures_util::stream::LocalBoxStream;
 use futures_util::{Stream, TryStreamExt, stream};
 use oxia_async::{CancellationToken, Tasks};
@@ -44,7 +45,7 @@ use crate::{
 pub fn called<F: Fs + 'static, R: ReplicationProvider + 'static, T: 'static>(
     shard: &Shard<F, R>,
     call: impl AsyncFnOnce(&Shard<F, R>) -> T + 'static,
-) -> impl Future<Output = T> + Unpin {
+) -> LocalBoxFuture<'static, T> {
     let shard = shard.clone();
     let tasks = Tasks::new(CancellationToken::new());
     let output = tasks.run(async move { call(&shard).await });

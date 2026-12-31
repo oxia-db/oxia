@@ -23,6 +23,7 @@ use oxia_key::compare::Encoder;
 
 use crate::director::tests::{follow_with_entry, lead, simulate};
 use crate::error::ShardError;
+use crate::tests::called;
 use crate::{NewTermConfig, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
 
 #[compio::test]
@@ -98,15 +99,17 @@ async fn a_close_of_the_director_that_was_dropped_behind_a_change_closes_the_fil
         let sd = env.shard(1);
         sd.new_term(Some(1), None).await.unwrap();
         let reading = sd.db().await.unwrap();
-        let weak = reading.downgrade();
+        let (weak, wal) = (reading.downgrade(), sd.wal().await);
         // It converts the database, which waits for the reader
         let config = NewTermConfig {
             key_sorting: Some(Encoder::Natural),
             ..NewTermConfig::default()
         };
-        let mut fencing = pin!(sd.new_term(Some(2), Some(config)));
-        assert!(poll_now(fencing.as_mut()).is_pending());
-        oxia_rt::sleep(Duration::from_millis(10)).await;
+        let mut fencing = called(&sd, async move |sd| {
+            sd.new_term(Some(2), Some(config)).await
+        });
+        wait_until_closed(&wal).await;
+        assert!(poll_now(&mut fencing).is_pending());
         assert!(poll_now(pin!(env.director.close())).is_pending());
         drop(reading);
         // The disk of these tests renames no directory: the conversion fails or not
@@ -242,14 +245,18 @@ async fn a_director_that_is_dropped_as_a_shard_changes_leaves_nothing() {
         let using = sd.db().await.unwrap();
         let (db, shard) = (using.downgrade(), Rc::downgrade(&sd.inner));
         let leaders = sd.inner.context.config.leaders.clone();
+        let wal = sd.wal().await;
         // It converts the database, which waits for whoever uses it
         let config = NewTermConfig {
             key_sorting: Some(Encoder::Natural),
             ..NewTermConfig::default()
         };
-        let mut fencing = Box::pin(async move { sd.new_term(Some(2), Some(config)).await });
-        assert!(poll_now(fencing.as_mut()).is_pending());
-        oxia_rt::sleep(Duration::from_millis(10)).await;
+        let mut fencing = called(&sd, async move |sd| {
+            sd.new_term(Some(2), Some(config)).await
+        });
+        drop(sd);
+        wait_until_closed(&wal).await;
+        assert!(poll_now(&mut fencing).is_pending());
 
         drop(env);
         drop(using);
@@ -259,6 +266,18 @@ async fn a_director_that_is_dropped_as_a_shard_changes_leaves_nothing() {
         assert_eq!(leaders.get(), 0);
     })
     .await;
+}
+
+/// Waits until a change of the shard has closed its log, `wal`. The database is next, which waits for its readers.
+async fn wait_until_closed(wal: &fanwal::Log) {
+    let closing = async {
+        // To trim nothing changes nothing
+        while !matches!(wal.trim(0).await, Err(fanwal::Error::Closed)) {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let closed = oxia_rt::timeout(Duration::from_secs(5), closing).await;
+    closed.expect("the change doesn't close the files");
 }
 
 /// Waits until `done`, which the tasks of the shards come to by themselves.

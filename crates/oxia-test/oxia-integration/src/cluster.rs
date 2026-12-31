@@ -260,9 +260,9 @@ impl Cluster {
         self.servers[i].kill();
     }
 
-    /// Has a slot of server `i` fail as it opens the next store, of a shard that is new to it: every call that the
-    /// server runs is cut where it is, the changes of the shards with them. The server is then to be
-    /// [killed](Self::kill), as its process ends.
+    /// Has a slot of server `i` fail as it opens the next store, of a shard that is new to it. The other calls go
+    /// on for seconds then, the changes of the shards with them. The server is to be [killed](Self::kill) before that,
+    /// as a binary ends at once: this cuts them where they are.
     pub fn fail_a_slot(&self, i: usize) {
         self.servers[i].fails.store(true, Ordering::Relaxed);
     }
