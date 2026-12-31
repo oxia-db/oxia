@@ -108,7 +108,7 @@ func newSimulation(t *testing.T, failureRate float64) *simulation {
 		failureRate: failureRate,
 		random:      rand.New(rand.NewPCG(1, 1)),
 		t:           t,
-		config:      &proto.ClusterConfiguration{LoadBalancer: &proto.LoadBalancer{ScheduleInterval: "10ms"}},
+		config:      &proto.ClusterConfiguration{LoadBalancer: &proto.LoadBalancer{ScheduleInterval: "10ms", QuarantineTime: "10ms"}},
 		dataServers: make(map[string]*proto.DataServer),
 		draining:    make(map[string]*proto.DataServer),
 		namespaces:  make(map[string]*proto.Namespace),
@@ -133,6 +133,8 @@ func newSimulation(t *testing.T, failureRate float64) *simulation {
 				Status:   proto.ShardStatusSteadyState,
 				Ensemble: ensemble,
 				Leader:   ensemble[s.random.IntN(len(ensemble))].CloneVT(),
+				// Its actions copy nothing
+				EnsembleCaughtUp: true,
 			}
 			id++
 		}

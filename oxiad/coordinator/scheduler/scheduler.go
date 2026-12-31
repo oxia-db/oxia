@@ -29,7 +29,9 @@ import (
 //     replicas of each namespace, then of all of them.
 //  2. Leaders: once no replica moves, it evens out the leaders the same way,
 //     since every replace runs an election that may move a leader. A data
-//     server that was down takes none until it stayed up for a while.
+//     server that was down takes none until it stayed up for a while. The
+//     leader of a shard stays while a member of its ensemble catches up, and
+//     for the quarantine time after its transfer failed.
 //  3. Shard load: once nothing else moves, it splits a shard over the size or
 //     the throughput threshold of the auto-split, one at a time, and the next
 //     rounds balance its children.
@@ -68,7 +70,9 @@ import (
 // again before it sends an op. A single goroutine runs the rounds. A round
 // waits for its ops, which the metadata shows once they are done, so the next
 // round plans on the cluster they leave; it runs right away if they all
-// succeeded, and waits the schedule interval after a failure. A shard
+// succeeded, and waits the schedule interval after a failure. The scheduler
+// remembers only the shards whose transfer failed, for the quarantine time, and
+// what the splits need. A shard
 // controller completes or fails every action it takes, so the wait has no
 // timeout.
 //

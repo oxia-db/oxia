@@ -629,7 +629,7 @@ type LoadBalancer struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	 
 	ScheduleInterval string `protobuf:"bytes,1,opt,name=schedule_interval,json=scheduleInterval,proto3" json:"schedule_interval,omitempty" yaml:"scheduleInterval,omitempty"`
-	// Unused: kept so that a configuration that sets it still loads.
+	// How long the leader of a shard stays where it is after a transfer failed.
 	 
 	QuarantineTime string `protobuf:"bytes,2,opt,name=quarantine_time,json=quarantineTime,proto3" json:"quarantine_time,omitempty" yaml:"quarantineTime,omitempty"`
 	unknownFields  protoimpl.UnknownFields

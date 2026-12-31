@@ -29,6 +29,7 @@ import (
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/collector"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/dispatcher"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model"
+	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model/stats"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner/filter"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner/tier"
@@ -138,19 +139,7 @@ func (s *scheduler) run() {
 		for _, replica := range blocked {
 			s.logger.Warn("A replica on a removed data server is blocked", slog.Any("replica", replica))
 		}
-		succeeded := true
-		for _, result := range s.dispatcher.Dispatch(snap, actions) {
-			_, splitting := result.Action.(*action.SplitAction)
-			switch {
-			case result.Err != nil:
-				s.logger.Warn("An action failed", slog.Any("action", result.Action), slog.Any("error", result.Err))
-				succeeded = false
-			case splitting:
-				s.collector.SetLastSplit(now)
-				s.splitsCounter.Inc()
-			default:
-			}
-		}
+		succeeded := s.dispatch(snap, actions, now, cluster.GetLoadBalancer().GetQuarantineTimeDurationOrDefault())
 		// The next round plans on the snapshot that these actions leave, right
 		// away if all of them succeeded: a failed one waits the interval, or
 		// the next round would retry it in a busy loop
@@ -158,4 +147,33 @@ func (s *scheduler) run() {
 			interval = 0
 		}
 	}
+}
+
+// dispatch sends the actions of the round that started at now, waits for them,
+// and reports whether they all succeeded. The shard of a transfer that failed
+// is quarantined.
+func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, now time.Time,
+	quarantine time.Duration) bool {
+	succeeded := true
+	for _, result := range s.dispatcher.Dispatch(snap, actions) {
+		if result.Err != nil {
+			s.logger.Warn("An action failed", slog.Any("action", result.Action), slog.Any("error", result.Err))
+			succeeded = false
+		}
+		switch result.Action.(type) {
+		case *action.ElectionAction:
+			// Each attempt is an election, and nothing in the metadata tells
+			// the next plan that this one failed
+			if result.Err != nil {
+				s.collector.Quarantine(result.Action.GetShard(), time.Now().Add(quarantine))
+			}
+		case *action.SplitAction:
+			if result.Err == nil {
+				s.collector.SetLastSplit(now)
+				s.splitsCounter.Inc()
+			}
+		default:
+		}
+	}
+	return succeeded
 }

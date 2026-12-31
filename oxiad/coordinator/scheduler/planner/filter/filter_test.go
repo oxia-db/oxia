@@ -31,7 +31,7 @@ func TestDefaults(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{"frozen", "replicated", "membership", "target", "running", "stable",
-		"anti-affinity", "splittable"}, names)
+		"transferable", "anti-affinity", "splittable"}, names)
 }
 
 // newStats has the data servers n0 to n2 in zones z0 to z2,

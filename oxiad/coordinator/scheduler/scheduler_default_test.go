@@ -216,7 +216,8 @@ func TestSchedulerKeepsTheLeadersOffARecoveringDataServer(t *testing.T) {
 	shards := make(map[int64]*proto.ShardMetadata)
 	for id := range int64(6) {
 		// n2 failed, and n0 and n1 lead its shards
-		shards[id] = &proto.ShardMetadata{Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0", "n1")[id%2]}
+		shards[id] = &proto.ShardMetadata{Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0", "n1")[id%2],
+			EnsembleCaughtUp: true}
 	}
 	metadata.setShards("a", shards)
 	var since atomic.Value
@@ -234,6 +235,56 @@ func TestSchedulerKeepsTheLeadersOffARecoveringDataServer(t *testing.T) {
 	since.Store(time.Now().Add(-collector.StableTime))
 	election := (<-s.GetActions()).(*action.ElectionAction)
 	assert.Equal(t, "n2", election.PreferredLeader)
+}
+
+// A transfer that failed isn't planned again in the next rounds, each of which
+// would elect again: another shard moves its leader, and the shard only once
+// the quarantine time passed. A transfer that elected another member failed.
+func TestSchedulerQuarantinesAShardWhoseTransferFailed(t *testing.T) {
+	for name, fail := range map[string]func(*action.ElectionAction){
+		"an error":       func(ac *action.ElectionAction) { ac.Error(errors.New("no quorum")) },
+		"another leader": func(ac *action.ElectionAction) { ac.Done("n0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			metadata := newFakeMetadata(t)
+			metadata.config.LoadBalancer = &proto.LoadBalancer{ScheduleInterval: "10ms", QuarantineTime: "1s"}
+			shard := func() *proto.ShardMetadata {
+				return &proto.ShardMetadata{Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0")[0],
+					EnsembleCaughtUp: true}
+			}
+			metadata.setShards("a", map[int64]*proto.ShardMetadata{1: shard(), 2: shard()})
+			s := start(t, metadata)
+
+			failed := time.Now()
+			first := (<-s.GetActions()).(*action.ElectionAction)
+			fail(first)
+			second := (<-s.GetActions()).(*action.ElectionAction)
+			fail(second)
+			assert.ElementsMatch(t, []int64{1, 2}, []int64{first.GetShard(), second.GetShard()})
+
+			assert.Equal(t, first.GetShard(), (<-s.GetActions()).GetShard())
+			assert.GreaterOrEqual(t, time.Since(failed), time.Second)
+		})
+	}
+}
+
+// The leader of a shard stays while a member catches up: the election of a
+// transfer would stop the copy to it.
+func TestSchedulerKeepsTheLeaderWhileAMemberCatchesUp(t *testing.T) {
+	metadata := newFakeMetadata(t)
+	metadata.config.LoadBalancer = &proto.LoadBalancer{ScheduleInterval: "10ms"}
+	shards := func(caughtUp bool) map[int64]*proto.ShardMetadata {
+		return map[int64]*proto.ShardMetadata{
+			1: {Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0")[0], EnsembleCaughtUp: caughtUp},
+			2: {Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0")[0], EnsembleCaughtUp: caughtUp},
+		}
+	}
+	metadata.setShards("a", shards(false))
+	s := start(t, metadata)
+	assert.Never(t, func() bool { return len(s.GetActions()) > 0 }, 200*time.Millisecond, 10*time.Millisecond)
+
+	metadata.setShards("a", shards(true))
+	assert.IsType(t, &action.ElectionAction{}, <-s.GetActions())
 }
 
 func start(t *testing.T, metadata *fakeMetadata) Scheduler {

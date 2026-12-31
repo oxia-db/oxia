@@ -43,7 +43,7 @@ func TestCollectorCollectReturnsTheSnapshot(t *testing.T) {
 		},
 		statuses: map[string]commonobject.Borrowed[*proto.NamespaceStatus]{
 			"a": commonobject.Borrow(&proto.NamespaceStatus{Shards: map[int64]*proto.ShardMetadata{
-				1: {Ensemble: []*proto.DataServerIdentity{n0}, Leader: n0},
+				1: {Ensemble: []*proto.DataServerIdentity{n0}, Leader: n0, EnsembleCaughtUp: true},
 			}}),
 		},
 	}
@@ -82,6 +82,28 @@ func TestCollectorCollectMarksTheRecoveringDataServers(t *testing.T) {
 	for name, dataServer := range s.DataServers {
 		assert.Equal(t, name == "recovering", dataServer.Recovering, name)
 	}
+}
+
+// A shard is quarantined until its time, then forgotten; one that is gone
+// meanwhile is skipped.
+func TestCollectorQuarantineMarksTheShardUntilItsTime(t *testing.T) {
+	now := time.Now()
+	metadata := &fakeMetadata{statuses: map[string]commonobject.Borrowed[*proto.NamespaceStatus]{
+		"a": commonobject.Borrow(&proto.NamespaceStatus{Shards: map[int64]*proto.ShardMetadata{1: {}, 2: {}}}),
+	}}
+	c := New(t.Context(), metadata, nil, nil)
+	c.Quarantine(1, now.Add(time.Minute))
+	c.Quarantine(3, now.Add(time.Minute))
+
+	s, err := c.Collect(now.Add(time.Minute - time.Second))
+	require.NoError(t, err)
+	assert.True(t, s.GetShard(1).Quarantined)
+	assert.False(t, s.GetShard(2).Quarantined)
+
+	s, err = c.Collect(now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.False(t, s.GetShard(1).Quarantined)
+	assert.Empty(t, c.quarantines)
 }
 
 func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *testing.T) {

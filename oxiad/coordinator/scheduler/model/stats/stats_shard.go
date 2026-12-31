@@ -15,10 +15,15 @@
 package stats
 
 type ShardStats struct {
-	Ensemble   []string
-	Leader     string
-	Changing   bool
-	Splitting  bool
-	Splittable bool
-	Overshoot  float64
+	Ensemble  []string
+	Leader    string
+	Changing  bool
+	Splitting bool
+	// CatchingUp is set from an election until every member of the ensemble has
+	// the entries of the leader: one can still be copying them.
+	CatchingUp bool
+	// Quarantined is set for a while after a transfer of the leader failed.
+	Quarantined bool
+	Splittable  bool
+	Overshoot   float64
 }
