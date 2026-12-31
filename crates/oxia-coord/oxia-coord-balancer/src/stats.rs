@@ -28,7 +28,7 @@ mod tests;
 /// The data servers and the shards of a cluster at one moment, as Go's `ClusterStats`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClusterStats {
-    /// The data servers of the configuration, and the removed ones that still have a replica, in the
+    /// The data servers of the configuration, and those that left it and still have a replica, in the
     /// order of their names. A shard refers to one by its index here.
     pub data_servers: Vec<DataServerStats>,
     /// The namespaces, by name.
@@ -44,7 +44,8 @@ pub struct DataServerStats {
     pub identity: DataServerIdentity,
     /// Its labels, which the anti-affinities compare.
     pub labels: BTreeMap<String, String>,
-    /// Whether it left the configuration, and its replicas have to move to others.
+    /// Whether it left the cluster, and its replicas have to move to others. The configuration may have
+    /// another one under its name.
     pub is_removed: bool,
     /// Whether it is down, so that no move that needs it is planned.
     pub is_down: bool,
@@ -99,7 +100,13 @@ impl ClusterStats {
         let mut data_servers = BTreeMap::new();
         for server in &configuration.servers {
             let name = server.name_or_default();
-            let metadata = configuration.server_metadata.get(name);
+            // It goes on draining, with the labels that its replicas have
+            let is_removed = status.has_left(name);
+            let metadata = if is_removed {
+                status.data_servers[name].metadata.as_option()
+            } else {
+                configuration.server_metadata.get(name)
+            };
             let data_server = DataServerStats {
                 name: name.to_owned(),
                 identity: DataServerIdentity {
@@ -107,6 +114,7 @@ impl ClusterStats {
                     ..server.clone()
                 },
                 labels: metadata.map_or_default(|metadata| metadata.labels.clone()),
+                is_removed,
                 ..Default::default()
             };
             data_servers.insert(name, data_server);
@@ -172,8 +180,8 @@ impl ClusterStats {
         }
     }
 
-    /// The data servers of the configuration: only these get a replica or a leader, as what a removed
-    /// one gets would have to move again.
+    /// The data servers that didn't leave: only these get a replica or a leader, as what a removed one gets
+    /// would have to move again.
     pub(crate) fn configured(&self) -> impl Iterator<Item = usize> {
         (0..self.data_servers.len()).filter(|&index| !self.data_servers[index].is_removed)
     }

@@ -276,7 +276,8 @@ the real compio. It appears in no test of theirs.
   (`wait_caught_up`, `check_history`), and compare the records of the members, each of
   which leads in turn (`check_members`). Those with real coordinators also check what these
   did (`Coordinators::check`): a term of a shard is of one coordinator and has one leader,
-  nothing in the status goes back, no shard loses two members at once, and a data server is
+  nothing in the status goes back, but for a data server that is back before the end of its
+  drain, no shard loses two members at once, and a data server is
   drained only once each shard that had it has caught up without it. A nightly run also
   draws the shape of the cluster from the seed.
 
@@ -301,6 +302,7 @@ the real compio. It appears in no test of theirs.
   | A coordinator dies, is paused or goes on without the leadership at any step of an election | The next one goes on from what is stored, no term has two leaders or two coordinators, and no acknowledged write is lost | `tests/takeovers.rs` |
   | A store of the last coordinator comes late, or someone else stores the status | The late one doesn't go through, and the coordinator that leads goes on from what is there | `tests/takeovers.rs` |
   | A data server takes the place of another one, and a coordinator dies or is overtaken at any step | The shards move, the one that left is drained, with or without it, and no acknowledged write is lost | `tests/moves.rs` |
+  | A data server leaves the configuration, and is back in it at any step of its drain, while a coordinator dies or is overtaken | It runs again and has shards, and no acknowledged write is lost | `tests/moves.rs` |
   | The data servers move to other addresses, one after the other, and a coordinator dies on the way | The members of each shard get the new ones, by an election, and no acknowledged write is lost | `tests/moves.rs` |
   | A coordinator dies or is overtaken as it deletes namespaces, which can be made again meanwhile | They are gone, no deleted shard comes back, and those made again have other shards | `tests/configuration.rs` |
   | Nobody can read the configuration any more, and the coordinator dies | Nothing is taken away, the shards still get a leader, and all goes on once it is repaired | `tests/configuration.rs` |

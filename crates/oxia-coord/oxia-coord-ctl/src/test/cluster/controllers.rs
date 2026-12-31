@@ -88,11 +88,11 @@ async fn test_runtime_new_starts_controllers_of_stored_data_servers() {
     leader.close().await;
 }
 
-/// It has nothing to do with another data server that joins under its name, whether or not a shard still has
-/// it.
+/// While a shard has it, it has nothing to do with another data server that joins under its name. Nothing is left on it
+/// otherwise, and nobody knows where it was: it is taken for that one.
 #[compio::test]
 async fn test_runtime_new_keeps_addresses_and_metadata_of_draining_data_server_added_again() {
-    for (shards, expected) in [(vec![(0, shard(&["s1"]))], "s1:8191"), (vec![], "")] {
+    for (shards, expected) in [(vec![(0, shard(&["s1"]))], "s1:8191"), (vec![], "new:8191")] {
         let status = with_data_servers(status(&[("ns", &shards)]), &[("s1", DRAINING)]);
         let mut config = config(&["s1"], &[namespace("ns", 1, 1)]);
         config.servers[0].internal = "new:8191".to_owned();

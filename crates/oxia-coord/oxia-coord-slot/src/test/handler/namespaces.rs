@@ -192,7 +192,7 @@ async fn test_management_server_create_namespace() {
         (
             with(|namespace| namespace.replication_factor = 4),
             Code::FailedPrecondition,
-            "replicationFactor=4 but only 3 servers",
+            "replicationFactor=4 but only 3 of the 3 configured servers",
         ),
     ] {
         let status = create(refused.clone()).await.unwrap_err();

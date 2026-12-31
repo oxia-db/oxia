@@ -566,7 +566,8 @@ work, so the times say how large, and not how exact.
   coordinators, with the leadership moved 11 times between the two languages, a data server
   drained, and four killed.
 - **A data server that was drained can't come back** under its old name, in either language:
-  the coordinator refuses it, and logs so.
+  the coordinator refuses it, and logs so. One that is back in the configuration before its
+  drain ends, at the same internal address, runs again and keeps the replicas that it still has.
 
 **1,000 shards** on 3 data servers, whose status has 758 KB (970 KB as Go writes it, near the
 1 MiB that a ConfigMap may have), with one data server killed:

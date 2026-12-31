@@ -24,6 +24,7 @@ use super::super::tests::{Fixture, POLICY, closes, eventually, identity};
 use super::*;
 use crate::dataserver::HealthCheckPolicy;
 
+const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
 const DRAINED: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINED;
 
@@ -225,6 +226,99 @@ async fn test_drain_keeps_a_state_that_changed_since_its_snapshot() {
     fixture.store_state(DRAINED).await;
     assert_eq!(fixture.event().await, fixture.drained());
     assert_eq!(fixture.stored_state().await, DRAINED);
+    closes(controller).await;
+}
+
+/// Go's TestDataServerControllerCancelDrainKeepsDataServerRunning: it runs again, also as it is stored, and isn't
+/// drained once no shard has it. It can drain again later, once.
+#[compio::test]
+async fn test_data_server_controller_cancel_drain_runs_again() {
+    let fixture = Fixture::new().await;
+    fixture.store_shard(shard_on(&[&fixture.identity])).await;
+    let controller = fixture.start_available(POLICY).await;
+    // Nothing to cancel
+    assert!(controller.cancel_drain().await.unwrap());
+    assert_eq!(fixture.stored_state().await, DataServerState::Unspecified);
+
+    controller.drain();
+    fixture.stored(DRAINING).await;
+    assert!(controller.cancel_drain().await.unwrap());
+    assert_eq!(controller.state(), RUNNING);
+    assert_eq!(fixture.stored_state().await, RUNNING);
+
+    // The check of the first drain hasn't ended yet, and is the only one of this one
+    controller.drain();
+    fixture.stored(DRAINING).await;
+    assert!(controller.cancel_drain().await.unwrap());
+    fixture.change_shard(|shard| shard.ensemble.clear()).await;
+    oxia_rt::sleep(POLICY.interval * 10).await;
+    assert_eq!(fixture.stored_state().await, RUNNING);
+    assert_eq!(fixture.events(), []);
+
+    controller.drain();
+    controller.cancel_drain().await.unwrap();
+    controller.drain();
+    assert_eq!(fixture.event().await, fixture.drained());
+    oxia_rt::sleep(POLICY.interval * 10).await;
+    assert_eq!(fixture.events(), []);
+    assert_eq!(fixture.stored_state().await, DRAINED);
+    closes(controller).await;
+}
+
+/// The first check of the drain stores its step after the drain was canceled: it leaves what is stored.
+#[compio::test]
+async fn test_a_check_of_a_canceled_drain_stores_nothing() {
+    let fixture = Fixture::new().await;
+    let controller = fixture.start_available(POLICY).await;
+    controller.drain();
+    assert!(controller.cancel_drain().await.unwrap());
+    oxia_rt::sleep(POLICY.interval * 5).await;
+    assert_eq!(fixture.stored_state().await, DataServerState::Unspecified);
+    assert_eq!(fixture.events(), []);
+    closes(controller).await;
+}
+
+/// The drain ended as it was to be canceled, before its controller found out: the owner hears of it all the same.
+#[compio::test]
+async fn test_data_server_controller_cancel_drain_leaves_a_drained_data_server() {
+    let fixture = Fixture::new().await;
+    fixture.store_shard(shard_on(&[&fixture.identity])).await;
+    let policy = HealthCheckPolicy {
+        interval: Duration::from_millis(200),
+        ..POLICY
+    };
+    let controller = fixture.start_available(policy).await;
+    controller.drain();
+    fixture.stored(DRAINING).await;
+    fixture.store_state(DRAINED).await;
+    assert!(!controller.cancel_drain().await.unwrap());
+    assert_eq!(fixture.event().await, fixture.drained());
+
+    assert!(!controller.cancel_drain().await.unwrap());
+    assert_eq!(controller.state(), DRAINED);
+    assert_eq!(fixture.stored_state().await, DRAINED);
+    closes(controller).await;
+}
+
+/// It can't be stored that the data server runs again: the next call does it.
+#[compio::test]
+async fn test_data_server_controller_cancel_drain_returns_the_error_of_the_metadata() {
+    let fixture = Fixture::new().await;
+    // Its second check, which would end the drain, never comes
+    let policy = HealthCheckPolicy {
+        interval: Duration::from_secs(3600),
+        ..POLICY
+    };
+    let controller = fixture.start_available(policy).await;
+    controller.drain();
+    fixture.stored(DRAINING).await;
+    fixture.store.revoke_leadership();
+    fixture.metadata.leadership_lost().await;
+    controller.cancel_drain().await.unwrap_err();
+
+    fixture.metadata.become_leader().await.unwrap();
+    assert!(controller.cancel_drain().await.unwrap());
+    assert_eq!(fixture.stored_state().await, RUNNING);
     closes(controller).await;
 }
 

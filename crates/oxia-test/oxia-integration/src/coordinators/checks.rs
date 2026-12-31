@@ -91,8 +91,13 @@ pub(super) fn check_statuses(statuses: &[ClusterStatus]) -> Vec<String> {
         }
         for (name, data_server) in &old.data_servers {
             let kept = new.data_servers.get(name);
+            // One that drains can be back in the configuration before its drain ends, and runs again
+            let is_back = data_server.state == DataServerState::DATA_SERVER_STATE_DRAINING
+                && kept
+                    .is_some_and(|kept| kept.state == DataServerState::DATA_SERVER_STATE_RUNNING);
             if let Some(kept) = kept
                 && kept.state.to_i32() < data_server.state.to_i32()
+                && !is_back
             {
                 let what = format!("the state of {name}");
                 fail(changed(&what, &data_server.state, &kept.state));

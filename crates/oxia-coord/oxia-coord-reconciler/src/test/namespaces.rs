@@ -307,7 +307,8 @@ async fn test_runtime_create_namespace_fails_when_ensemble_selection_fails() {
     leader.close().await;
 }
 
-/// Only a data server that runs takes shards: not one that left, also when the configuration has it again.
+/// Only a data server that runs takes shards: not one that left, also when the configuration has another one under
+/// its name.
 #[compio::test]
 async fn test_runtime_place_shard_skips_data_servers_not_live() {
     let servers = ["drained", "draining", "running"];
@@ -321,7 +322,9 @@ async fn test_runtime_place_shard_skips_data_servers_not_live() {
         namespace("one", 1, 1),
         namespace("two", 1, 2),
     ];
-    let fixture = Fixture::new(config(&servers, &namespaces), status).await;
+    let mut configuration = config(&servers, &namespaces);
+    configuration.servers[1].internal = "other:8191".to_owned();
+    let fixture = Fixture::new(configuration, status).await;
     let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| status.namespaces.contains_key("one"))

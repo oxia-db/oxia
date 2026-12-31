@@ -105,70 +105,121 @@ async fn test_data_server_reconciler_reconcile_stores_the_metadata_of_data_serve
     leader.close().await;
 }
 
-/// One that left doesn't join again under its name until its drain is confirmed, whether that is stored, or
-/// only known to its controller yet.
+/// One that left doesn't join again under its name until its drain is confirmed, if it is drained, or if it is at
+/// another address, where its replicas aren't.
 #[compio::test]
 async fn test_data_server_reconciler_reconcile_rejects_removed_data_servers() {
-    let shards = [(0, shard(&["draining"])), (1, shard(&["leaving"]))];
+    let status = with_data_servers(
+        status(&[("ns", &[(0, shard(&["draining"]))])]),
+        &[("draining", DRAINING), ("drained", DRAINED)],
+    );
+    let names = ["drained", "draining", "new"];
+    let mut configuration = config(&names, &[namespace("ns", 1, 1)]);
+    configuration.servers[1].internal = "other:8191".to_owned();
+    for name in ["drained", "draining"] {
+        let metadata = &mut configuration.server_metadata;
+        metadata.insert(name.to_owned(), zone("new"));
+    }
+    let fixture = Fixture::new(configuration, status).await;
+    let leader = lead(&fixture).await;
+    let expected = [("draining", DRAINING), ("new", RUNNING)];
+    wait_for_states(&leader, &expected).await;
+    settle().await;
+    wait_for_states(&leader, &expected).await;
+    let status = fixture.status().await;
+    let expected = [
+        ("drained", DRAINED),
+        ("draining", DRAINING),
+        ("new", RUNNING),
+    ];
+    assert_eq!(stored_states(&status), expected);
+    for name in ["drained", "draining"] {
+        assert!(status.data_servers[name].metadata.labels.is_empty());
+    }
+    leader.close().await;
+}
+
+/// Go's TestDataServerReconcilerReconcileRestoresDrainingDataServer: one that is back before its drain ended runs
+/// again, with the labels that the configuration gives it, and takes shards: whether its drain is stored, only known
+/// to its controller yet, or was stored by the last coordinator.
+#[compio::test]
+async fn test_data_server_reconciler_reconcile_restores_draining_data_servers() {
+    let names = ["s1", "s2", "s3"];
+    let shards = [(0, shard(&names))];
     let status = with_data_servers(
         status(&[("ns", &shards)]),
-        &[
-            ("draining", DRAINING),
-            ("drained", DRAINED),
-            ("leaving", RUNNING),
-        ],
+        &[("s1", RUNNING), ("s2", RUNNING), ("s3", DRAINING)],
     );
-    let names = ["drained", "draining", "leaving", "new"];
-    let fixture = Fixture::new(config(&names, &[namespace("ns", 1, 1)]), status).await;
+    let configuration = config(&names, &[namespace("ns", 1, 3)]);
+    let fixture = Fixture::serving(&names, configuration, status).await;
     let leader = lead(&fixture).await;
-    let expected = [
-        ("draining", DRAINING),
-        ("leaving", RUNNING),
-        ("new", RUNNING),
-    ];
-    wait_for_states(&leader, &expected).await;
+    let running = names.map(|name| (name, RUNNING));
+    wait_for_states(&leader, &running).await;
+    fixture
+        .wait_for(|status| stored_states(status) == running)
+        .await;
 
-    // Its drain can't be stored, and the configuration has it again
-    fixture.faults.status_stores.set(usize::MAX);
+    for is_stored in [true, false] {
+        if !is_stored {
+            fixture.faults.status_stores.set(usize::MAX);
+        }
+        fixture.edit(|config| drop(config.servers.pop())).await;
+        let draining = [("s1", RUNNING), ("s2", RUNNING), ("s3", DRAINING)];
+        wait_for_states(&leader, &draining).await;
+        if is_stored {
+            fixture
+                .wait_for(|status| stored_states(status) == draining)
+                .await;
+        }
+        let label = format!("{is_stored}");
+        fixture
+            .edit(|config| {
+                config.servers.push(server("s3"));
+                let metadata = &mut config.server_metadata;
+                metadata.insert("s3".to_owned(), zone(&label));
+            })
+            .await;
+        wait_for_states(&leader, &running).await;
+        fixture.faults.status_stores.set(0);
+        fixture
+            .wait_for(|status| {
+                *status.data_servers["s3"].metadata == zone(&label)
+                    && stored_states(status) == running
+            })
+            .await;
+    }
+
     fixture
-        .edit(|config| {
-            config
-                .servers
-                .retain(|of| of.name_or_default() != "leaving")
-        })
+        .edit(|config| config.namespaces.push(namespace("other", 1, 3)))
         .await;
-    let expected = [
-        ("draining", DRAINING),
-        ("leaving", DRAINING),
-        ("new", RUNNING),
-    ];
-    wait_for_states(&leader, &expected).await;
     fixture
-        .edit(|config| {
-            config.servers.push(server("leaving"));
-            let metadata = &mut config.server_metadata;
-            metadata.insert("leaving".to_owned(), zone("new"));
-        })
+        .wait_for(|status| status.namespaces.contains_key("other"))
         .await;
     settle().await;
-    wait_for_states(&leader, &expected).await;
-    fixture.faults.status_stores.set(0);
-    // Before its controller stores that it drains
-    let configured = leader.metadata.config().await.unwrap();
-    assert!(
-        leader
-            .reconciler
-            .reconcile_data_servers(&configured)
-            .await
-            .unwrap()
+    assert_eq!(stored_states(&fixture.status().await), running);
+    leader.close().await;
+}
+
+/// It can't be stored that it runs again: it isn't drained until the next pass, which is due.
+#[compio::test]
+async fn test_data_server_reconciler_reconcile_returns_the_errors_of_a_restore() {
+    let status = with_data_servers(
+        status(&[("ns", &[(0, shard(&["s1"]))])]),
+        &[("s1", DRAINING)],
     );
-    let status = fixture
-        .wait_for(|status| status.data_servers["leaving"].state == DRAINING)
-        .await;
-    assert_eq!(status.data_servers["drained"].state, DRAINED);
-    settle().await;
-    let stored = &fixture.status().await.data_servers["leaving"];
-    assert!(stored.metadata.labels.is_empty());
+    let configuration = config(&["s1"], &[namespace("ns", 1, 1)]);
+    let fixture = Fixture::new(configuration.clone(), status).await;
+    let leader = lead_without_config(&fixture).await;
+    wait_for_states(&leader, &[("s1", DRAINING)]).await;
+    fixture.faults.status_stores.set(usize::MAX);
+    let reconciled = leader.reconciler.reconcile_data_servers(&configuration);
+    assert!(!reconciled.await.unwrap());
+    wait_for_states(&leader, &[("s1", RUNNING)]).await;
+
+    fixture.faults.status_stores.set(0);
+    let reconciled = leader.reconciler.reconcile_data_servers(&configuration);
+    assert!(reconciled.await.unwrap());
+    assert_eq!(stored_states(&fixture.status().await), [("s1", RUNNING)]);
     leader.close().await;
 }
 
