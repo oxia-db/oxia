@@ -106,12 +106,15 @@ func (c *Collector) Collect() (*stats.ClusterStats, error) {
 		return nil, err
 	}
 	s := stats.New(dataServers, namespaces, statuses)
+	// One that left stays removed when the configuration has its name again,
+	// e.g. at another address: it goes on draining, and takes nothing
+	for name, status := range dataServerStatuses {
+		if dataServer, found := s.DataServers[name]; found && dataserver.IsRemoved(status.UnsafeBorrow().GetState()) {
+			dataServer.Removed = true
+		}
+	}
 	for name, dataServer := range s.DataServers {
 		dataServer.Down = !c.running(name)
-		// One that left stays removed when the configuration has its name
-		// again, e.g. at other addresses: it goes on draining, and takes nothing
-		dataServer.Removed = dataServer.Removed ||
-			dataserver.IsRemoved(dataServerStatuses[name].UnsafeBorrow().GetState())
 		// The stored status of a removed data server keeps its labels, which
 		// the anti-affinities of its replicas still need until they are drained
 		if dataServer.Removed {
