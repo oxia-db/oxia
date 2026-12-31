@@ -125,6 +125,7 @@ async fn test_close_ends_the_elections_that_wait() {
 fn test_cluster_periods_default() {
     let periods = ClusterPeriods::default();
     assert_eq!(periods.retry, Duration::from_secs(1));
+    assert_eq!(periods.stable, Duration::from_secs(300));
     assert_eq!(periods.health_check, HealthCheckPolicy::default());
     assert_eq!(periods.shard.retry, Duration::from_secs(1));
 }

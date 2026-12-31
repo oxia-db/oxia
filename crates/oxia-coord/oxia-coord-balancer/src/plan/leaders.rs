@@ -62,6 +62,9 @@ pub(super) fn transfer_leaders(stats: &ClusterStats) -> Vec<Move> {
 ///
 /// The election needs every member, so none is down. And a removed data server neither gets a leader nor
 /// passes its own one on: it goes with the replica that has to move.
+///
+/// One that was down until recently takes no leader either. If it failed its health checks under load, it
+/// would get that load back with its leaders, and fail again. It keeps those that it has, and takes replicas.
 fn possible_transfers(stats: &ClusterStats) -> Vec<Transfer<'_>> {
     let mut transfers = Vec::new();
     for shard in stats.free_shards() {
@@ -74,7 +77,8 @@ fn possible_transfers(stats: &ClusterStats) -> Vec<Transfer<'_>> {
             continue;
         }
         for &to in &shard.stats.ensemble {
-            if to != from && !stats.data_servers[to].is_removed {
+            let target = &stats.data_servers[to];
+            if to != from && !target.is_removed && !target.is_recovering {
                 transfers.push(Transfer { shard, from, to });
             }
         }

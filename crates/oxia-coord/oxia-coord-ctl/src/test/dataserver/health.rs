@@ -37,12 +37,17 @@ async fn test_data_server_controller_health_ping_with_retries_tracks_serving_sta
     let controller = fixture.start_available(POLICY).await;
     let health = &fixture.server.health;
 
+    // It never failed
+    assert_eq!(controller.back_since(), None);
+
     health.set(Ok(ServingStatus::NOT_SERVING));
     assert_eq!(fixture.event().await, fixture.unavailable());
     assert!(!controller.is_available());
+    assert_eq!(controller.back_since(), None);
 
     health.set(Ok(ServingStatus::SERVING));
     eventually(|| controller.is_available()).await;
+    assert!(controller.back_since().is_some());
 
     health.set(Err(Status::unavailable("failed to connect")));
     assert_eq!(fixture.event().await, fixture.unavailable());

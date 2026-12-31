@@ -227,6 +227,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
 
     fn set_available(&self, is_available: bool) {
         self.is_available.set(is_available);
+        // The first change is that of its first handshake
+        if is_available && self.epoch.get() > 0 {
+            self.back_since.set(Some(Instant::now()));
+        }
         self.epoch.set(self.epoch.get() + 1);
         let is_running = self.state.get() == DataServerState::DATA_SERVER_STATE_RUNNING;
         self.running_gauge
