@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::ops::RangeInclusive;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::MessageField;
 use oxia_error::{Code, Status};
@@ -21,7 +21,7 @@ use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{AddFollowerRequest, EntryId, FollowerFeatures, NewTermOptions};
 
-use super::calls::retry;
+use super::calls::{RETRY_LIMIT, retry};
 use super::cluster::Cluster;
 use super::coordinator::{Coordinator, most_up_to_date};
 
@@ -48,8 +48,8 @@ const CATCH_UP_ROUND: Duration = Duration::from_secs(10);
 ///    children get leaders.
 ///
 /// A new term of the parent before the end of the third starts the split over.
-/// Its state stays in memory, as the coordinator's. It never gives up, where Go's
-/// ends a split that takes too long.
+/// Its state stays in memory, as the coordinator's. What still fails after 10
+/// minutes panics, where Go aborts the split.
 pub struct Split<'c> {
     cluster: &'c Cluster,
     parent: &'c Coordinator<'c>,
@@ -186,14 +186,18 @@ impl<'c> Split<'c> {
     ///
     /// # Errors
     ///
-    /// `Aborted` when the parent has a new term, or the status that its leader
-    /// failed with.
+    /// `Aborted` when the parent has a new term, the status that its leader failed
+    /// with, or `Unavailable` when the children are behind after 10 minutes.
     pub async fn catch_up(&self) -> Result<(), Status> {
+        let start = Instant::now();
         loop {
             let (_, leader) = self.observed()?;
             let committed = self.parent.status(leader).await?.commit_offset;
             if self.wait_applied(committed).await {
                 return Ok(());
+            }
+            if start.elapsed() >= RETRY_LIMIT {
+                return Err(behind());
             }
         }
     }
@@ -208,11 +212,15 @@ impl<'c> Split<'c> {
     pub async fn cut_over(&self) -> Result<(), Status> {
         let (term, leader) = self.observed()?;
         let last = self.parent.calls.freeze_shard(leader, term).await?;
+        let start = Instant::now();
         loop {
             let applied = self.wait_applied(last).await;
             self.observed()?;
             if applied {
                 break;
+            }
+            if start.elapsed() >= RETRY_LIMIT {
+                return Err(behind());
             }
         }
         self.parent.record(term + 1, None);
@@ -265,7 +273,6 @@ impl<'c> Split<'c> {
     /// Checks that the leader of `child`, and a majority of its members, applied
     /// the entries up to `offset`, as Go's `waitForChildCommitOffset`.
     async fn check_applied(&self, child: &Coordinator<'c>, offset: i64) -> Result<(), Status> {
-        let behind = || Status::new(Code::Unavailable, "the child is behind the parent");
         let leader = child.leader().ok_or_else(behind)?;
         if child.status(leader).await?.commit_offset < offset {
             return Err(behind());
@@ -293,6 +300,10 @@ impl std::fmt::Debug for Split<'_> {
             .field("children", &children)
             .finish_non_exhaustive()
     }
+}
+
+fn behind() -> Status {
+    Status::new(Code::Unavailable, "the child is behind the parent")
 }
 
 fn hash_range(range: &RangeInclusive<u32>) -> Int32HashRange {
