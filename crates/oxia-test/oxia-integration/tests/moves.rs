@@ -329,9 +329,13 @@ async fn bring_back_data_servers(points: Vec<Point>) -> Vec<String> {
     let cluster = Cluster::for_coordinators(4);
     cluster.start_all().await.expect("the servers start");
     let coordinators = Coordinators::new(&cluster, 2).await;
-    // Each data server has 3 of the replicas: a drain takes a few rounds
+    // A shard that every data server has keeps a drain from ending, after which none could come back
+    let everywhere = namespace("everywhere", 1, cluster.len() as u32);
     coordinators
-        .configure(|config| config.namespaces.push(namespace(DEFAULT_NAMESPACE, 4, 3)))
+        .configure(|config| {
+            config.namespaces.push(namespace(DEFAULT_NAMESPACE, 4, 3));
+            config.namespaces.push(everywhere);
+        })
         .await;
     coordinators.start_all().await;
     let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
@@ -368,13 +372,13 @@ async fn bring_back_data_servers(points: Vec<Point>) -> Vec<String> {
             }
 
             let is_back = |status: &ClusterStatus| {
-                let mut shards = shards(status);
-                let has_shard = shards.any(|(_, shard)| {
+                let has_shard = |(_, shard): (i64, &ShardMetadata)| {
                     let mut members = shard.ensemble.iter();
                     members.any(|member| member.name_or_default() == name)
-                });
+                };
+                // More than the one that never left
                 state_of(status, &name) == Some(DataServerState::DATA_SERVER_STATE_RUNNING)
-                    && has_shard
+                    && shards(status).filter(|shard| has_shard(*shard)).count() > 1
                     && is_steady(status)
             };
             let back = coordinators.wait_status(LIMIT, "the data server", is_back);
