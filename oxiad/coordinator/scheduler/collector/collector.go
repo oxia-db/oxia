@@ -115,8 +115,9 @@ func (c *Collector) Collect() (*stats.ClusterStats, error) {
 	}
 	for name, dataServer := range s.DataServers {
 		dataServer.Down = !c.running(name)
-		// The stored status of a removed data server keeps its labels, which
-		// the anti-affinities of its replicas still need until they are drained
+		// A removed data server is no longer in the configuration: its stored
+		// status keeps its labels, which the anti-affinities of its replicas
+		// still need until they are drained
 		if dataServer.Removed {
 			dataServer.DataServer = &proto.DataServer{Identity: dataServer.GetIdentity(),
 				Metadata: dataServerStatuses[name].UnsafeBorrow().GetMetadata()}
