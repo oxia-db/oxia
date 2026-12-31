@@ -710,6 +710,9 @@ type mockNamespaceRuntime struct {
 	// which returns the error of forgetErrs for each
 	forgottenDataServers []string
 	forgetErrs           map[string]error
+	// restorable are the data servers that RestoreDataServer restores, or
+	// fails with their error, if not nil
+	restorable map[string]error
 }
 
 func (*mockNamespaceRuntime) Close() error { return nil }
@@ -752,6 +755,16 @@ func (m *mockNamespaceRuntime) DeleteDataServer(name string) {
 	}
 	status.State = proto.DataServerState_DATA_SERVER_STATE_DRAINING
 	m.drainedDataServers = append(m.drainedDataServers, name)
+}
+
+func (m *mockNamespaceRuntime) RestoreDataServer(name string, _ *proto.DataServer) (bool, error) {
+	err, restorable := m.restorable[name]
+	if !restorable || err != nil {
+		return false, err
+	}
+	m.dataServerStatus[name].State = proto.DataServerState_DATA_SERVER_STATE_RUNNING
+	m.metadata.status.DataServers[name] = &proto.DataServerStatus{State: proto.DataServerState_DATA_SERVER_STATE_RUNNING}
+	return true, nil
 }
 
 func (m *mockNamespaceRuntime) DrainedDataServer(name string) error {

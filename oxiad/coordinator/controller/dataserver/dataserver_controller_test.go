@@ -17,6 +17,7 @@ package dataserver
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1393,6 +1394,141 @@ func TestDataServerControllerDrainRetriesOnNextInterval(t *testing.T) {
 	assert.EqualValues(t, 3, patches.Load())
 }
 
+// A drain that is canceled leaves the data server RUNNING, also in its stored
+// status, and it can drain again later.
+func TestDataServerControllerCancelDrain(t *testing.T) {
+	addr := &proto.DataServerIdentity{Public: "my-server:9190", Internal: "my-server:8190"}
+	metadata := newTestMetadata(t)
+	storeShard(t, metadata, &proto.ShardMetadata{Ensemble: []*proto.DataServerIdentity{addr}, EnsembleCaughtUp: true})
+	nal := rpctest.NewNodeAvailabilityListener()
+	nc := NewController(context.Background(), &proto.DataServer{Identity: addr}, metadata,
+		rpctest.NewShardAssignmentsProvider(), nal, rpctest.NewRpcProvider(), "test-instance", time.Second,
+		testHealthPolicy)
+	defer func() { assert.NoError(t, nc.Close()) }()
+	storedState := func() proto.DataServerState {
+		status, _, err := metadata.GetDataServerStatus(addr.GetNameOrDefault())
+		require.NoError(t, err)
+		return status.UnsafeBorrow().GetState()
+	}
+	draining := func() bool { return storedState() == proto.DataServerState_DATA_SERVER_STATE_DRAINING }
+
+	canceled, err := nc.CancelDrain()
+	require.NoError(t, err)
+	assert.True(t, canceled, "it doesn't drain")
+
+	for range 2 {
+		nc.Drain()
+		require.Eventually(t, draining, 10*time.Second, time.Millisecond)
+
+		canceled, err = nc.CancelDrain()
+		require.NoError(t, err)
+		assert.True(t, canceled)
+		assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_RUNNING, nc.GetStatus().GetState())
+		assert.Never(t, func() bool { return storedState() != proto.DataServerState_DATA_SERVER_STATE_RUNNING },
+			5*testHealthPolicy.ProbeInterval, testHealthPolicy.ProbeInterval)
+	}
+
+	// Nothing has the data server any more: the next drain ends
+	nc.Drain()
+	require.NoError(t, metadata.PatchShardStatus(constant.DefaultNamespace, 0, func(shard *proto.ShardMetadata) (bool, error) {
+		shard.Ensemble = []*proto.DataServerIdentity{{Public: "other:9190", Internal: "other:8190"}}
+		return true, nil
+	}))
+	assert.Equal(t, addr, <-nal.DrainedEvents)
+	canceled, err = nc.CancelDrain()
+	require.NoError(t, err)
+	assert.False(t, canceled, "DRAINED is final")
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINED, storedState())
+}
+
+// A check of the drain that read the status before the drain was canceled
+// stores nothing after it.
+func TestDataServerControllerCancelDrainDuringACheck(t *testing.T) {
+	addr := &proto.DataServerIdentity{Public: "my-server:9190", Internal: "my-server:8190"}
+	metadata := newTestMetadata(t)
+	storeShard(t, metadata, &proto.ShardMetadata{Ensemble: []*proto.DataServerIdentity{addr}, EnsembleCaughtUp: true})
+	checking, resume := make(chan struct{}), make(chan struct{})
+	var patches atomic.Int32
+	hooked := &hookedMetadata{Metadata: metadata,
+		patchDataServerStatus: func(name string, modify func(*proto.DataServerStatus) (bool, error)) error {
+			if patches.Add(1) == 1 {
+				close(checking)
+				<-resume
+			}
+			return metadata.PatchDataServerStatus(name, modify)
+		}}
+	nc := NewController(context.Background(), &proto.DataServer{Identity: addr}, hooked,
+		rpctest.NewShardAssignmentsProvider(), rpctest.NewNodeAvailabilityListener(), rpctest.NewRpcProvider(),
+		"test-instance", time.Second, testHealthPolicy)
+
+	nc.Drain()
+	<-checking
+	canceled, err := nc.CancelDrain()
+	require.NoError(t, err)
+	assert.True(t, canceled)
+	close(resume)
+	// Waits for the check
+	require.NoError(t, nc.Close())
+
+	stored, _, err := metadata.GetDataServerStatus(addr.GetNameOrDefault())
+	require.NoError(t, err)
+	assert.NotEqual(t, proto.DataServerState_DATA_SERVER_STATE_DRAINING, stored.UnsafeBorrow().GetState())
+}
+
+// A drain that ends while it is being canceled has ended.
+func TestDataServerControllerCancelDrainThatEnds(t *testing.T) {
+	addr := &proto.DataServerIdentity{Public: "my-server:9190", Internal: "my-server:8190"}
+	metadata := newTestMetadata(t)
+	storeShard(t, metadata, &proto.ShardMetadata{Ensemble: []*proto.DataServerIdentity{addr}, EnsembleCaughtUp: true})
+	require.NoError(t, metadata.PatchDataServerStatus(addr.GetNameOrDefault(), func(status *proto.DataServerStatus) (bool, error) {
+		status.State = proto.DataServerState_DATA_SERVER_STATE_DRAINING
+		return true, nil
+	}))
+	hooked := &hookedMetadata{Metadata: metadata}
+	nal := rpctest.NewNodeAvailabilityListener()
+	nc := NewController(context.Background(), &proto.DataServer{Identity: addr}, hooked,
+		rpctest.NewShardAssignmentsProvider(), nal, rpctest.NewRpcProvider(), "test-instance", time.Second,
+		testHealthPolicy)
+	defer func() { assert.NoError(t, nc.Close()) }()
+	nc.Drain()
+
+	hooked.setPatchDataServerStatus(func(name string, modify func(*proto.DataServerStatus) (bool, error)) error {
+		require.NoError(t, metadata.PatchDataServerStatus(name, func(status *proto.DataServerStatus) (bool, error) {
+			status.State = proto.DataServerState_DATA_SERVER_STATE_DRAINED
+			return true, nil
+		}))
+		return metadata.PatchDataServerStatus(name, modify)
+	})
+	canceled, err := nc.CancelDrain()
+	require.NoError(t, err)
+	assert.False(t, canceled)
+	assert.Equal(t, addr, <-nal.DrainedEvents)
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_DRAINED, nc.GetStatus().GetState())
+}
+
+// A cancel that can't be stored fails, and its caller calls it again.
+func TestDataServerControllerCancelDrainReturnsTheWriteError(t *testing.T) {
+	addr := &proto.DataServerIdentity{Public: "my-server:9190", Internal: "my-server:8190"}
+	metadata := newTestMetadata(t)
+	storeShard(t, metadata, &proto.ShardMetadata{Ensemble: []*proto.DataServerIdentity{addr}, EnsembleCaughtUp: true})
+	writeErr := errors.New("status unavailable")
+	hooked := &hookedMetadata{Metadata: metadata}
+	nc := NewController(context.Background(), &proto.DataServer{Identity: addr}, hooked,
+		rpctest.NewShardAssignmentsProvider(), rpctest.NewNodeAvailabilityListener(), rpctest.NewRpcProvider(),
+		"test-instance", time.Second, testHealthPolicy)
+	defer func() { assert.NoError(t, nc.Close()) }()
+	nc.Drain()
+
+	hooked.setPatchDataServerStatus(func(string, func(*proto.DataServerStatus) (bool, error)) error { return writeErr })
+	_, err := nc.CancelDrain()
+	require.ErrorIs(t, err, writeErr)
+
+	hooked.setPatchDataServerStatus(nil)
+	canceled, err := nc.CancelDrain()
+	require.NoError(t, err)
+	assert.True(t, canceled)
+}
+
 func TestDataServerControllerCloseIsIdempotent(t *testing.T) {
 	addr := &proto.DataServerIdentity{Public: "my-server:9190", Internal: "my-server:8190"}
 	dataServer := &proto.DataServer{Identity: addr, Metadata: &proto.DataServerMetadata{}}
@@ -1655,6 +1791,9 @@ func storeShard(t *testing.T, metadata coordmetadata.Metadata, shard *proto.Shar
 // hookedMetadata is a metadata whose methods run their hook, when set.
 type hookedMetadata struct {
 	coordmetadata.Metadata
+	// mu guards patchDataServerStatus, for the tests that change it while the
+	// controller runs
+	mu                    sync.Mutex
 	listNamespaceStatus   func() (map[string]commonobject.Borrowed[*proto.NamespaceStatus], error)
 	getDataServerStatus   func(name string) (commonobject.Borrowed[*proto.DataServerStatus], bool, error)
 	patchDataServerStatus func(name string, modify func(*proto.DataServerStatus) (bool, error)) error
@@ -1674,9 +1813,19 @@ func (m *hookedMetadata) GetDataServerStatus(name string) (commonobject.Borrowed
 	return m.Metadata.GetDataServerStatus(name)
 }
 
+func (m *hookedMetadata) setPatchDataServerStatus(patch func(name string,
+	modify func(*proto.DataServerStatus) (bool, error)) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.patchDataServerStatus = patch
+}
+
 func (m *hookedMetadata) PatchDataServerStatus(name string, modify func(*proto.DataServerStatus) (bool, error)) error {
-	if m.patchDataServerStatus != nil {
-		return m.patchDataServerStatus(name, modify)
+	m.mu.Lock()
+	patch := m.patchDataServerStatus
+	m.mu.Unlock()
+	if patch != nil {
+		return patch(name, modify)
 	}
 	return m.Metadata.PatchDataServerStatus(name, modify)
 }

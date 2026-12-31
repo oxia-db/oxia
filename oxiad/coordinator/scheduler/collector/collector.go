@@ -25,6 +25,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/metric"
 	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model"
@@ -107,9 +108,12 @@ func (c *Collector) Collect() (*stats.ClusterStats, error) {
 	s := stats.New(dataServers, namespaces, statuses)
 	for name, dataServer := range s.DataServers {
 		dataServer.Down = !c.running(name)
-		// A removed data server is no longer in the configuration: its stored
-		// status keeps its labels, which the anti-affinities of its replicas
-		// still need until they are drained
+		// One that left stays removed when the configuration has its name
+		// again, e.g. at other addresses: it goes on draining, and takes nothing
+		dataServer.Removed = dataServer.Removed ||
+			dataserver.IsRemoved(dataServerStatuses[name].UnsafeBorrow().GetState())
+		// The stored status of a removed data server keeps its labels, which
+		// the anti-affinities of its replicas still need until they are drained
 		if dataServer.Removed {
 			dataServer.DataServer = &proto.DataServer{Identity: dataServer.GetIdentity(),
 				Metadata: dataServerStatuses[name].UnsafeBorrow().GetMetadata()}

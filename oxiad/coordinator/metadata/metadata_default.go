@@ -509,6 +509,28 @@ func (m *defaultMetadata) SubscribeConfig() *cache.Subscription[provider.Version
 	return m.configProvider.Subscribe()
 }
 
+// checkReplicationFactor returns an error if config has too few data servers
+// for a namespace. One that left the cluster, DRAINING or DRAINED, takes no
+// shard, also when the configuration has its name again.
+func (m *defaultMetadata) checkReplicationFactor(config *commonproto.ClusterConfiguration, namespace string,
+	replicationFactor uint32) error {
+	statuses, err := m.ListDataServerStatus()
+	if err != nil {
+		return err
+	}
+	available := 0
+	for _, server := range config.GetServers() {
+		if !dataserver.IsRemoved(statuses[server.GetNameOrDefault()].UnsafeBorrow().GetState()) {
+			available++
+		}
+	}
+	if uint64(replicationFactor) > uint64(available) {
+		return fmt.Errorf("%w: namespace %q has replicationFactor=%d but only %d of the %d configured servers take shards",
+			errs.ErrFailedPrecondition, namespace, replicationFactor, available, len(config.GetServers()))
+	}
+	return nil
+}
+
 func (m *defaultMetadata) CreateNamespace(namespace *commonproto.Namespace) error {
 	name := namespace.GetName()
 
@@ -518,9 +540,8 @@ func (m *defaultMetadata) CreateNamespace(namespace *commonproto.Namespace) erro
 				return nil, fmt.Errorf("%w: namespace %q", errs.ErrAlreadyExists, name)
 			}
 		}
-		if namespace.GetReplicationFactor() > uint32(len(config.GetServers())) {
-			return nil, fmt.Errorf("%w: namespace %q has replicationFactor=%d but only %d servers are configured",
-				errs.ErrFailedPrecondition, name, namespace.GetReplicationFactor(), len(config.GetServers()))
+		if err := m.checkReplicationFactor(config, name, namespace.GetReplicationFactor()); err != nil {
+			return nil, err
 		}
 
 		config.Namespaces = append(config.Namespaces, namespace)
@@ -536,9 +557,8 @@ func (m *defaultMetadata) PatchNamespace(desiredNamespace *commonproto.Namespace
 				continue
 			}
 			if replicationFactor := desiredNamespace.GetReplicationFactor(); replicationFactor != 0 {
-				if replicationFactor > uint32(len(config.GetServers())) {
-					return nil, fmt.Errorf("%w: namespace %q has replicationFactor=%d but only %d servers are configured",
-						errs.ErrFailedPrecondition, namespace.GetName(), replicationFactor, len(config.GetServers()))
+				if err := m.checkReplicationFactor(config, namespace.GetName(), replicationFactor); err != nil {
+					return nil, err
 				}
 				namespace.ReplicationFactor = replicationFactor
 			}

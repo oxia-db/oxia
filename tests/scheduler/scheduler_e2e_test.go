@@ -59,6 +59,7 @@ func TestScheduler(t *testing.T) {
 		{"drain a removed data server", testDrain},
 		{"replace a data server", testReplace},
 		{"confirm a drained data server", testConfirmDrained},
+		{"restore a draining data server", testRestoreDraining},
 		{"scale out with anti-affinity", testScaleOutWithAntiAffinity},
 		{"replication factors 1 to 3", testReplicationFactors},
 		{"scale out at scale", testScaleOutAtScale},
@@ -160,6 +161,38 @@ func testConfirmDrained(t *testing.T) {
 	c.addDataServers("ds-3")
 	c.waitBalanced()
 	require.Contains(t, c.ensembleMembers(), "ds-3")
+}
+
+// A data server removed from the configuration, and put back before the end of
+// its drain, is a member again: it keeps its replicas, and takes new ones.
+func testRestoreDraining(t *testing.T) {
+	t.Helper()
+	c := newCluster(t)
+	c.addDataServers("ds-0", "ds-1", "ds-2")
+	c.createNamespace(&proto.Namespace{Name: "ns-a", InitialShardCount: 6, ReplicationFactor: 3})
+	c.waitBalanced()
+	waitState := func(expected proto.DataServerState) {
+		require.Eventually(t, func() bool {
+			state, _ := c.dataServerState("ds-2")
+			return state == expected
+		}, balanceTimeout, balanceTick)
+	}
+	config, err := c.runtime.Metadata().GetConfig()
+	require.NoError(t, err)
+	before := gproto.CloneOf(config.UnsafeBorrow())
+
+	// The other two can't take its replicas, so the drain doesn't end
+	removed := gproto.CloneOf(before)
+	removed.Servers = slices.DeleteFunc(removed.Servers, func(server *proto.DataServerIdentity) bool {
+		return server.GetNameOrDefault() == "ds-2"
+	})
+	mock.PutConfig(t, c.configProvider, removed)
+	waitState(proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+
+	mock.PutConfig(t, c.configProvider, before)
+	waitState(proto.DataServerState_DATA_SERVER_STATE_RUNNING)
+	c.createNamespace(&proto.Namespace{Name: "ns-b", InitialShardCount: 4, ReplicationFactor: 3})
+	c.waitBalanced("ns-a", "ns-b")
 }
 
 func testScaleOutWithAntiAffinity(t *testing.T) {

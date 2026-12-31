@@ -39,7 +39,9 @@ import (
 //
 //	        Drain                  no ensemble has it,
 //	RUNNING -------> DRAINING ------------------------------> DRAINED
-//	                           and every shard caught up
+//	   ^                |      and every shard caught up
+//	   +----------------+
+//	       CancelDrain
 //
 // Its availability is observed by this controller only, and never stored: a
 // data server becomes available with a handshake, at any stage, and
@@ -47,10 +49,10 @@ import (
 //
 // The runtime creates a controller for each data server of the configuration,
 // or still referenced by a shard or stored DRAINING. It calls Drain when the
-// data server is removed from the configuration, and closes the controller
-// once it is DRAINED. A data server that left can't be added again under the
-// same name, until the configuration confirms its drain: the reconciler
-// rejects it, and it keeps draining.
+// data server is removed from the configuration, CancelDrain when it is back
+// in it before the end of the drain, and closes the controller once it is
+// DRAINED. A DRAINED data server can't be added again under the same name,
+// until the configuration confirms its drain: the reconciler rejects it.
 type Controller interface {
 	// Close stops the health checks and the assignments stream.
 	io.Closer
@@ -72,4 +74,10 @@ type Controller interface {
 	// controller tells the listener. It does nothing to a data server already
 	// DRAINING or DRAINED.
 	Drain()
+
+	// CancelDrain moves a DRAINING data server back to RUNNING, also in its
+	// stored status: it keeps the replicas that it still has. It returns false
+	// for one that is DRAINED, which is final. It does nothing to one that is
+	// RUNNING. After an error, the caller calls it again.
+	CancelDrain() (bool, error)
 }

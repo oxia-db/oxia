@@ -95,17 +95,48 @@ func (n *controller) GetFeatures() []proto.Feature {
 }
 
 func (n *controller) Drain() {
+	n.advance(proto.DataServerState_DATA_SERVER_STATE_RUNNING, proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+}
+
+func (n *controller) CancelDrain() (bool, error) {
+	// First the status in memory, which a check of the drain in flight reads
+	// right before it stores a stage: it can't store DRAINING over RUNNING
+	if !n.advance(proto.DataServerState_DATA_SERVER_STATE_DRAINING, proto.DataServerState_DATA_SERVER_STATE_RUNNING) &&
+		n.status.Load().GetState() == proto.DataServerState_DATA_SERVER_STATE_DRAINED {
+		return false, nil
+	}
+	canceled := true
+	if err := n.metadata.PatchDataServerStatus(n.dataServer.GetNameOrDefault(),
+		func(status *proto.DataServerStatus) (bool, error) {
+			canceled = status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINED
+			if status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
+				return false, nil
+			}
+			status.State = proto.DataServerState_DATA_SERVER_STATE_RUNNING
+			return true, nil
+		}); err != nil {
+		return false, err
+	}
+	if !canceled {
+		// The drain ended meanwhile: its check stores DRAINED here too
+		n.advance(proto.DataServerState_DATA_SERVER_STATE_RUNNING, proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+	}
+	return canceled, nil
+}
+
+// advance moves the data server from one stage of its lifecycle to another,
+// and reports whether it was in the first.
+func (n *controller) advance(from proto.DataServerState, to proto.DataServerState) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	status := n.status.Load()
-	previous := status.GetState()
-	if commondataserver.IsRemoved(previous) {
-		return
+	if status.GetState() != from {
+		return false
 	}
-	status.Advance(proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+	status.Advance(to)
 	n.status.Publish(status)
-	n.logger.Info("Changed status", slog.Any("from", previous),
-		slog.Any("to", proto.DataServerState_DATA_SERVER_STATE_DRAINING))
+	n.logger.Info("Changed status", slog.Any("from", from), slog.Any("to", to))
+	return true
 }
 
 func (n *controller) currentStatusEpoch() int64 {
@@ -220,22 +251,23 @@ func (n *controller) sendAssignmentsDispatchWithRetries() {
 	})
 }
 
-// monitorDraining waits for the data server to be DRAINING, then checks on
-// every probe interval whether it is drained, until it stores it DRAINED. A
-// failed check is left to the next interval.
+// monitorDraining checks on every probe interval, while the data server is
+// DRAINING, whether it is drained, until it stores it DRAINED. A failed check
+// is left to the next interval.
 func (n *controller) monitorDraining() {
 	receiver := n.status.Subscribe()
-	for receiver.Load().GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
-		select {
-		case <-n.ctx.Done():
-			return
-		case <-receiver.Changed():
-		}
-	}
-
 	ticker := time.NewTicker(n.healthPolicy.ProbeInterval)
 	defer ticker.Stop()
 	for {
+		// Also after a drain that was canceled
+		for receiver.Load().GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
+			select {
+			case <-n.ctx.Done():
+				return
+			case <-receiver.Changed():
+			}
+		}
+
 		drained, err := n.drain()
 		if err != nil {
 			n.logger.Warn("Failed to check whether the data server is drained", slog.Any("error", err))
@@ -261,8 +293,8 @@ func (n *controller) monitorDraining() {
 
 // drain moves the stored status of the data server one step towards DRAINED,
 // and reports whether it is DRAINED: it stores it DRAINING first, then
-// DRAINED once it is drained. DRAINED is final, as a data server that left
-// can't be added again until the configuration confirms its drain.
+// DRAINED once it is drained. DRAINED is final, as a drained data server can't
+// be added again until the configuration confirms its drain.
 func (n *controller) drain() (bool, error) {
 	name := n.dataServer.GetIdentity().GetNameOrDefault()
 	stored, _, err := n.metadata.GetDataServerStatus(name)
@@ -288,8 +320,10 @@ func (n *controller) drain() (bool, error) {
 
 	written := false
 	if err := n.metadata.PatchDataServerStatus(name, func(status *proto.DataServerStatus) (bool, error) {
-		// Changed since it was read: left to the next check
-		if status.GetState() != state {
+		// Changed since it was read, or the drain was canceled: left to the
+		// next check
+		if status.GetState() != state ||
+			n.status.Load().GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
 			return false, nil
 		}
 		status.State = next
