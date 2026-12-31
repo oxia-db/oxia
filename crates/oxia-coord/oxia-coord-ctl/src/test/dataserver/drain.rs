@@ -265,6 +265,27 @@ async fn test_data_server_controller_cancel_drain_runs_again() {
     closes(controller).await;
 }
 
+/// The worker of a canceled drain ends, and goes on with the next drain if it hasn't ended by then.
+#[compio::test]
+async fn test_a_data_server_has_one_worker_that_drains() {
+    let fixture = Fixture::new().await;
+    fixture.store_shard(shard_on(&[&fixture.identity])).await;
+    let controller = fixture.start_available(POLICY).await;
+    // Each worker has the controller
+    let others = Rc::strong_count(&controller);
+    for _ in 0..3 {
+        controller.drain();
+        assert!(controller.cancel_drain().await.unwrap());
+    }
+    assert_eq!(Rc::strong_count(&controller), others + 1);
+    eventually(|| Rc::strong_count(&controller) == others).await;
+
+    controller.drain();
+    fixture.stored(DRAINING).await;
+    assert_eq!(Rc::strong_count(&controller), others + 1);
+    closes(controller).await;
+}
+
 /// The first check of the drain stores its step after the drain was canceled: it leaves what is stored.
 #[compio::test]
 async fn test_a_check_of_a_canceled_drain_stores_nothing() {
