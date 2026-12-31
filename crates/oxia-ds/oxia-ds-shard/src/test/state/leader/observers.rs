@@ -22,11 +22,13 @@ use oxia_rpc::headers::{
 };
 
 use super::fixtures::simulate;
+use super::followers::truncated_to;
 use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
     remove_observer, write,
 };
 use crate::error::ShardError;
+use crate::state::leader::tests::SHARD;
 use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 
 #[compio::test]
@@ -153,4 +155,40 @@ async fn test_leader_controller_remove_observer() {
         lc.close().await;
     })
     .await;
+}
+
+/// The leader has the entries 0 and 1 of term 1, and 2 of term 2. The follower has others at 0 and 1, from
+/// before, and led term 2 itself. The leader asks it again, or the member of a split child, which observes it for
+/// another shard, as it doesn't have the entry that is left at first.
+#[compio::test]
+async fn test_leader_controller_add_follower_truncates_until_it_has_the_last_entry_of_the_follower()
+{
+    for (target_shard, first_append) in [(None, 0), (Some(10), INVALID_OFFSET)] {
+        simulate(async |env| {
+            let lc = env.leader_with_term_history().await;
+            let mut left = vec![(INVALID_TERM, INVALID_OFFSET), (0, 1)];
+            *env.replication_provider.truncate.borrow_mut() = Box::new(move |_, _| {
+                let (term, offset) = left.pop().expect("a third truncation");
+                Ok(truncated_to(term, offset))
+            });
+            if target_shard.is_some() {
+                add_observer(&lc, 3, "f1", (2, 5), target_shard).await
+            } else {
+                add_follower(&lc, 3, "f1", (2, 5), None).await
+            }
+            .unwrap();
+            let truncates = env.replication_provider.truncates.borrow().clone();
+            let asked = truncates.iter().map(|(follower, request)| {
+                let head = &request.head_entry_id;
+                assert_eq!((follower.as_str(), request.term), ("f1", 3));
+                assert_eq!(request.shard, target_shard.unwrap_or(SHARD));
+                (head.term, head.offset)
+            });
+            let asked: Vec<_> = asked.collect();
+            assert_eq!(asked, [(2, 2), (INVALID_TERM, INVALID_OFFSET)]);
+            env.check_first_append("f1", first_append).await;
+            lc.close().await;
+        })
+        .await;
+    }
 }

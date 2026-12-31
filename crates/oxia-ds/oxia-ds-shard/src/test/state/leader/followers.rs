@@ -555,42 +555,6 @@ async fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     }
 }
 
-/// The leader has the entries 0 and 1 of term 1, and 2 of term 2. The follower has others at 0 and 1, from
-/// before, and led term 2 itself. The leader asks it again, or the member of a split child, which observes it for
-/// another shard, as it doesn't have the entry that is left at first.
-#[compio::test]
-async fn test_leader_controller_add_follower_truncates_until_it_has_the_last_entry_of_the_follower()
-{
-    for (target_shard, first_append) in [(None, 0), (Some(10), INVALID_OFFSET)] {
-        simulate(async |env| {
-            let lc = env.leader_with_term_history().await;
-            let mut left = vec![(INVALID_TERM, INVALID_OFFSET), (0, 1)];
-            *env.replication_provider.truncate.borrow_mut() = Box::new(move |_, _| {
-                let (term, offset) = left.pop().expect("a third truncation");
-                Ok(truncated_to(term, offset))
-            });
-            if target_shard.is_some() {
-                add_observer(&lc, 3, "f1", (2, 5), target_shard).await
-            } else {
-                add_follower(&lc, 3, "f1", (2, 5), None).await
-            }
-            .unwrap();
-            let truncates = env.replication_provider.truncates.borrow().clone();
-            let asked = truncates.iter().map(|(follower, request)| {
-                let head = &request.head_entry_id;
-                assert_eq!((follower.as_str(), request.term), ("f1", 3));
-                assert_eq!(request.shard, target_shard.unwrap_or(SHARD));
-                (head.term, head.offset)
-            });
-            let asked: Vec<_> = asked.collect();
-            assert_eq!(asked, [(2, 2), (INVALID_TERM, INVALID_OFFSET)]);
-            env.check_first_append("f1", first_append).await;
-            lc.close().await;
-        })
-        .await;
-    }
-}
-
 /// A new leader opens the streams of its followers in the same order on each
 /// run, as `BecomeLeader` encodes them in the order of their names: in the
 /// order of a hash map, which differs between two runs of a process, a seed of
@@ -639,7 +603,7 @@ fn truncate_to(replication_provider: &FakeReplicationProvider, term: i64, offset
 }
 
 /// The answer of a follower whose last entry is that of `term` and `offset`.
-fn truncated_to(term: i64, offset: i64) -> TruncateResponse {
+pub(super) fn truncated_to(term: i64, offset: i64) -> TruncateResponse {
     let head = EntryId {
         term,
         offset,
