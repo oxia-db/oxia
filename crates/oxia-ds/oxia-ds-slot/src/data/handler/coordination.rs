@@ -165,11 +165,14 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
                     .map(hash_range),
             }),
         };
+        // It waits for its turn no longer than this call lasts
+        let ctx = CancellationToken::new();
+        let _ends_with_the_call = ctx.clone().drop_guard();
         let added = async {
             // In another role, the shard refuses it once it has checked its term: a call of an earlier one
             // isn't to be tried again
             let leader = self.slot_ctx.local().director.get_leader(shard)?;
-            leader.add_follower(new_follower).await
+            leader.add_follower(&ctx, new_follower).await
         };
         added.await.inspect_err(|error| {
             tracing::warn!(shard, term, %follower, %error, "AddFollower failed");
@@ -188,9 +191,12 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         let follower = String::from_utf8_lossy(request.follower_name);
         let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
         tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
+        let ctx = CancellationToken::new();
+        let _ends_with_the_call = ctx.clone().drop_guard();
         let removed = async {
             let leader = self.slot_ctx.local().director.get_leader(shard)?;
-            leader.remove_observer(term, &follower, target_shard).await
+            let removed = leader.remove_observer(&ctx, term, &follower, target_shard);
+            removed.await
         };
         removed.await.inspect_err(|error| {
             tracing::warn!(shard, term, %follower, %error, "RemoveObserver failed");

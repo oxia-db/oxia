@@ -14,6 +14,7 @@
 
 //! The tests of the followers.
 
+use oxia_async::CancellationToken;
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::TruncateResponse;
@@ -22,7 +23,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::transport::tests::FakeReplicationProvider;
-use crate::{NewFollower, Role, ShardControl};
+use crate::{NewFollower, Observer, Role, ShardControl};
 use oxia_ds_db::tests::{get_value, poll_now, put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
@@ -581,12 +582,16 @@ async fn add_follower_with_features(
     (head_term, head_offset): (i64, i64),
     features: Option<&[Feature]>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(NewFollower {
-        term: lc.term().await,
-        head: follower_head(follower, (head_term, head_offset), None),
-        features_supported: features.map(|features| features.iter().map(|f| (*f).into()).collect()),
-        ..NewFollower::default()
-    })
+    lc.add_follower(
+        &CancellationToken::new(),
+        NewFollower {
+            term: lc.term().await,
+            head: follower_head(follower, (head_term, head_offset), None),
+            features_supported: features
+                .map(|features| features.iter().map(|f| (*f).into()).collect()),
+            ..NewFollower::default()
+        },
+    )
     .await
 }
 
@@ -676,7 +681,18 @@ async fn a_call_whose_caller_is_gone_does_not_wait_for_its_turn() {
     simulate(async |env| {
         let lc = leader_without_f2(&env).await;
         for _ in 0..3 {
-            let adding = add_observer(&lc, 2, "f2", (0, 5), Some(7));
+            let ctx = CancellationToken::new();
+            let _ends_with_the_call = ctx.clone().drop_guard();
+            let new_follower = NewFollower {
+                term: 2,
+                head: follower_head("f2", (0, 5), None),
+                observer: Some(Observer {
+                    target_shard: Some(7),
+                    ..Observer::default()
+                }),
+                ..NewFollower::default()
+            };
+            let adding = lc.add_follower(&ctx, new_follower);
             let added = oxia_rt::timeout(Duration::from_millis(20), adding).await;
             added.expect_err("the observer answered");
         }
