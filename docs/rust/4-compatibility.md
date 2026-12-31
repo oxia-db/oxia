@@ -695,7 +695,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   with JSON logs; its pprof line always says `disabled`, as `oxia-rs` has no pprof server.
   Tests that start a server in a container wait for a line of the log today. The Rust
   server is ready when `oxia-readiness` serves, which is what they are to wait for
-  instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2).
+  instead (D32, [the coordinator and the rest](6-coordinator.md) §6.2). The text has
+  colours on a terminal only, where Go writes them to a file or a pipe too, and
+  `NO_COLOR` turns them off, as in Go.
 
 ## 5. Switching a node
 

@@ -137,7 +137,10 @@ async fn test_server_end_ends_the_follower_of_its_file() {
     std::fs::create_dir_all(&logs).unwrap();
     let logs = logs.join("server.log");
     let writer = Arc::new(File::create(&logs).unwrap());
-    let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(writer)
+        .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
     let changes = || {
         let logs = std::fs::read_to_string(&logs).unwrap();

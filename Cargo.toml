@@ -250,8 +250,8 @@ tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-# The format of the logs (D23), which only the tests read yet. Its default
-# features add the colours, and the records of the `log` crate.
+# The format of the logs (D23). Its default features add the colours, which only
+# oxia-logging turns on, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 # The global allocator of oxia-rs and of the tests, on every target that
 # jemalloc supports (all but MSVC's): musl's, which the image links, is slow
