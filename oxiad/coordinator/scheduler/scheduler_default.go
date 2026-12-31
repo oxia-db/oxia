@@ -171,12 +171,12 @@ func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, 
 			if result.Err != nil {
 				s.collector.Quarantine(result.Action.GetShard(), time.Now().Add(quarantine))
 			}
-		case *action.SplitAction:
+		default:
+			// A split
 			if result.Err == nil {
 				s.collector.SetLastSplit(now)
 				s.splitsCounter.Inc()
 			}
-		default:
 		}
 	}
 	return succeeded
