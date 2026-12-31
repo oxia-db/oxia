@@ -197,6 +197,7 @@ pub(crate) fn random_cluster(random: &mut Random) -> ClusterStats {
                 is_splitting: random.one_in(20),
                 is_splittable: random.one_in(2),
                 overshoot: random.below(300) as f64 / 100.0,
+                ..Default::default()
             };
             namespace.shards.insert(id, shard);
             id += 1;

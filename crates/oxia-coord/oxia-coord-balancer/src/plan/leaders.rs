@@ -65,9 +65,16 @@ pub(super) fn transfer_leaders(stats: &ClusterStats) -> Vec<Move> {
 ///
 /// One that was down until recently takes no leader either. If it failed its health checks under load, it
 /// would get that load back with its leaders, and fail again. It keeps those that it has, and takes replicas.
+///
+/// The leader of a shard stays while a member catches up: only a member that has every entry can be elected,
+/// and the election would stop the copy to one that hasn't, which then starts over. It also stays for a while
+/// after a transfer that failed, or each round would elect again.
 fn possible_transfers(stats: &ClusterStats) -> Vec<Transfer<'_>> {
     let mut transfers = Vec::new();
     for shard in stats.free_shards() {
+        if shard.stats.is_catching_up || shard.stats.is_quarantined {
+            continue;
+        }
         let mut members = shard.stats.ensemble.iter();
         let Some(from) = shard.stats.leader else {
             continue;
