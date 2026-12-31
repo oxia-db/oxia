@@ -220,7 +220,7 @@ async fn test_push_shard_assignments() {
 
 /// A message that doesn't decode ends the call: the messages before it are
 /// applied, and those after it are not. A coordinator that goes away ends its
-/// call too, and doesn't hold back the next one.
+/// call too, without a warning, and doesn't hold back the next one. A newer stream ends one with a warning.
 #[compio::test]
 async fn test_push_shard_assignments_error() {
     if run_alone(module_path!(), "test_push_shard_assignments_error") {
@@ -246,10 +246,20 @@ async fn test_push_shard_assignments_error() {
         gone.send_leader("server3");
         assert!(server.wait_for_leader("server3").await.is_empty());
         drop(gone);
+        // The server hears of that first, as it takes the calls of a connection in their order
+        for _ in 0..2 {
+            server.call("GetInfo", &b""[..]).await.unwrap();
+        }
         let next = server.push();
         next.send_leader("server4");
         assert!(server.wait_for_leader("server4").await.is_empty());
-        assert_eq!(next.finish().await.unwrap(), "");
+        let newest = server.push();
+        next.answer().await.unwrap_err();
+        assert_eq!(newest.finish().await.unwrap(), "");
+        let mut warnings = captured.lines();
+        warnings.retain(|line| line.starts_with("WARN"));
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("a newer stream"), "{warnings:?}");
         server.stop().await;
     })
     .await;

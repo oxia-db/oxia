@@ -23,7 +23,7 @@ use buffa::{EnumValue, Message};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
-use grpc_compio::{Request, Response, Status};
+use grpc_compio::{Code, Request, Response, Status};
 use oxia_ds_shard::{ShardDirector, feature};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::{
@@ -146,7 +146,10 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CtlService<D> {
             ended = pushed => ended,
         };
         ended.inspect_err(|error: &Status| {
-            tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
+            // The coordinator is gone, which is no failure, as in Go
+            if error.code() != Code::Cancelled {
+                tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
+            }
         })?;
         let response = CoordinationShardAssignmentsResponse::default();
         Ok(Response::new(response.encode_to_bytes()))
