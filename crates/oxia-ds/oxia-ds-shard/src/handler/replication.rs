@@ -26,19 +26,18 @@ use crate::state::follower::snapshot;
 use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardLifecycle, ShardReplication, SplitRange};
 
-/// They change the shard as the calls of the coordinator do, each in a task of its own. A snapshot loads
+/// They change the shard as the calls of the coordinator do, and are tracked as those. A snapshot loads
 /// beside them, and has the control only as it takes its place.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
     async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
-        let shard = self.clone();
-        let truncated = self.inner.tasks.run(async move {
-            let _control = shard.inner.control.lock().await;
-            let state = shard.state(None).await?;
+        let truncated = self.inner.tasks.track(async {
+            let _control = self.inner.control.lock().await;
+            let state = self.state(None).await?;
             let (next, truncated) = state.truncate(term, head_offset).await?;
-            shard.change_state(next);
+            self.change_state(next);
             truncated
         });
-        truncated.await.unwrap_or(Err(ShardError::Closed))
+        truncated.await
     }
 
     async fn append_entries(
@@ -48,16 +47,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
-        let shard = self.clone();
-        let started = self.inner.tasks.run(async move {
-            let _control = shard.inner.control.lock().await;
-            let state = shard.state(None).await?;
+        let started = self.inner.tasks.track(async {
+            let _control = self.inner.control.lock().await;
+            let state = self.state(None).await?;
             let started = state.append_entries(term, split, requests, replies);
             let (next, started) = started.await?;
-            shard.change_state(next);
+            self.change_state(next);
             started
         });
-        started.await.unwrap_or(Err(ShardError::Closed))
+        started.await
     }
 
     async fn install_snapshot(
@@ -67,17 +65,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let shard = self.clone();
-        let installed = self.inner.tasks.run(async move {
+        let installed = self.inner.tasks.track(async {
             // Without the control, as its leader can take its time, or be gone
-            let loaded = snapshot::load(&shard, term, split, requests).await?;
+            let loaded = snapshot::load(self, term, split, requests).await?;
             let Some(mut loaded) = loaded else {
                 return Ok(());
             };
             let swapped = async {
-                let _control = shard.inner.control.lock().await;
-                let state = shard.state(None).await?;
-                snapshot::swap(&shard, &state, term, &mut loaded).await
+                let _control = self.inner.control.lock().await;
+                let state = self.state(None).await?;
+                snapshot::swap(self, &state, term, &mut loaded).await
             };
             let swapped = swapped.await;
             // With the files that it wrote, unless they are the database now
@@ -87,11 +84,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Sha
                 ..SnapshotResponse::default()
             };
             let replied = replies.send(response.encode_to_vec());
-            match shard.inner.tasks.ctx().run_until_cancelled(replied).await {
+            match self.inner.tasks.ctx().run_until_cancelled(replied).await {
                 Some(Ok(())) => Ok(()),
                 _ => Err(ShardError::StreamEnded.change_failed("failed to send snapshot response")),
             }
         });
-        installed.await.unwrap_or(Err(ShardError::Closed))
+        installed.await
     }
 }
