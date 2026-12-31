@@ -48,6 +48,8 @@ pub struct DataServerStats {
     pub is_removed: bool,
     /// Whether it is down, so that no move that needs it is planned.
     pub is_down: bool,
+    /// Whether it was down until recently, so that it takes no leader yet.
+    pub is_recovering: bool,
 }
 
 /// A namespace.
@@ -92,8 +94,9 @@ pub(crate) struct ShardRef<'a> {
 impl ClusterStats {
     /// The snapshot of a cluster with this status and this configuration.
     ///
-    /// What they don't say is for the caller to set: the data servers that are down, and the overshoot
-    /// of the shards, with those that can't be split for a reason of their leader.
+    /// What they don't say is for the caller to set: the data servers that are down, or were until
+    /// recently, and the overshoot of the shards, with those that can't be split for a reason of their
+    /// leader.
     #[must_use]
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
@@ -127,7 +130,7 @@ impl ClusterStats {
                         identity: member.clone(),
                         labels: stored.map_or_default(|stored| stored.metadata.labels.clone()),
                         is_removed: true,
-                        is_down: false,
+                        ..Default::default()
                     }
                 });
             }
