@@ -249,13 +249,13 @@ runs the shard.
 **How a handler runs** (`oxia-stream`). It runs on the task of its call. On the public
 port it stops with it, and what it asked of the shard goes on without it: a write, or the
 creation or the close of a session, is up to the loop that has it by then
-([architecture](2-architecture.md) §3.3). On the internal port, the services of the data
-slots are shielded: a handler goes on to its end also once its caller is gone. Only what
-waits for others ends then: the wait of an election for its followers, as in Go, and the
-wait of a member that joins, or is removed, for its turn. So a change runs on the task of
-its call too (§3.2 there). `DeleteShard`, whose shard then leaves its slot, runs on a task
-of its own. A stream that changes the shard, such as `WriteStream`, runs apart from its
-call, and two channels join the two.
+([architecture](2-architecture.md) §3.3). On the internal port, the services of the shards
+and of the coordinator are shielded: a handler goes on to its end also once its caller is
+gone. Only what waits for others ends then: the wait of an election for its followers, as
+in Go, and the wait of a member that joins, or is removed, for its turn. So a change runs
+on the task of its call too (§3.2 there), and so do `DeleteShard`, whose shard then leaves
+its slot, and `Handshake`, which writes the `MANIFEST`. A stream that changes the shard,
+such as `WriteStream`, runs apart from its call, and two channels join the two.
 
 - **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
   window fills, and the client waits. A `WriteStream` has at most Go's
