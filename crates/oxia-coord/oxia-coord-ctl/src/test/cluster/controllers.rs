@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus as Health;
 use oxia_proto::io::oxia::proto::v1::{ClusterStatus, ShardMetadata, ShardStatus, SplitMetadata};
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{Feature, ServingStatus};
 
 use super::*;
 use crate::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, namespace, server, settle, shard, status,
     with_data_servers, zone,
 };
+use crate::rpc::tests::{get_status_response, new_term_response};
 
 const RUNNING: DataServerState = DataServerState::DATA_SERVER_STATE_RUNNING;
 const DRAINING: DataServerState = DataServerState::DATA_SERVER_STATE_DRAINING;
@@ -135,6 +137,42 @@ async fn test_the_children_of_a_split_have_no_controller() {
     leader.close().await;
 }
 
+/// Go's coordinator leaves the children behind as it deletes a namespace in the middle of a split, in steady state
+/// or being deleted. The one that takes over may be this one, where no controller of their parent drives them.
+#[compio::test]
+async fn test_children_of_a_split_without_parent_are_deleted() {
+    for left in [ShardStatus::SteadyState, ShardStatus::Deleting] {
+        let child = ShardMetadata {
+            status: left.into(),
+            split: SplitMetadata {
+                parent_shard_id: 1,
+                ..Default::default()
+            }
+            .into(),
+            ..shard(&["s1"])
+        };
+        let status = status(&[("ns", &[(2, child.clone()), (3, child)])]);
+        let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status.clone()).await;
+        let leader = fixture.lead_without_config().await;
+        if left == ShardStatus::SteadyState {
+            // As the reconciler, once it reads that the configuration doesn't have the namespace
+            eventually(|| leader.shard_ids() == [2, 3]).await;
+            let deleted = leader.metadata.delete_namespace_status("ns").await;
+            deleted.unwrap();
+            leader.delete_namespace(&status.namespaces["ns"]);
+        }
+        fixture
+            .wait_for(|status| status.namespaces.is_empty())
+            .await;
+        let deletions = fixture.server("s1").delete_shard.take_requests();
+        let mut deleted: Vec<_> = deletions.iter().map(|request| request.shard).collect();
+        deleted.sort_unstable();
+        assert_eq!(deleted, [2, 3], "{left:?}");
+        eventually(|| leader.shard_ids().is_empty()).await;
+        leader.close().await;
+    }
+}
+
 /// A data server that the coordinator doesn't have isn't one whose features aren't known yet.
 #[compio::test]
 async fn test_runtime_find_data_server_features_omits_unknown_nodes() {
@@ -188,6 +226,82 @@ async fn test_runtime_became_unavailable_keeps_draining_node() {
     let second = &elected.namespaces["ns"].shards[&0];
     assert_ne!(second.leader.name_or_default(), failed);
     assert_eq!(leader.states()[0], ("s1".to_owned(), DRAINING));
+    leader.close().await;
+}
+
+/// A data server that is back can be elected before its next health check, and fail before that: the shard gets
+/// another leader. Go's cluster leaves it without one.
+#[compio::test]
+async fn test_a_leader_that_fails_before_it_is_available_again_is_replaced() {
+    let names = ["s1", "s2", "s3"];
+    let status = status(&[("ns", &[(0, shard(&names))])]);
+    let fixture = Fixture::serving(&names, config(&names, &[]), status).await;
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&names)).await;
+    let leads = async |name: &str| {
+        let elected = |status: &ClusterStatus| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.status == ShardStatus::SteadyState && shard.leader.name_or_default() == name
+        };
+        fixture.wait_for(elected).await
+    };
+    let gone = oxia_error::Status::unavailable("gone");
+    let (first, second) = (fixture.server("s1"), fixture.server("s2"));
+
+    // No check finds that s2 is back, while it answers the calls for the shard
+    second.health.set(Err(gone.clone()));
+    eventually(|| !leader.are_available(&["s2"])).await;
+    first.fail(gone.clone());
+    first.health.set(Err(gone.clone()));
+    leads("s2").await;
+
+    first.recover();
+    first.health.set(Ok(Health::SERVING));
+    second.fail(gone);
+    leads("s1").await;
+    leader.close().await;
+}
+
+/// A leader whose health checks fail while it answers the other calls, as one that is overloaded: there is an election
+/// as it becomes unavailable, which chooses it again for its last entry, and none after that.
+#[compio::test]
+async fn test_a_leader_whose_checks_fail_while_it_answers_is_elected_once() {
+    let names = ["s1", "s2", "s3"];
+    let stored = status(&[("ns", &[(0, shard(&names))])]);
+    let fixture = Fixture::serving(&names[1..], config(&names, &[]), stored).await;
+    let server = fixture.server("s1");
+    // Asked as the coordinator starts, it says that it doesn't lead: the election is of the term 2
+    let answer = get_status_response(0, ServingStatus::FENCED, 0, 5);
+    server.get_status.answer(Ok(answer));
+    for _ in 0..500 {
+        server.new_term.answer(Ok(new_term_response(0, 5)));
+        server.become_leader.answer(Ok(Default::default()));
+        let answer = get_status_response(3, ServingStatus::LEADER, 5, 5);
+        server.get_status.answer(Ok(answer));
+    }
+    let leader = fixture.lead_without_config().await;
+    eventually(|| leader.are_available(&names)).await;
+    let leads = async |term: i64| {
+        let elected = |status: &ClusterStatus| {
+            let shard = &status.namespaces["ns"].shards[&0];
+            shard.status == ShardStatus::SteadyState && shard.term == term
+        };
+        let status = fixture.wait_for(elected).await;
+        let shard = &status.namespaces["ns"].shards[&0];
+        assert_eq!(shard.leader.name_or_default(), "s1");
+    };
+    leads(2).await;
+
+    server
+        .health
+        .set(Err(oxia_error::Status::unavailable("busy")));
+    leads(3).await;
+    server.get_status.take_requests();
+    let checks = server.health.checks();
+    eventually(|| server.health.checks() >= checks + 8).await;
+    settle().await;
+    assert!(server.get_status.take_requests().len() >= 4);
+    leads(3).await;
     leader.close().await;
 }
 

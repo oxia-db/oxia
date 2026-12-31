@@ -14,6 +14,8 @@
 
 use std::net::TcpListener;
 
+use oxia_rt::spawn;
+
 use super::*;
 
 /// The address of a bind, as Go's `net.Listen` takes it.
@@ -61,4 +63,19 @@ async fn test_resolve_bind_address_returns_listen_error() {
             && resolve_bind_address(&address).await.is_ok();
     }
     assert!(left_free);
+}
+
+/// A port that comes free soon is waited for, as that of a server that was killed and starts again at
+/// once.
+#[compio::test]
+async fn test_resolve_bind_address_waits_for_a_port_that_comes_free() {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap();
+    let freed = spawn(async move {
+        sleep(Duration::from_millis(50)).await;
+        drop(taken);
+    });
+    let resolved = resolve_bind_address(&address.to_string()).await;
+    assert_eq!(resolved.unwrap(), address);
+    freed.await.unwrap();
 }

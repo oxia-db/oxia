@@ -38,7 +38,7 @@ async fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
     // A few segments of 1 MiB
     let count = 64;
     simulate(async |env| {
-        let env = env.with_segment_size(1 << 20);
+        let env = env.with_segment_size(1 << 20).without_retention();
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         let value = "r".repeat(64 * 1024);
@@ -74,7 +74,7 @@ async fn test_leader_controller_crash_after_wal_trim() {
     // A few segments of 1 MiB
     let count = 64;
     simulate(async |env| {
-        let env = env.with_segment_size(1 << 20);
+        let env = env.with_segment_size(1 << 20).without_retention();
         let lc = env.leader(1).await;
         let value = "v".repeat(64 * 1024);
         for i in 0..count {

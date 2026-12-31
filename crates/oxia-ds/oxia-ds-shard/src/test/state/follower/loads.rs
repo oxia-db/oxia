@@ -24,7 +24,7 @@ use oxia_async::promise;
 use oxia_ds_db::kvstore::tests::DirFs;
 use oxia_ds_db::tests::{poll_now, put, puts, record_term, write_entry};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
-use oxia_proto::replication::{SnapshotChunk, SnapshotResponse};
+use oxia_proto::replication::SnapshotChunk;
 use oxia_rt::{JoinHandle, spawn};
 use oxia_stream::LocalClient;
 use roble::Fs;
@@ -32,22 +32,24 @@ use roble::Fs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::log::tests::entry_at;
-use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole};
+use crate::{
+    Leadership, Role, ShardControl, ShardDirector, ShardLifecycle, ShardReplication, ShardRole,
+};
 
 /// A snapshot under way, whose leader has sent its first chunk, and has the others.
 struct Loading {
     leader: LocalClient,
     others: Vec<SnapshotChunk>,
-    installing: JoinHandle<Result<(), ShardError>>,
+    installing: JoinHandle<Result<Option<i64>, ShardError>>,
 }
 
 impl Loading {
     /// The install number `n` of the server, of the snapshot `chunks` of the leader of `term`.
     async fn start(env: &Env, fc: &Fc<DirFs>, n: u32, term: i64, chunks: &[SnapshotChunk]) -> Self {
-        let (leader, requests, replies) = LocalClient::open(AHEAD);
+        let (leader, requests, _) = LocalClient::open(AHEAD);
         let installing = spawn({
             let fc = fc.clone();
-            async move { fc.install_snapshot(term, None, requests, replies).await }
+            async move { fc.install_snapshot(term, None, requests).await }
         });
         let (first, others) = chunks.split_first().unwrap();
         leader.send(first.encode_to_vec()).await;
@@ -65,7 +67,7 @@ impl Loading {
             self.leader.send(chunk.encode_to_vec()).await;
         }
         self.leader.finish().await;
-        self.installing.await.unwrap()
+        self.installing.await.unwrap().map(drop)
     }
 }
 
@@ -102,18 +104,15 @@ fn assert_outdated(installed: Result<(), ShardError>, at: i64) {
 /// The member has all of the snapshot, whose last entry is at `offset`, from this leader: it says so, and keeps
 /// what it has.
 async fn assert_held(env: &Env, fc: &Fc<DirFs>, term: i64, chunks: &[SnapshotChunk], offset: i64) {
-    let (leader, requests, replies) = LocalClient::open(AHEAD);
+    let (leader, requests, _) = LocalClient::open(AHEAD);
     for chunk in chunks {
         leader.send(chunk.encode_to_vec()).await;
     }
     leader.finish().await;
     let before = get_status(fc).await.unwrap();
     let db = fc.db().await.unwrap().downgrade();
-    fc.install_snapshot(term, None, requests, replies)
-        .await
-        .unwrap();
-    let answer = SnapshotResponse::decode_from_slice(&leader.next().await.unwrap()).unwrap();
-    assert_eq!(answer.ack_offset, offset);
+    let held = fc.install_snapshot(term, None, requests).await.unwrap();
+    assert_eq!(held, Some(offset));
     assert_eq!(get_status(fc).await.unwrap(), before);
     assert!(db.upgrade().is_some(), "it replaced the database");
     assert!(!has_files(env, 1).await);
@@ -429,10 +428,10 @@ async fn the_files_of_a_snapshot_without_a_chunk_go_with_its_stream() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         for (n, is_gone) in [(1, false), (2, true)] {
-            let (leader, requests, replies) = LocalClient::open(AHEAD);
+            let (leader, requests, _) = LocalClient::open(AHEAD);
             let installing = spawn({
                 let fc = fc.clone();
-                async move { fc.install_snapshot(1, None, requests, replies).await }
+                async move { fc.install_snapshot(1, None, requests).await }
             });
             env.eventually(async || has_files(&env, n).await).await;
             if is_gone {
@@ -441,8 +440,7 @@ async fn the_files_of_a_snapshot_without_a_chunk_go_with_its_stream() {
                 assert!(matches!(err, ShardError::ChangeFailed { .. }), "{err}");
             } else {
                 leader.finish().await;
-                installing.await.unwrap().unwrap();
-                assert!(leader.next().await.is_none(), "it has no answer");
+                assert_eq!(installing.await.unwrap().unwrap(), None);
             }
             assert!(!has_files(&env, n).await);
         }
@@ -669,7 +667,7 @@ async fn a_close_of_the_director_that_was_dropped_as_a_snapshot_takes_its_place_
         }
         drop(using);
         tokio::join!(closing, finishing).1.ok();
-        assert!(fc.inner.state.borrow().is_none(), "its files are open");
+        assert!(!fc.inner.state.borrow().is_open(), "its files are open");
     })
     .await;
 }

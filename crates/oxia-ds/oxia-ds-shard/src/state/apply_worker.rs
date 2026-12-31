@@ -16,6 +16,7 @@
 //! its notifications between two of them.
 
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
 use buffa::MessageView;
@@ -29,9 +30,9 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
-use crate::Shard;
 use crate::error::ShardError;
 use crate::log::{Log, WatchedOffset, to_offset};
+use crate::shard::ShardContext;
 use crate::state::leader::quorum::Committed;
 use crate::transport::ReplicationProvider;
 
@@ -67,7 +68,7 @@ impl PendingWrite {
 /// order of their offsets: for a new leader up to its last entry, before it serves its clients, and
 /// then in an [`ApplyWorker`]. Each state with a term makes its own.
 pub(crate) struct Applier<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shard: Shard<F, R>,
+    shard: Rc<ShardContext<F, R>>,
     term: i64,
     log: Log,
     committed: WatchedOffset,
@@ -85,13 +86,13 @@ pub(crate) struct Applier<F: Fs + 'static, R: ReplicationProvider + 'static> {
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
     /// Applies the entries of `log` that are `committed`, after the last one that was applied, in `term`.
     pub(crate) fn new(
-        shard: &Shard<F, R>,
+        shard: &Rc<ShardContext<F, R>>,
         term: i64,
         log: &Log,
         committed: &WatchedOffset,
     ) -> Self {
         Applier {
-            shard: shard.clone(),
+            shard: Rc::clone(shard),
             term,
             log: log.clone(),
             committed: committed.clone(),
@@ -166,8 +167,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
             let waits = back_off.get_or_insert_with(new_back_off);
             let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
-                namespace = self.shard.inner.namespace,
-                shard = self.shard.inner.id,
+                namespace = self.shard.namespace,
+                shard = self.shard.id,
                 term = self.term,
                 offset = next_offset(&db),
                 %error,
@@ -181,7 +182,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
         let queued = std::iter::from_fn(|| self.writes.as_mut()?.try_recv().ok());
         for write in left.into_iter().chain(queued) {
             let offset = write.offset;
-            let latency = &self.shard.inner.write_latency;
+            let latency = &self.shard.write_latency;
             write.finish(latency, Err(ShardError::EntryNotApplied { offset }));
         }
         db
@@ -191,8 +192,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
     async fn trim_notifications(&self, db: &mut Db<F>) {
         if let Err(error) = db.trim_notifications(SystemTime::now()).await {
             tracing::warn!(
-                namespace = self.shard.inner.namespace,
-                shard = self.shard.inner.id,
+                namespace = self.shard.namespace,
+                shard = self.shard.id,
                 %error,
                 "Failed to trim notifications"
             );
@@ -221,7 +222,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
                 Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
             };
-            write.finish(&self.shard.inner.write_latency, result);
+            write.finish(&self.shard.write_latency, result);
         }
         Ok(())
     }
@@ -235,8 +236,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, ShardError> {
         tracing::debug!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.namespace,
+            shard = self.shard.id,
             offset,
             "Applying a committed entry"
         );
@@ -251,8 +252,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Applier<F, R> {
         let applied = db.apply(&entry, range, response).await?;
         if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            self.shard.inner.checksum.record(i64::from(checksum.0));
-            self.shard.inner.wal_checksum.record(i64::from(entry_crc));
+            self.shard.checksum.record(i64::from(checksum.0));
+            self.shard.wal_checksum.record(i64::from(entry_crc));
         }
         Ok(applied)
     }

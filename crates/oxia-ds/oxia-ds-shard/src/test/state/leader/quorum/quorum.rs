@@ -108,8 +108,15 @@ async fn an_ack_ahead_of_the_vote_of_the_disk_commits_with_it() {
         record_term(&mut db, 1).await;
         let (ctx, reader) = (CancellationToken::new(), log.clone());
         let head = reader.last_entry_id().await.unwrap();
-        let (quorum, _writes, settling) =
-            Quorum::with_worker_held_back(ctx.clone(), &shard, 1, &log, commit, head.clone(), 3);
+        let (quorum, _writes, settling) = Quorum::with_worker_held_back(
+            ctx.clone(),
+            &shard.inner.context,
+            1,
+            &log,
+            commit,
+            head.clone(),
+            3,
+        );
         let follower = FollowerHead {
             name: "f1".to_owned(),
             head_entry_id: head,

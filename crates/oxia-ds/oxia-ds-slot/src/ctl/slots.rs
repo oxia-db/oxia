@@ -121,12 +121,14 @@ where
                     .handler_panics(HandlerPanics::Propagate)
                     .observer(GoMetrics::Server)
                     .bridge(&calls)
-                    // A call crosses the bridge before the layers of its port run: its instance is
+                    // A call crosses the bridge before its port runs its interceptors: its instance is
                     // checked here, or nowhere
-                    .layer(InstanceControl(slot_ctx.clone()))
+                    .interceptor(InstanceControl(slot_ctx.clone()))
                     .add_service(
                         OxiaCoordinationServer::new(CtlService::new(slot_ctx.clone()))
-                            .max_decoding_message_size(MAX_GRPC_FRAME_SIZE),
+                            .max_decoding_message_size(MAX_GRPC_FRAME_SIZE)
+                            // The write of the MANIFEST isn't cut halfway as the coordinator goes away
+                            .shielded(),
                     )
                     .add_service(HealthServer::new(HealthService::new(slot_ctx.local())))
             });

@@ -25,8 +25,11 @@ fn test_sim_file_fs_list_gives_the_files_and_directories_in_order() {
         "test_sim_file_fs_list_gives_the_files_and_directories_in_order",
         || async {
             write("/d/b", b"abc").await;
-            SimFileFs.mkdir_all(Path::new("/d/a")).await.unwrap();
-            let entries = SimFileFs.list(Path::new("/d")).await.unwrap();
+            SimFileFs::default()
+                .mkdir_all(Path::new("/d/a"))
+                .await
+                .unwrap();
+            let entries = SimFileFs::default().list(Path::new("/d")).await.unwrap();
             assert_eq!(
                 entries,
                 [DirEntry::new("a", 0, true), DirEntry::new("b", 3, false)]
@@ -42,7 +45,10 @@ fn test_sim_file_fs_disk_usage_counts_the_files_of_every_directory() {
         || async {
             write("/d/a", b"abc").await;
             write("/d/e/f/b", b"defgh").await;
-            let usage = SimFileFs.disk_usage(Path::new("/d")).await.unwrap();
+            let usage = SimFileFs::default()
+                .disk_usage(Path::new("/d"))
+                .await
+                .unwrap();
             assert_eq!(usage, DiskUsage::new(8));
         },
     );
@@ -58,18 +64,21 @@ fn test_sim_file_fs_leaves_out_what_is_removed_while_it_lists() {
             let stat = || OpFilter::any().under("/d/a").kinds([DiskOp::Stat]);
             let removed = async || {
                 oxia_rt::sleep(Duration::from_millis(1)).await;
-                SimFileFs.remove(Path::new("/d/a")).await.unwrap();
+                SimFileFs::default()
+                    .remove(Path::new("/d/a"))
+                    .await
+                    .unwrap();
             };
 
             SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
-            let listing = spawn(SimFileFs.list(Path::new("/d")));
+            let listing = spawn(async { SimFileFs::default().list(Path::new("/d")).await });
             removed().await;
             let entries = listing.await.unwrap().unwrap();
             assert_eq!(entries, [DirEntry::new("b", 2, false)]);
 
             write("/d/a", b"abc").await;
             SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
-            let usage = spawn(SimFileFs.disk_usage(Path::new("/d")));
+            let usage = spawn(async { SimFileFs::default().disk_usage(Path::new("/d")).await });
             removed().await;
             assert_eq!(usage.await.unwrap().unwrap(), DiskUsage::new(2));
         },
@@ -80,7 +89,7 @@ fn test_sim_file_fs_leaves_out_what_is_removed_while_it_lists() {
 fn test_sim_file_fs_link_shares_the_file() {
     crate::test("test_sim_file_fs_link_shares_the_file", || async {
         write("/d/a", b"abc").await;
-        SimFileFs
+        SimFileFs::default()
             .link(Path::new("/d/a"), Path::new("/d/b"))
             .await
             .unwrap();
@@ -95,7 +104,10 @@ fn test_sim_file_disk_sets_the_length_and_syncs_the_data_of_its_file() {
         || async {
             write("/d/a", b"abcde").await;
             let path = Path::new("/d/a");
-            let disk = SimFileFs.open(path, Access::ReadWrite).await.unwrap();
+            let disk = SimFileFs::default()
+                .open(path, Access::ReadWrite)
+                .await
+                .unwrap();
             disk.set_len(3).await.unwrap();
             let syncs = OpFilter::any().under(path).kinds([DiskOp::DataSync]);
             let before = SimDisk::current().ops(&syncs);
@@ -110,9 +122,15 @@ fn test_sim_file_disk_sets_the_length_and_syncs_the_data_of_its_file() {
 #[test]
 fn test_sim_file_fs_lock_keeps_out_a_second_owner() {
     crate::test("test_sim_file_fs_lock_keeps_out_a_second_owner", || async {
-        SimFileFs.mkdir_all(Path::new("/d")).await.unwrap();
-        let lock = SimFileFs.lock(Path::new("/d/LOCK")).await.unwrap();
-        let second = SimFileFs.lock(Path::new("/d/LOCK")).await;
+        SimFileFs::default()
+            .mkdir_all(Path::new("/d"))
+            .await
+            .unwrap();
+        let lock = SimFileFs::default()
+            .lock(Path::new("/d/LOCK"))
+            .await
+            .unwrap();
+        let second = SimFileFs::default().lock(Path::new("/d/LOCK")).await;
         assert!(matches!(second, Err(roble::Error::Locked)), "{second:?}");
         drop(lock);
     });
@@ -122,22 +140,40 @@ fn test_sim_file_fs_lock_keeps_out_a_second_owner() {
 fn test_sim_file_fs_fails_as_its_disk() {
     crate::test("test_sim_file_fs_fails_as_its_disk", || async {
         let missing = Path::new("/missing");
-        assert!(SimFileFs.list(missing).await.is_err());
-        assert!(SimFileFs.disk_usage(missing).await.is_err());
-        assert!(SimFileFs.lock(&missing.join("LOCK")).await.is_err());
+        assert!(SimFileFs::default().list(missing).await.is_err());
+        assert!(SimFileFs::default().disk_usage(missing).await.is_err());
+        assert!(
+            SimFileFs::default()
+                .lock(&missing.join("LOCK"))
+                .await
+                .is_err()
+        );
         write("/d/a", b"abc").await;
-        assert!(SimFileFs.mkdir_all(Path::new("/d/a/b")).await.is_err());
+        assert!(
+            SimFileFs::default()
+                .mkdir_all(Path::new("/d/a/b"))
+                .await
+                .is_err()
+        );
 
         SimDisk::current().fail_at(1, libc::EIO, OpFilter::any().kinds([DiskOp::Lock]));
-        assert!(SimFileFs.lock(Path::new("/d/LOCK")).await.is_err());
+        assert!(
+            SimFileFs::default()
+                .lock(Path::new("/d/LOCK"))
+                .await
+                .is_err()
+        );
         SimDisk::current().fail_at(1, libc::EIO, OpFilter::any().kinds([DiskOp::Stat]));
-        assert!(SimFileFs.list(Path::new("/d")).await.is_err());
+        assert!(SimFileFs::default().list(Path::new("/d")).await.is_err());
     });
 }
 
 /// Writes `bytes` to the file at `path`, making its directories.
 async fn write(path: &str, bytes: &[u8]) {
     let path = Path::new(path);
-    SimFileFs.mkdir_all(path.parent().unwrap()).await.unwrap();
+    SimFileFs::default()
+        .mkdir_all(path.parent().unwrap())
+        .await
+        .unwrap();
     compio::fs::write(path, bytes.to_vec()).await.0.unwrap();
 }

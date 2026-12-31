@@ -21,6 +21,7 @@ use oxia_rt::spawn;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TrackedFuture;
 
 #[cfg(test)]
 #[path = "test/tasks.rs"]
@@ -88,7 +89,17 @@ impl Tasks {
         poll_fn(move |cx| Pin::new(&mut output).poll(cx).map(Result::ok))
     }
 
-    /// Cancels the context, and waits until every task has ended.
+    /// `work`, which runs where it is awaited, on no task of its own. [`close`](Self::close) waits for
+    /// it as for a task, from this call until what this returns is dropped. To await it does that as it
+    /// ends, but not by reference: it then counts until its owner drops it.
+    ///
+    /// The context doesn't cut it, but to drop it does: whoever awaits it goes on to its end. It is boxed, as a task
+    /// is, so that whoever awaits it needs no room for it.
+    pub fn track<F: Future>(&self, work: F) -> TrackedFuture<Pin<Box<F>>> {
+        self.tracker.track_future(Box::pin(work))
+    }
+
+    /// Cancels the context, and waits until every task and all the tracked work have ended.
     pub async fn close(&self) {
         self.ctx.cancel();
         // The tracker waits for more tasks until it's closed

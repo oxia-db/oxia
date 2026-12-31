@@ -66,6 +66,7 @@ pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
+pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";

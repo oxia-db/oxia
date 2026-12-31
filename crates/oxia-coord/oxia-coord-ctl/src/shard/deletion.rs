@@ -22,6 +22,7 @@ use oxia_proto::replication::DeleteShardRequest;
 use tracing::{info, warn};
 
 use super::ShardController;
+use super::ensemble::is_same;
 use super::shard_controller::Turn;
 use crate::error::CtlError;
 use crate::rpc::CoordinationProvider;
@@ -80,7 +81,11 @@ impl<P: MetadataProvider, C: CoordinationProvider> ShardController<P, C> {
 
     /// Deletes `shard`, whose id is `id`, from its data servers.
     async fn delete_copies(&self, id: i64, shard: &ShardMetadata) -> Result<(), CtlError> {
-        for member in &shard.ensemble {
+        // The leader first: it opens its stream to a member that is deleted before it again, which creates another copy
+        // there, and nothing would delete that one
+        let mut members: Vec<_> = shard.ensemble.iter().collect();
+        members.sort_by_key(|member| !is_same(member, &shard.leader));
+        for member in members {
             self.delete_copy(id, member, shard.term).await?;
         }
         // These may be gone for good, and don't hold up the deletion

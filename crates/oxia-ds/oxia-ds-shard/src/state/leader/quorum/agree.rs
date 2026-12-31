@@ -40,8 +40,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let (shard, term) = (&self.shard, self.term);
         let (log, leader_head) = (&self.log, &self.leader_head);
         tracing::debug!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term,
             follower = member,
             leader_head_term = leader_head.term,
@@ -83,8 +83,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let mut last_common = highest_entry_of_term(log, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 follower = member,
                 "No need to truncate follower"
@@ -94,8 +94,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let first_offset = log.first_offset();
         let needs_snapshot = || {
             tracing::info!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 follower = member,
                 ?commit_offset,
@@ -138,25 +138,21 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     ) -> Result<i64, ShardError> {
         let shard = &self.shard;
         let request = TruncateRequest {
-            namespace: shard.inner.namespace.as_bytes().to_vec(),
+            namespace: shard.namespace.as_bytes().to_vec(),
             shard: target_shard,
             term: self.term,
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
         // The member may never answer. Neither the term nor the caller waits for it then
-        let truncated = shard
-            .inner
-            .config
-            .replication_provider
-            .truncate(member, request);
+        let truncated = shard.config.replication_provider.truncate(member, request);
         let truncated = ctx.run_until_cancelled(truncated);
         let truncated = self.ctx().run_until_cancelled(truncated).await;
         let head = truncated.flatten().ok_or(ShardError::Cancelled)??;
         let head = head.head_entry_id;
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term = self.term,
             follower = member,
             follower_head_term = head.term,
@@ -169,14 +165,18 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// Whether the entries of the log bring up to date a member whose database holds the
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
+    ///
+    /// The leader has every committed entry, so its log tells. What it knows to be committed doesn't:
+    /// until it leads, that is what its database holds, which a crash takes back to the last flush. A
+    /// snapshot of that database can be older than what the member has.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.committed.get();
-        if offset == INVALID_OFFSET || offset > commit_offset {
+        let head_offset = self.log.durable_offset();
+        if offset == INVALID_OFFSET || offset > head_offset {
             return false;
         }
         let first_offset = self.log.first_offset();
         if first_offset == INVALID_OFFSET {
-            return offset == commit_offset;
+            return offset == head_offset;
         }
         offset + 1 >= first_offset
     }

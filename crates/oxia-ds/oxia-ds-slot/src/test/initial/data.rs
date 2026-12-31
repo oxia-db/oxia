@@ -14,6 +14,10 @@
 
 //! How a data slot leads its part of the initial shards.
 
+use std::pin::pin;
+
+use oxia_ds_db::tests::poll_now;
+use oxia_ds_shard::Role;
 use oxia_ds_shard::tests::simulate;
 use oxia_error::ProtocolError;
 
@@ -25,7 +29,8 @@ use crate::tests::fixtures::SHARDS;
 async fn test_data_slot_leads_its_initial_shards() {
     simulate(async |env| {
         let director = &*env.director;
-        let lead = |shards| lead_shards(director, shards, SHARDS);
+        let ctx = CancellationToken::new();
+        let lead = |shards| lead_shards(&ctx, director, shards, SHARDS);
         let shard = |id| director.get(id).unwrap();
         let term_of = async |id| shard(id).get_status().await.unwrap().term;
         lead(vec![1, 2]).await.unwrap();
@@ -47,6 +52,30 @@ async fn test_data_slot_leads_its_initial_shards() {
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
         assert_eq!(term_of(1).await, term + 2);
         director.get(3).unwrap_err();
+    })
+    .await;
+}
+
+/// A server that closes as it starts doesn't cut the shard that it comes to, whose files then close as those of any
+/// other. No other one starts.
+#[compio::test]
+async fn test_data_slot_cuts_no_initial_shard_as_it_stops() {
+    simulate(async |env| {
+        let (director, ctx) = (&*env.director, CancellationToken::new());
+        let mut leading = pin!(lead_shards(&ctx, director, vec![1, 2], SHARDS));
+        assert!(poll_now(leading.as_mut()).is_pending());
+        ctx.cancel();
+        let error = leading.await.unwrap_err();
+        assert!(
+            matches!(error, SlotError::LeadershipFailed { shard: 1, .. }),
+            "{error}"
+        );
+        let status = director.get(1).unwrap().get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::Fenced, 0));
+
+        let refused = lead_shards(&ctx, director, vec![2], SHARDS).await;
+        assert!(matches!(refused, Err(SlotError::ServerClosing)));
+        director.get(2).unwrap_err();
     })
     .await;
 }

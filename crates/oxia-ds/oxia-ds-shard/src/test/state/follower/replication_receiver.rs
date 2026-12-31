@@ -27,6 +27,7 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::Shard;
 use crate::log::Log;
 use crate::log::WatchedOffset;
 use crate::log::tests::{TempDir, append_all, entry_at};
@@ -502,7 +503,10 @@ impl Env {
         let (log, commit) = self.log.take().unwrap();
         let stream = self.end.borrow_mut().take().unwrap();
         let (stream, ended) = LeaderStream::new(stream);
-        let (ctx, shard) = (CancellationToken::new(), self.shard.clone());
+        let (ctx, shard) = (
+            CancellationToken::new(),
+            Rc::clone(&self.shard.inner.context),
+        );
         Serving {
             worker: ReplicationReceiver::new(
                 ctx,
@@ -527,7 +531,7 @@ impl Env {
         let (stream, _) = LeaderStream::new((requests, replies));
         let (log, commit) = self.log.take().unwrap();
         let task = ReceiverTask {
-            shard: self.shard.clone(),
+            shard: Rc::clone(&self.shard.inner.context),
             term: 1,
             log,
             commit,

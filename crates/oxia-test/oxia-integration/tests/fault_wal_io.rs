@@ -30,9 +30,10 @@ use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
 use oxia_error::ProtocolError;
 use oxia_integration::{
-    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
-    counter, join, join_all, scenario, wait_caught_up,
+    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, check_members,
+    costly_scenario, counter, join, join_all, scenario, wait_caught_up, wait_until,
 };
+use oxia_proto::replication::ServingStatus;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 
@@ -52,7 +53,11 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
         "test_leader_retries_the_apply_whose_wal_read_fails_past_retention",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::new(3, cores);
+            // The writes that fail to apply fill segments, which are past the retention long before they do
+            let cluster = Cluster::with_config(3, cores, |config| {
+                config.storage.wal.retention = "10s".parse().expect("it is a duration");
+                config.storage.wal.segment_size = Some(2 * MIB as u64);
+            });
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -81,7 +86,9 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
             for n in 0..PADS {
                 let client = &client;
                 writes.push(Box::pin(async move {
-                    wait_for(|| counter(KV_READ_ERRORS) > kv_errors).await;
+                    let is_failing = async || counter(KV_READ_ERRORS) > kv_errors;
+                    let failed = wait_until(CATCH_UP, "an apply that fails", is_failing).await;
+                    failed.expect("the first write reads the database");
                     client
                         .write(leader, &format!("pad-{n}"), &vec![b'p'; MIB])
                         .await
@@ -92,9 +99,8 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                     let status = coordinator.check_status(leader).await;
                     status.is_ok_and(|status| status.commit_offset > PADS as i64)
                 };
-                while !appended().await {
-                    oxia_rt::sleep(Duration::from_millis(100)).await;
-                }
+                let appended = wait_until(CATCH_UP, "the commit of the writes", appended).await;
+                appended.expect("the followers take them");
                 disk.fail_at(1, libc::EIO, wal_reads.clone());
                 oxia_rt::sleep(WAL_FAULT).await;
                 disk.stop_failing();
@@ -213,7 +219,8 @@ fn test_wal_restarts_after_a_snapshot_install() {
     costly_scenario(
         "test_wal_restarts_after_a_snapshot_install",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let cores = NonZeroUsize::new(2).expect("2 is not 0");
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -229,7 +236,9 @@ fn test_wal_restarts_after_a_snapshot_install() {
             client.outgrow_segment(leader, &mut history).await;
             let snapshots = counter(SNAPSHOTS);
             net::heal_all();
-            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
+            let is_sent = async || counter(SNAPSHOTS) > snapshots;
+            let sent = wait_until(CATCH_UP, "the snapshot of the leader", is_sent).await;
+            sent.expect("the follower needs a snapshot");
             cluster.crash(follower);
             cluster
                 .start(follower)
@@ -247,6 +256,66 @@ fn test_wal_restarts_after_a_snapshot_install() {
                 failures.extend(caught_up);
             }
             failures.extend(check_history(&client, &history, leader).await);
+            failures
+        },
+    );
+}
+
+/// How long a follower is away: a few times as long as a log waits to look for what it can trim.
+const AWAY: Duration = Duration::from_secs(30 * 60);
+
+/// A follower that was away for less than the retention goes on from the log of the leader, though the clients
+/// filled a few segments meanwhile, and the leader applied them: it gets no snapshot.
+#[test]
+fn test_follower_that_was_away_goes_on_from_the_log() {
+    scenario(
+        "test_follower_that_was_away_goes_on_from_the_log",
+        || async move {
+            let cores = NonZeroUsize::new(2).expect("2 is not 0");
+            let cluster = Cluster::with_config(3, cores, |config| {
+                config.storage.wal.segment_size = Some(MIB as u64);
+            });
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = coordinator.elect_and_add_followers().await;
+            let written = client.write(leader, "before", b"b").await;
+            history.record("before", b"b", &written);
+            if let Err(behind) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                return behind;
+            }
+
+            let follower = (leader + 1) % cluster.len();
+            cluster.close(follower).await;
+            let value = vec![b'a'; 200 * 1024];
+            for n in 0..20 {
+                let key = format!("away-{n}");
+                let written = client.write(leader, &key, &value).await;
+                history.record(&key, &value, &written);
+            }
+            oxia_rt::sleep(AWAY).await;
+            let snapshots = counter(SNAPSHOTS_STARTED);
+            let started = cluster.start(follower).await;
+            started.expect("the follower starts again");
+            // Once the leader has connected again
+            let follows = async || {
+                let status = coordinator.check_status(follower).await;
+                status.is_ok_and(|status| status.status == ServingStatus::FOLLOWER)
+            };
+            if let Err(away) = wait_until(CATCH_UP, "the follower", follows).await {
+                return vec![away];
+            }
+
+            let mut failures = Vec::new();
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            if counter(SNAPSHOTS_STARTED) > snapshots {
+                failures.push("the follower got a snapshot".to_owned());
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures.extend(check_members(&cluster, &coordinator, &client, CATCH_UP).await);
             failures
         },
     );
@@ -487,10 +556,6 @@ fn marked_values(disk: Disk) -> BTreeSet<Vec<u8>> {
 
 const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 
-const APPEND_ERRORS: &str = "fanwal_append_errors_total";
+const SNAPSHOTS_STARTED: &str = "oxia_server_snapshots_started_count_total";
 
-async fn wait_for(done: impl Fn() -> bool) {
-    while !done() {
-        oxia_rt::sleep(Duration::from_millis(100)).await;
-    }
-}
+const APPEND_ERRORS: &str = "fanwal_append_errors_total";

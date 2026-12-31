@@ -121,6 +121,58 @@ pub fn assert_names_the_client(logs: &str, lines: &[&str]) {
     assert!(!logs.contains("grpc.server"), "{logs}");
 }
 
+/// Fails new limits with `EPERM`, on this thread and in the processes that it
+/// starts, with a filter of seccomp. `prlimit64` still reads the limits: its
+/// third argument, the new limit, is then null.
+pub fn refuse_new_limits() {
+    use std::mem::offset_of;
+
+    use libc::{
+        BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW,
+        SECCOMP_RET_ERRNO, seccomp_data, sock_filter,
+    };
+
+    let statement = |code: u32, jt, jf, k| sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let (load, equal) = (BPF_LD | BPF_W | BPF_ABS, BPF_JMP | BPF_JEQ | BPF_K);
+    let new_limit = offset_of!(seccomp_data, args) + 2 * size_of::<u64>();
+    let mut filter = [
+        // Another system call is allowed
+        statement(load, 0, 0, offset_of!(seccomp_data, nr) as u32),
+        statement(equal, 0, 2, libc::SYS_prlimit64 as u32),
+        // So is one without a new limit
+        statement(load, 0, 0, new_limit as u32),
+        statement(equal, 0, 1, 0),
+        statement(BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW),
+        statement(
+            BPF_RET | BPF_K,
+            0,
+            0,
+            SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        ),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    rustix::thread::set_no_new_privs(true).unwrap();
+    #[allow(unsafe_code, reason = "seccomp has no safe wrapper")]
+    // SAFETY: the program points to its filter, which outlives the call, and
+    // the kernel copies it.
+    let installed = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const program,
+        )
+    };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+}
+
 /// A process of `oxia-rs`, whose output is collected as it comes.
 pub struct RunningServer {
     pub child: std::process::Child,
@@ -129,11 +181,16 @@ pub struct RunningServer {
 
 impl RunningServer {
     pub fn start(args: &[&str]) -> RunningServer {
+        RunningServer::spawn(Command::new(env!("CARGO_BIN_EXE_oxia-rs")).args(args))
+    }
+
+    /// The process of `command`, which is `oxia-rs` or a shell that runs it in
+    /// its place.
+    pub fn spawn(command: &mut Command) -> RunningServer {
         use std::io::Read;
         use std::process::Stdio;
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
-            .args(args)
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

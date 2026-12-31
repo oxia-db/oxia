@@ -33,6 +33,7 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::Shard;
 use crate::log::Log;
 use crate::log::tests::{NAMESPACE, SEGMENT_SIZE, append_all, log_config_with, run};
 use crate::state::CommitOffset;
@@ -63,7 +64,7 @@ fn started(
     commit: &CommitOffset,
     db: Db<SimFs>,
 ) -> ApplyWorker<SimFs> {
-    let applier = Applier::new(shard, 1, log, commit.committed());
+    let applier = Applier::new(&shard.inner.context, 1, log, commit.committed());
     ApplyWorker::new(CancellationToken::new(), applier, db)
 }
 
@@ -269,7 +270,8 @@ async fn test_notifications_trimmer_close_waits_for_the_pass() {
         let (shard, (log, shard_db, commit)) = open(&dir).await;
         let ctx = CancellationToken::new();
         let mut task = pin!(
-            Applier::new(&shard, 1, &log, commit.committed()).apply_committed(ctx.clone(), db)
+            Applier::new(&shard.inner.context, 1, &log, commit.committed())
+                .apply_committed(ctx.clone(), db)
         );
         // The one of the trim writes its batch, and waits before it syncs it
         let ops = stores.fs.ops();
@@ -302,7 +304,7 @@ async fn an_entry_allocates_nothing_in_the_task() {
             let (shard, (log, shard_db, mut commit)) = open(&dir.join(in_task.to_string())).await;
             let entries = (0..20).map(|offset| entry(offset, 0));
             append_all(log.wal(), entries).await;
-            let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+            let mut applier = Applier::new(&shard.inner.context, 1, &log, commit.committed());
             // The first ones grow the buffers
             commit.commit(9);
             let allocated = if in_task {
