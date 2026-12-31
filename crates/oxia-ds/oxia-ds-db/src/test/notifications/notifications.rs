@@ -519,6 +519,7 @@ async fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_l
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .without_time()
+        .with_ansi(false)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()

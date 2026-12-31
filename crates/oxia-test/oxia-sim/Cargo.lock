@@ -2913,6 +2913,7 @@ name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-yaml",
+ "rustix",
  "serde",
  "thiserror",
  "tracing",
