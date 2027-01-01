@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
@@ -42,6 +42,11 @@ use super::join::join_all;
 pub(super) const INSTANCE: &str = "simulation";
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long, in simulated time, the helpers of a test try again what fails: longer than any scenario needs. What never
+/// goes through then fails its seed, with the last error. Without a limit, the simulated time goes on for hours of real
+/// time, and nothing tells the seed.
+pub(super) const RETRY_LIMIT: Duration = Duration::from_secs(600);
 
 /// The calls of a coordinator to the servers of a [`Cluster`], for one shard of
 /// the default namespace, on connections of its own.
@@ -270,11 +275,19 @@ impl<'c> Calls<'c> {
 
 /// Makes `step` until it goes through, with the waits of Go's `NewBackOff`
 /// between two tries.
+///
+/// # Panics
+///
+/// If it doesn't within [`RETRY_LIMIT`], with the last error.
 pub(super) async fn retry<T>(step: impl AsyncFn() -> Result<T, Status>) -> T {
+    let start = Instant::now();
     let mut back_off = new_back_off();
     loop {
         match step().await {
             Ok(done) => return done,
+            Err(status) if start.elapsed() >= RETRY_LIMIT => {
+                panic!("a call still fails after {RETRY_LIMIT:?}: {status}");
+            }
             Err(_) => {
                 let wait = back_off.next().expect("the backoff never ends");
                 oxia_rt::sleep(wait).await;

@@ -28,7 +28,10 @@ use oxia_panic::exit_on_panic;
 #[compio::main]
 async fn main() -> ExitCode {
     exit_on_panic();
-    tracing_subscriber::fmt().with_writer(io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(io::stderr)
+        .init();
     let exe = env::current_exe().unwrap_or_default();
     let coordinator = exe.with_file_name("oxia-maelstrom");
     let data_dir = node::data_dir(&env::temp_dir());

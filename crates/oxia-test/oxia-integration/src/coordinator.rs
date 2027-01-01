@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::future::poll_fn;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::{EnumValue, MessageField};
 use oxia_backoff::backoff::new_back_off_with_initial_interval;
@@ -27,7 +27,7 @@ use oxia_proto::replication::{
     NewTermOptions, NewTermResponse, ServingStatus,
 };
 
-use super::calls::{Calls, INSTANCE};
+use super::calls::{Calls, INSTANCE, RETRY_LIMIT};
 use super::cluster::Cluster;
 
 #[cfg(test)]
@@ -249,10 +249,21 @@ impl<'c> Coordinator<'c> {
     /// Elects a leader as Go's shard controller does: a failed election is
     /// followed by a new one, in a new term, a second later (`electLeader`),
     /// until one elects.
+    ///
+    /// # Panics
+    ///
+    /// If none has elected within 10 minutes, with the error of the last one.
     pub async fn elect_with_retries(&self) -> usize {
+        let start = Instant::now();
         loop {
             match self.elect().await {
                 Ok(leader) => return leader,
+                Err(status) if start.elapsed() >= RETRY_LIMIT => {
+                    let term = self.term.get();
+                    panic!(
+                        "no leader within {RETRY_LIMIT:?}, the election of term {term} gave {status}"
+                    );
+                }
                 Err(_) => oxia_rt::sleep(ELECTION_RETRY).await,
             }
         }
@@ -268,9 +279,11 @@ impl<'c> Coordinator<'c> {
     /// `FailedPrecondition` when no leader is elected, or when the leader refuses
     /// the server, e.g. as its last entry is of a later term than the last one
     /// that the leader had, and `Aborted` once the term of the leader isn't the
-    /// current one: Go stops on `ErrInvalidTerm`, in both cases.
+    /// current one: Go stops on `ErrInvalidTerm`, in both cases. After 10 minutes,
+    /// the last error, where Go goes on.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
+        let start = Instant::now();
         let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
         loop {
             if self.term.get() != term {
@@ -279,6 +292,7 @@ impl<'c> Coordinator<'c> {
             match self.add_follower(i).await {
                 Ok(()) => return Ok(()),
                 Err(status) if status.code() == Code::FailedPrecondition => return Err(status),
+                Err(status) if start.elapsed() >= RETRY_LIMIT => return Err(status),
                 Err(_) => {
                     let wait = back_off.next().expect("the backoff never ends");
                     oxia_rt::sleep(wait).await;
@@ -295,14 +309,14 @@ impl<'c> Coordinator<'c> {
     ///
     /// # Panics
     ///
-    /// If a new term starts while a follower is added, which only another
-    /// election of this coordinator does.
+    /// As [`elect_with_retries`](Self::elect_with_retries), and if a follower isn't
+    /// added, e.g. as another election of this coordinator started a new term.
     pub async fn elect_and_add_followers(&self) -> usize {
         let leader = self.elect_with_retries().await;
         for i in (0..self.cluster.len()).filter(|i| *i != leader) {
             self.add_follower_with_retries(i)
                 .await
-                .expect("no other election runs");
+                .expect("the server follows, and no other election runs");
         }
         leader
     }

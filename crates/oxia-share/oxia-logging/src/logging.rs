@@ -18,7 +18,7 @@
 //! Not ported yet: Go's format of the time of the logs, which is zerolog's.
 //! A duration is written with its unit, as Go writes it.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tracing::Level;
@@ -52,6 +52,8 @@ struct Logger {
 
 /// Configures the logger of the process, as Go's `ConfigureLogger`: it logs
 /// what is at `level` or above, to the standard output, as JSON if `json`.
+/// The text has colors on a terminal only, where Go writes them to a file or a
+/// pipe too, and none if `NO_COLOR` is set, as in Go.
 ///
 /// The first call installs it, as the global subscriber of `tracing`; a later
 /// one only sets its level, as [`reconfigure_logger`] does.
@@ -65,7 +67,11 @@ pub fn configure_logger(level: Level, json: bool) {
         configured = true;
         let (filter, handle) = reload::Layer::new(filter(level));
         let logs = tracing_subscriber::registry().with(filter);
-        let format = fmt::layer().with_writer(io::stdout);
+        let mut format = fmt::layer().with_writer(io::stdout);
+        // On by default, unless `NO_COLOR` is set
+        if !io::stdout().is_terminal() {
+            format.set_ansi(false);
+        }
         if json {
             logs.with(format.json()).init();
         } else {

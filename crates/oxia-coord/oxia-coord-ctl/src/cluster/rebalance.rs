@@ -79,6 +79,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             let data_servers = self.data_servers.borrow();
             let controller = data_servers.get(&data_server.name);
             data_server.is_down = !controller.is_some_and(|controller| controller.is_available());
+            let since = controller.and_then(|controller| controller.back_since());
+            data_server.is_recovering =
+                since.is_some_and(|since| since.elapsed() < self.periods.stable);
         }
         let mut plan = oxia_coord_balancer::plan(&stats);
         if !config.auto_split.enabled {

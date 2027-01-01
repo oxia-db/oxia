@@ -61,6 +61,7 @@ const PERIODS: ClusterPeriods = ClusterPeriods {
         retry_interval: Duration::from_millis(5),
     },
     retry: Duration::from_millis(5),
+    stable: Duration::from_secs(300),
 };
 
 /// The documents of a cluster and its data servers, whichever coordinator leads.

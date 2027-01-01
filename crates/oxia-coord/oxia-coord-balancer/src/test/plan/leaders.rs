@@ -74,6 +74,23 @@ fn test_running_rejects_a_transfer_that_needs_a_data_server_down() {
     assert_eq!(possible_transfers(&stats).len(), 0);
 }
 
+/// A data server that was down until recently takes no leader, and passes its own on.
+#[test]
+fn test_stable_rejects_a_transfer_to_a_data_server_that_was_down_until_recently() {
+    let mut stats = cluster(&["n0", "n1", "n2"], &[]);
+    add_shard(&mut stats, "a", 1, &["n0", "n1", "n2"]).leader = Some(0);
+    add_shard(&mut stats, "a", 2, &["n0", "n1"]).leader = Some(1);
+
+    stats.data_servers[1].is_recovering = true;
+
+    let transfers = possible_transfers(&stats);
+    let transfers: Vec<_> = transfers
+        .iter()
+        .map(|of| (of.shard.id, of.from, of.to))
+        .collect();
+    assert_eq!(transfers, [(1, 0, 2), (2, 1, 0)]);
+}
+
 /// n0 leads 6 shards: it passes one on to each of the others, not more.
 #[test]
 fn test_plan_allows_one_op_per_shard_and_per_target() {

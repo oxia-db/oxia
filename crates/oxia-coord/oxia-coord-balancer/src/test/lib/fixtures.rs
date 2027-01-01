@@ -170,6 +170,7 @@ pub(crate) fn random_cluster(random: &mut Random) -> ClusterStats {
                 labels: [("zone".to_owned(), zone.to_string())].into(),
                 is_removed: random.one_in(10),
                 is_down: random.one_in(10),
+                ..Default::default()
             });
         }
     }
