@@ -294,6 +294,36 @@ func TestSchedulerKeepsTheLeaderWhileAMemberCatchesUp(t *testing.T) {
 	assert.IsType(t, &action.ElectionAction{}, <-s.GetActions())
 }
 
+// A transfer that is never sent runs no election, so its shard moves its leader
+// in a later round: it isn't quarantined, and waits for no member to catch up,
+// which a child of a split only reports after its first election.
+func TestSchedulerRetriesATransferThatWasNotSent(t *testing.T) {
+	metadata := newFakeMetadata(t)
+	metadata.config.LoadBalancer = &proto.LoadBalancer{ScheduleInterval: "10ms", QuarantineTime: "1h"}
+	shard := func() *proto.ShardMetadata {
+		return &proto.ShardMetadata{Ensemble: identities("n0", "n1", "n2"), Leader: identities("n0")[0]}
+	}
+	metadata.setShards("a", map[int64]*proto.ShardMetadata{1: shard(), 2: shard()})
+	// n0 runs in the first snapshot, and is down when its action is checked
+	var checks atomic.Int32
+	s := New(t.Context(), metadata, func(name string) (bool, time.Time) {
+		return name != "n0" || checks.Add(1) != 2, time.Time{}
+	}, nil)
+	t.Cleanup(func() { assert.NoError(t, s.Close()) })
+
+	elected := make([]int64, 0, 2)
+	for range 2 {
+		select {
+		case ac := <-s.GetActions():
+			ac.(*action.ElectionAction).Done("n0")
+			elected = append(elected, ac.GetShard())
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "a shard doesn't move its leader", "elected only %v", elected)
+		}
+	}
+	assert.ElementsMatch(t, []int64{1, 2}, elected)
+}
+
 func start(t *testing.T, metadata *fakeMetadata) Scheduler {
 	t.Helper()
 	s := New(t.Context(), metadata, running, nil)

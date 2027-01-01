@@ -16,8 +16,10 @@ package model
 
 import "github.com/oxia-db/oxia/oxiad/coordinator/action"
 
-// Result is how an action of a round ended: Err is nil once it is done.
+// Result is how an action of a round ended: Err is nil once it is done. An
+// action that wasn't Sent failed before anything ran.
 type Result struct {
 	Action action.Action
+	Sent   bool
 	Err    error
 }
