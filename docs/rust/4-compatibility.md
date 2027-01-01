@@ -312,6 +312,10 @@ converted when it opens: copied into `shard-<id>-tmp-<encoding>`, swapped in thr
 start. The Rust server does the same conversion, through the same directory names, so
 that either implementation finishes what the other left.
 
+Each open of the Rust server syncs the directory of the namespace and `<db>`, so that a power loss doesn't take the
+directory of a store with all that it holds. Go's Pebble syncs only the one of the namespace. Nobody syncs the directory
+that holds `<db>`: if the server makes `<db>` itself, a power loss soon after can still take it.
+
 A directory with no marker is in a third, older encoding: raw keys under a comparer of
 Oxia's own (`oxia-slash-spans`), which the Go server only opens to convert. roble
 refuses any comparer but Pebble's default, so the Rust server can't read such a store,

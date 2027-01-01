@@ -21,6 +21,7 @@ mod dir_fs;
 mod fixtures;
 mod iterators;
 mod kv;
+mod power_loss;
 mod range_scan;
 mod read_errors;
 mod snapshots;
