@@ -67,11 +67,45 @@ async fn test_metadata_create_namespace() {
     let error = metadata.create_namespace(wide).await.unwrap_err();
     assert_eq!(
         error.to_string(),
-        r#"namespace "wide" has replicationFactor=3 but only 2 servers are configured"#
+        r#"namespace "wide" has replicationFactor=3 but only 2 of the 2 configured servers take shards"#
     );
     metadata.create_namespace(namespace("other")).await.unwrap();
     let config = metadata.config().await.unwrap();
     assert_eq!(config.namespace("other"), Some(&namespace("other")));
+    metadata.close().await;
+}
+
+/// One that left the cluster takes no shard, also while the configuration has its name again.
+#[compio::test]
+async fn test_metadata_replication_factor_counts_the_data_servers_that_take_shards() {
+    let metadata = metadata_with(config()).await;
+    let name = config().servers[0].name_or_default().to_owned();
+    let wide = Namespace {
+        replication_factor: 2,
+        ..namespace("wide")
+    };
+    for state in [
+        DataServerState::DATA_SERVER_STATE_DRAINING,
+        DataServerState::DATA_SERVER_STATE_DRAINED,
+    ] {
+        set_state(&metadata, &name, state).await;
+        let created = metadata.create_namespace(wide.clone()).await;
+        assert_eq!(
+            created.unwrap_err().to_string(),
+            r#"namespace "wide" has replicationFactor=2 but only 1 of the 2 configured servers take shards"#
+        );
+        let patched = Namespace {
+            replication_factor: 2,
+            ..namespace("default")
+        };
+        let error = metadata.patch_namespace(patched).await.unwrap_err();
+        assert!(
+            matches!(error, MetadataError::DataServersTooFew { .. }),
+            "{error}"
+        );
+    }
+    set_state(&metadata, &name, DataServerState::DATA_SERVER_STATE_RUNNING).await;
+    metadata.create_namespace(wide).await.unwrap();
     metadata.close().await;
 }
 

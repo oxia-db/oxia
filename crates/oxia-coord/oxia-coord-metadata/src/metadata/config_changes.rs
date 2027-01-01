@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_proto::io::oxia::proto::v1::{
-    ClusterConfiguration, DataServer, DataServerIdentity, Namespace,
+    ClusterConfiguration, ClusterStatus, DataServer, DataServerIdentity, Namespace,
 };
 
 use super::Metadata;
@@ -38,11 +38,17 @@ impl<P: MetadataProvider> Metadata<P> {
         self: &Rc<Self>,
         namespace: Namespace,
     ) -> Result<(), MetadataError> {
+        let status = self.status().await?;
         self.change_config(move |config| {
             if config.namespace(&namespace.name).is_some() {
                 return Err(MetadataError::NamespaceExists(namespace.name));
             }
-            check_replication_factor(config, &namespace.name, namespace.replication_factor)?;
+            check_replication_factor(
+                config,
+                &status,
+                &namespace.name,
+                namespace.replication_factor,
+            )?;
             config.namespaces.push(namespace);
             Ok(())
         })
@@ -60,6 +66,7 @@ impl<P: MetadataProvider> Metadata<P> {
         self: &Rc<Self>,
         desired: Namespace,
     ) -> Result<Namespace, MetadataError> {
+        let status = self.status().await?;
         self.change_config(move |config| {
             let replication_factor = desired.replication_factor;
             let mut namespaces = config.namespaces.iter();
@@ -67,7 +74,7 @@ impl<P: MetadataProvider> Metadata<P> {
             let Some(index) = index else {
                 return Err(MetadataError::NamespaceMissing(desired.name));
             };
-            check_replication_factor(config, &desired.name, replication_factor)?;
+            check_replication_factor(config, &status, &desired.name, replication_factor)?;
             let namespace = &mut config.namespaces[index];
             if replication_factor != 0 {
                 namespace.replication_factor = replication_factor;
@@ -233,17 +240,24 @@ impl<P: MetadataProvider> Metadata<P> {
     }
 }
 
+/// Whether there are enough data servers for `replication_factor`. One that left the cluster takes no shard, also
+/// when the configuration has its name again.
 fn check_replication_factor(
     config: &ClusterConfiguration,
+    status: &ClusterStatus,
     namespace: &str,
     replication_factor: u32,
 ) -> Result<(), MetadataError> {
-    let data_servers = config.servers.len();
+    let servers = config.servers.iter();
+    let data_servers = servers
+        .filter(|server| !status.has_left(server.name_or_default()))
+        .count();
     if replication_factor as usize > data_servers {
         return Err(MetadataError::DataServersTooFew {
             namespace: namespace.to_owned(),
             replication_factor,
             data_servers,
+            configured: config.servers.len(),
         });
     }
     Ok(())

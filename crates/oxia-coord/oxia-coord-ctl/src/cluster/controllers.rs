@@ -48,10 +48,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             let stored = status.data_servers.get(&name);
             let is_draining = stored
                 .is_some_and(|stored| stored.state == DataServerState::DATA_SERVER_STATE_DRAINING);
-            // That of a data server that no shard has isn't stored. One that drains has nothing to do with
-            // another one that joins under its name
+            // That of a data server that no shard has isn't stored. One that drains keeps the addresses that it
+            // drains from: another one may join under its name
             if identity.internal.is_empty()
-                && !is_draining
                 && let Some(registered) = config.data_server(&name)
             {
                 identity = registered.identity.into_option().unwrap_or_default();
@@ -91,6 +90,27 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     pub fn drain_data_server(&self, name: &str) {
         if let Some(controller) = self.data_servers.borrow().get(name) {
             controller.drain();
+        }
+    }
+
+    /// Cancels the drain of the data server `identity`, which the configuration has again, as Go's
+    /// `RestoreDataServer`. It says whether the data server runs: false if it left for good, as it is drained, or
+    /// as the configuration has it at another internal address, where its replicas aren't.
+    ///
+    /// # Errors
+    ///
+    /// It can't be stored. It is for the caller to call it again.
+    pub async fn restore_data_server(
+        &self,
+        identity: &DataServerIdentity,
+    ) -> Result<bool, MetadataError> {
+        let name = identity.name_or_default();
+        let controller = self.data_servers.borrow().get(name).cloned();
+        match controller {
+            Some(controller) if controller.identity().internal == identity.internal => {
+                controller.cancel_drain().await
+            }
+            _ => Ok(false),
         }
     }
 

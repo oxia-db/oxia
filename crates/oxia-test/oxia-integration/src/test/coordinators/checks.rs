@@ -191,8 +191,14 @@ fn test_check_statuses_finds_what_goes_wrong_with_the_cluster() {
     let drained = with_state(DataServerState::DATA_SERVER_STATE_DRAINED);
     let forward = check_statuses(&[draining.clone(), drained.clone()]);
     assert_eq!(forward, Vec::<String>::new());
-    let state = failure(drained, draining);
-    assert!(state.contains("the state of a"), "{state}");
+    // A data server that drains can come back, and one that is drained can't
+    let running = with_state(DataServerState::DATA_SERVER_STATE_RUNNING);
+    let back = check_statuses(&[draining.clone(), running.clone()]);
+    assert_eq!(back, Vec::<String>::new());
+    for state in [draining, running] {
+        let state = failure(drained.clone(), state);
+        assert!(state.contains("the state of a"), "{state}");
+    }
 }
 
 /// A data server is drained once each shard that had it has caught up without it. That the shard elects again since, or

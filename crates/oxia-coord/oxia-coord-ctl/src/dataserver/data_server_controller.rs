@@ -57,6 +57,8 @@ pub struct DataServerController<P: MetadataProvider, C: CoordinationProvider> {
 
     /// Running, draining or drained.
     pub(super) state: Cell<DataServerState>,
+    /// Whether `finish_drain` runs.
+    pub(super) is_finishing_drain: Cell<bool>,
     /// Whether the data server answers, since its last handshake.
     pub(super) is_available: Cell<bool>,
     /// How many times that changed: what was observed before the last change counts for nothing.
@@ -105,6 +107,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
             policy,
             tasks: Tasks::new(ctx),
             state: Cell::new(DataServerState::DATA_SERVER_STATE_RUNNING),
+            is_finishing_drain: Cell::new(false),
             is_available: Cell::new(false),
             epoch: Cell::new(0),
             back_since: Cell::new(None),

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use oxia_proto::io::oxia::proto::v1::{
-    DataServerMetadata, DataServerStatus, EnsembleChangeMetadata, HashRange, Namespace,
-    NamespaceStatus, SplitMetadata,
+    DataServerMetadata, DataServerState, DataServerStatus, EnsembleChangeMetadata, HashRange,
+    Namespace, NamespaceStatus, SplitMetadata,
 };
 
 use super::*;
@@ -216,6 +216,42 @@ fn test_new_takes_the_labels_of_a_removed_data_server_from_its_status() {
     assert_eq!(stats.data_servers.len(), 1);
     assert!(stats.data_servers[0].is_removed);
     assert_eq!(stats.data_servers[0].labels["zone"], "z0");
+}
+
+/// The configuration has its name again, such as at another address: it goes on draining, and gets nothing.
+#[test]
+fn test_new_keeps_a_data_server_that_left_removed() {
+    let shard = ShardMetadata {
+        ensemble: vec![identity(Some("r"), "old:8190")],
+        ..Default::default()
+    };
+    for state in [
+        DataServerState::DATA_SERVER_STATE_DRAINING,
+        DataServerState::DATA_SERVER_STATE_DRAINED,
+    ] {
+        let stored = DataServerStatus {
+            state: state.into(),
+            metadata: zone("z0").into(),
+            ..Default::default()
+        };
+        let status = ClusterStatus {
+            namespaces: [("a".to_owned(), status_of([(1, shard.clone())]))].into(),
+            data_servers: [("r".to_owned(), stored)].into(),
+            ..Default::default()
+        };
+        let configuration = ClusterConfiguration {
+            servers: vec![identity(Some("r"), "new:8190")],
+            server_metadata: [("r".to_owned(), zone("z1"))].into(),
+            ..Default::default()
+        };
+
+        let stats = ClusterStats::new(&status, &configuration);
+
+        assert_eq!(stats.data_servers.len(), 1);
+        assert!(stats.data_servers[0].is_removed);
+        assert_eq!(stats.data_servers[0].labels["zone"], "z0");
+        assert_eq!(stats.configured().count(), 0);
+    }
 }
 
 /// Such as one that left the configuration, and whose replica was replaced.
