@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oxia_async::{CancellationToken, Publisher, Tasks, watch};
 use oxia_backoff::backoff::new_back_off_with_initial_interval;
@@ -80,6 +80,8 @@ pub struct Cluster<P: MetadataProvider, C: CoordinationProvider> {
     pub(super) assignments: Publisher<Rc<ShardAssignments>>,
     /// Wakes `publish_assignments`, once for all the changes that come before it runs.
     pub(super) assignments_changed: Notify,
+    /// Until when `rebalance` leaves the leader of each shard whose last transfer failed where it is.
+    pub(super) quarantines: RefCell<BTreeMap<i64, Instant>>,
     /// By which `rebalance` splits the shards.
     pub(super) overshoots: RefCell<Overshoots>,
     /// Whether the controllers have started from the status, which [`started`](Self::started) waits for.
@@ -117,6 +119,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             shards: RefCell::default(),
             assignments: watch().0,
             assignments_changed: Notify::new(),
+            quarantines: RefCell::default(),
             overshoots: RefCell::new(Overshoots::new()),
             is_started: Cell::new(false),
             started: Notify::new(),

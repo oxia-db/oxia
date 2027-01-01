@@ -23,6 +23,7 @@ use crate::io::oxia::proto::v1::{AutoSplitConfig, LoadBalancer};
 mod tests;
 
 const DEFAULT_SCHEDULE_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_QUARANTINE_TIME: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_MAX_SHARD_SIZE_MB: u32 = 1024;
 const DEFAULT_MAX_THROUGHPUT_OPS: u32 = 10_000;
 const DEFAULT_STABILIZATION_PERIOD: Duration = Duration::from_secs(60);
@@ -35,6 +36,13 @@ impl LoadBalancer {
     #[must_use]
     pub fn schedule_interval_or_default(&self) -> Duration {
         interval_or(&self.schedule_interval, DEFAULT_SCHEDULE_INTERVAL)
+    }
+
+    /// How long the leader of a shard stays where it is after a transfer failed, as Go's
+    /// `GetQuarantineTimeDurationOrDefault`: never zero.
+    #[must_use]
+    pub fn quarantine_time_or_default(&self) -> Duration {
+        interval_or(&self.quarantine_time, DEFAULT_QUARANTINE_TIME)
     }
 }
 

@@ -207,6 +207,9 @@ What the ported tests define (D5). Some things worth knowing beforehand:
 - **A data server that was down takes no leader back for 5 minutes**, unless an election after a
   failure chooses it. One that fails its health checks under load would get that load back with
   its leaders, and fail again.
+- **A leader isn't moved while a member of its shard catches up**: only a member that has every
+  entry can be elected, and the election would stop the copy to one that hasn't. After a move
+  that failed, the leader stays for `loadBalancer.quarantineTime`, 5 minutes by default.
 - **A data server that restarts at once** can answer its next probe, and leads nothing any
   more. So once it answers again after its health watch broke, or after a probe failed, each
   shard that it leads asks it for its status, and elects if it doesn't lead the term that is
