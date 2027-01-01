@@ -41,6 +41,9 @@ use crate::DbError;
 /// The files of a renamed directory stay where they are in the simulation,
 /// which is its place, as an inode is on disk. So the simulation doesn't hear
 /// of the directories that are made: it would lose them by their places.
+///
+/// The renames are those of stores, which hold files only: that of a directory
+/// that holds another, or held one, panics.
 #[derive(Clone, Debug, Default)]
 pub struct DirFs {
     sim: SimFs,
@@ -111,6 +114,10 @@ impl Names {
     }
 
     fn rename(&mut self, from: &Path, to: &Path) {
+        // The names in it would stay under its former one
+        let mut known = self.dirs.keys().chain(self.places.keys());
+        let inner = known.find(|dir| [from, to].iter().any(|d| dir.starts_with(d) && dir != d));
+        assert_eq!(inner, None, "a renamed directory holds another");
         let (from_name, to_name) = (self.name(from), self.name(to));
         self.vacate(from);
         self.places.insert(to.to_owned(), from_name.place.clone());
@@ -400,6 +407,17 @@ async fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
     fs.remove(Path::new("b/other")).await.unwrap();
     assert_eq!(kind("a", "b").await, None);
     assert_eq!(names(&fs, Path::new("b")).await, ["file"]);
+}
+
+/// A directory in a renamed one would stay under its former name, where a crash
+/// that loses it wouldn't find it: the rename panics.
+#[compio::test]
+#[should_panic(expected = "a renamed directory holds another")]
+async fn test_dir_fs_rename_refuses_a_directory_that_holds_another() {
+    let fs = DirFs::default();
+    fs.mkdir_all(Path::new("a/old/sub")).await.unwrap();
+    fs.create(Path::new("a/old/sub/file")).await.unwrap();
+    let _ = fs.rename(Path::new("a/old"), Path::new("b/new")).await;
 }
 
 /// The names of the files in `dir`: none if it isn't there.
