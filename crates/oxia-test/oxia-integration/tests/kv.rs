@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use compio_sim::net::{self, Group};
 use oxia_integration::{
-    Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up,
+    Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up, wait_until,
 };
 use oxia_rt::spawn;
 
@@ -36,6 +36,11 @@ const KEYS: u64 = 3;
 /// How long the followers have, once the faults stop, to catch up with the
 /// leader.
 const CATCH_UP: Duration = Duration::from_secs(120);
+
+/// How long the client and the coordinator have, once a fault is healed, to reach
+/// the leader again. A dial that started under a clog still fails, after 20 s, as
+/// its packets come when the clog was to end; the next one goes through.
+const RECONNECTS: Duration = Duration::from_secs(30);
 
 /// The leader crashes after each round, losing what its disk didn't sync, and
 /// comes back as a follower of a new leader: every acknowledged put survives,
@@ -66,10 +71,6 @@ fn test_kv_survives_leader_crashes() {
 /// them, and a random server crashes after each round: a put whose call failed
 /// may or may not be applied, and every acknowledged one survives.
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
-)]
 fn test_kv_survives_lost_responses() {
     scenario("test_kv_survives_lost_responses", || async move {
         let cluster = started_cluster().await;
@@ -94,6 +95,10 @@ fn test_kv_survives_lost_responses() {
                     .expect("no other election runs");
             }
         }
+        let reached = async || coordinator.leader_serves().await;
+        wait_until(RECONNECTS, "the connection of the coordinator", reached)
+            .await
+            .expect("the leader serves, and no fault is left");
         check(&cluster, &coordinator, &client, &history).await
     });
 }
@@ -134,6 +139,10 @@ async fn check(
     check_history(client, history, leader).await
 }
 
+/// Puts as [`put_round`] does, each with a fault of the network during it, which is
+/// healed after it. Each put starts once the client reaches the leader: between two
+/// dials, its calls fail at once, and as they take no time, so would every other put
+/// of the round.
 async fn faulty_put_round(
     cluster: &Cluster,
     client: &Client<'_>,
@@ -145,6 +154,10 @@ async fn faulty_put_round(
     for n in 0..PUTS {
         let key = format!("k{}", compio_sim::rand::u64() % KEYS);
         let value = format!("{round}-{n}");
+        let reached = async || client.get(leader, &key).await.is_ok();
+        wait_until(RECONNECTS, "the connection of the client", reached)
+            .await
+            .expect("the leader serves, and no fault is left");
         let fault = compio_sim::rand::u64() % 4;
         let after = Duration::from_millis(compio_sim::rand::u64() % 5);
         let injected = spawn({
