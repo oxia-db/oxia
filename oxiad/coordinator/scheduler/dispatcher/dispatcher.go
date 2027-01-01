@@ -56,7 +56,7 @@ type Dispatcher interface {
 	// Dispatch sends actions, which the planner returned for s, in order, and
 	// waits until each one it sent completes, or the scheduler closes. It
 	// returns the result of each action, in the order of actions. The first
-	// action whose data servers aren't all running fails with
+	// action whose data servers aren't all running isn't sent and fails with
 	// errs.ErrUnavailable, and the actions after it are left out: a data
 	// server went down since the snapshot, and the next ones may depend on
 	// it. An action still running when the scheduler closes fails with

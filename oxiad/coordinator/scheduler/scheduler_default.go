@@ -152,7 +152,8 @@ func (s *scheduler) run() {
 // dispatch sends the actions of the round that started at now, waits for them,
 // and reports whether they all succeeded. The leader of a shard then stays
 // until its members caught up, and for the quarantine time after its transfer
-// failed.
+// failed. An action that wasn't sent ran no election, and leaves the shard as
+// it was.
 func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, now time.Time,
 	quarantine time.Duration) bool {
 	succeeded := true
@@ -160,6 +161,9 @@ func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, 
 		if result.Err != nil {
 			s.logger.Warn("An action failed", slog.Any("action", result.Action), slog.Any("error", result.Err))
 			succeeded = false
+		}
+		if !result.Sent {
+			continue
 		}
 		switch result.Action.(type) {
 		case *action.ChangeEnsembleAction:

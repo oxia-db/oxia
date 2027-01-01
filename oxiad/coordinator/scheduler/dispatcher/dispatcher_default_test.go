@@ -44,7 +44,7 @@ func TestDispatcherDispatchChangesTheEnsemble(t *testing.T) {
 	ac := drain()
 	go func() { (<-actions).Done(nil) }()
 
-	assert.Equal(t, []model.Result{{Action: ac}}, d.Dispatch(newStats(), []action.Action{ac}))
+	assert.Equal(t, []model.Result{{Action: ac, Sent: true}}, d.Dispatch(newStats(), []action.Action{ac}))
 }
 
 func TestDispatcherDispatchTransfersTheLeader(t *testing.T) {
@@ -52,7 +52,7 @@ func TestDispatcherDispatchTransfersTheLeader(t *testing.T) {
 	ac := transfer()
 	go func() { (<-actions).Done("n1") }()
 
-	assert.Equal(t, []model.Result{{Action: ac}}, d.Dispatch(newStats(), []action.Action{ac}))
+	assert.Equal(t, []model.Result{{Action: ac, Sent: true}}, d.Dispatch(newStats(), []action.Action{ac}))
 }
 
 func TestDispatcherDispatchSplitsTheShard(t *testing.T) {
@@ -60,7 +60,7 @@ func TestDispatcherDispatchSplitsTheShard(t *testing.T) {
 	ac := action.NewSplitAction("b", 3)
 	go func() { (<-actions).Done([]int64{4, 5}) }()
 
-	assert.Equal(t, []model.Result{{Action: ac}}, d.Dispatch(newStats(), []action.Action{ac}))
+	assert.Equal(t, []model.Result{{Action: ac, Sent: true}}, d.Dispatch(newStats(), []action.Action{ac}))
 }
 
 func TestDispatcherDispatchFailsATransferToAnotherLeader(t *testing.T) {
@@ -95,7 +95,7 @@ func TestDispatcherDispatchWaitsForEveryAction(t *testing.T) {
 
 	results := d.Dispatch(newStats(), []action.Action{first, second})
 
-	assert.Equal(t, []model.Result{{Action: first}, {Action: second}}, results)
+	assert.Equal(t, []model.Result{{Action: first, Sent: true}, {Action: second, Sent: true}}, results)
 }
 
 func TestDispatcherDispatchChecksTheDataServersAreRunning(t *testing.T) {
@@ -131,6 +131,7 @@ func TestDispatcherDispatchChecksTheDataServersAreRunning(t *testing.T) {
 				return
 			}
 			assert.ErrorIs(t, errorOf(results, ac), tc.err)
+			assert.False(t, results[0].Sent)
 			assert.Empty(t, actions)
 		})
 	}
