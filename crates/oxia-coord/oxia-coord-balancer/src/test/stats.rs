@@ -55,6 +55,7 @@ fn test_new() {
     let (n0, r) = (identity(None, "n0"), identity(None, "r"));
     let on_n0 = ShardMetadata {
         ensemble: vec![n0.clone()],
+        ensemble_caught_up: true,
         ..Default::default()
     };
     let steady = ShardMetadata {
@@ -103,6 +104,7 @@ fn test_new() {
             6,
             ShardMetadata {
                 pending_delete_shard_nodes: vec![r.clone()],
+                ensemble_caught_up: false,
                 ..steady
             },
         ),
@@ -173,7 +175,13 @@ fn test_new() {
                             },
                         ),
                         (5, on_n0.clone()),
-                        (6, on_n0),
+                        (
+                            6,
+                            ShardStats {
+                                is_catching_up: true,
+                                ..on_n0
+                            },
+                        ),
                     ]
                     .into(),
                     deleting_shards: 1,

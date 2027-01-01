@@ -83,6 +83,7 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             data_server.is_recovering =
                 since.is_some_and(|since| since.elapsed() < self.periods.stable);
         }
+        self.set_quarantined(&mut stats, Instant::now());
         let mut plan = oxia_coord_balancer::plan(&stats);
         if !config.auto_split.enabled {
             self.overshoots.borrow_mut().clear();
@@ -105,9 +106,24 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
         for (planned, made) in plan.moves.iter().zip(&moves) {
             if let Err(error) = made {
                 warn!(shard = planned.shard, %error, "A move failed, the next round waits");
+                if matches!(planned.change, Change::TransferLeader { .. }) {
+                    // Each try is an election, and nothing in the status says that this one failed
+                    let until = Instant::now() + config.load_balancer.quarantine_time_or_default();
+                    self.quarantines.borrow_mut().insert(planned.shard, until);
+                }
             }
         }
         !moves.is_empty() && moves.iter().all(Result::is_ok)
+    }
+
+    /// Marks the shards of `stats` that are still quarantined at `now`, and forgets the others.
+    fn set_quarantined(&self, stats: &mut ClusterStats, now: Instant) {
+        let mut quarantines = self.quarantines.borrow_mut();
+        quarantines.retain(|_, until| now < *until);
+        let namespaces = stats.namespaces.values_mut();
+        for (id, shard) in namespaces.flat_map(|namespace| &mut namespace.shards) {
+            shard.is_quarantined = quarantines.contains_key(id);
+        }
     }
 
     async fn make_move(&self, planned: &Move) -> Result<(), CtlError> {

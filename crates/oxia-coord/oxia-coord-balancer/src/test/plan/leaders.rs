@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::tests::fixtures::{add_shard, cluster, describe};
+use crate::tests::fixtures::{add_shard, cluster, describe, shard_mut};
 
 /// Shard 0 has a leader that is no data server of the snapshot: it transfers nothing, and the leaders of
 /// n0 move to n1.
@@ -76,7 +76,7 @@ fn test_running_rejects_a_transfer_that_needs_a_data_server_down() {
 
 /// A data server that was down until recently takes no leader, and passes its own on.
 #[test]
-fn test_stable_rejects_a_transfer_to_a_data_server_that_was_down_until_recently() {
+fn test_stable_rejects_a_leader_for_a_recovering_data_server() {
     let mut stats = cluster(&["n0", "n1", "n2"], &[]);
     add_shard(&mut stats, "a", 1, &["n0", "n1", "n2"]).leader = Some(0);
     add_shard(&mut stats, "a", 2, &["n0", "n1"]).leader = Some(1);
@@ -89,6 +89,21 @@ fn test_stable_rejects_a_transfer_to_a_data_server_that_was_down_until_recently(
         .map(|of| (of.shard.id, of.from, of.to))
         .collect();
     assert_eq!(transfers, [(1, 0, 2), (2, 1, 0)]);
+}
+
+/// An election would stop the copy to the member that catches up, and fail again so soon after one that failed.
+#[test]
+fn test_transferable_rejects_a_transfer_that_would_fail() {
+    let mut stats = cluster(&["n0", "n1"], &[]);
+    for id in 1..=3 {
+        add_shard(&mut stats, "a", id, &["n0", "n1"]).leader = Some(0);
+    }
+    shard_mut(&mut stats, 1).is_catching_up = true;
+    shard_mut(&mut stats, 2).is_quarantined = true;
+
+    let transfers = possible_transfers(&stats);
+    let transfers: Vec<_> = transfers.iter().map(|of| of.shard.id).collect();
+    assert_eq!(transfers, [3]);
 }
 
 /// n0 leads 6 shards: it passes one on to each of the others, not more.

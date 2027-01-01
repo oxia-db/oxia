@@ -21,7 +21,6 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::ShardStats;
 
 use super::*;
-use crate::cluster::ClusterPeriods;
 use crate::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, names, namespace, server, settle, shard, status,
     with_data_servers,
@@ -65,18 +64,21 @@ async fn idle(
     idle_with(names, shards, configured, |_| {}).await
 }
 
-/// The same, whose periods `change` changes.
+/// The same, whose fixture `change` changes before the data servers serve.
 async fn idle_with(
     names: &[&str],
     shards: &[(i64, ShardMetadata)],
     configured: &[&str],
-    change: impl FnOnce(&mut ClusterPeriods),
+    change: impl FnOnce(&mut Fixture),
 ) -> (Fixture, Leader, ClusterConfiguration) {
     let stored: Vec<_> = names.iter().map(|name| (*name, RUNNING)).collect();
     let status = with_data_servers(status(&[("ns", shards)]), &stored);
     let namespaces = [namespace("ns", shards.len() as u32, 2)];
-    let mut fixture = Fixture::serving(names, config(names, &namespaces), status).await;
-    change(&mut fixture.periods);
+    let mut fixture = Fixture::new(config(names, &namespaces), status).await;
+    change(&mut fixture);
+    for name in names {
+        fixture.serve(name);
+    }
     let leader = fixture.lead_without_config().await;
     eventually(|| leader.are_available(names)).await;
     fixture.wait_for(is_settled).await;
@@ -95,6 +97,7 @@ async fn test_a_round_moves_the_leaders() {
         let controller = Rc::clone(&leader.shards.borrow()[&id]);
         controller.transfer_leader("s1").await.unwrap();
     }
+    fixture.wait_for(is_settled).await;
     assert_eq!(leaders(&fixture.status().await), ["s1", "s1"]);
     assert!(leader.run_round(&configured).await);
     assert_eq!(leaders(&fixture.status().await), ["s1", "s2"]);
@@ -112,7 +115,9 @@ async fn test_scheduler_keeps_the_leaders_off_a_recovering_data_server() {
     for (stable, expected) in [(long, ["s1", "s1"]), (Duration::ZERO, ["s1", "s2"])] {
         let shards = [(1, shard(&["s1", "s2"])), (2, shard(&["s1", "s2"]))];
         let names = ["s1", "s2"];
-        let idle = idle_with(&names, &shards, &names, |periods| periods.stable = stable);
+        let idle = idle_with(&names, &shards, &names, |fixture| {
+            fixture.periods.stable = stable;
+        });
         let (fixture, leader, configured) = idle.await;
         for id in [1, 2] {
             let controller = Rc::clone(&leader.shards.borrow()[&id]);
@@ -127,6 +132,40 @@ async fn test_scheduler_keeps_the_leaders_off_a_recovering_data_server() {
 
         leader.run_round(&configured).await;
         assert_eq!(leaders(&fixture.status().await), expected, "{stable:?}");
+        leader.close().await;
+    }
+}
+
+/// Go's TestSchedulerQuarantinesAShardWhoseTransferFailed: s2 lacks an entry, so that it can't be elected. Each
+/// shard tries once, and again after its quarantine.
+#[compio::test]
+async fn test_scheduler_quarantines_a_shard_whose_transfer_failed() {
+    let terms = |status: &ClusterStatus| {
+        let shards = status.namespaces["ns"].shards.values();
+        shards.map(|shard| shard.term).sum::<i64>()
+    };
+    for (quarantine_time, retries) in [("", 0), ("1ms", 1)] {
+        let shards = [(1, shard(&["s1", "s2"])), (2, shard(&["s1", "s2"]))];
+        let names = ["s1", "s2"];
+        let idle = idle_with(&names, &shards, &names, |fixture| {
+            fixture.serve_with("s2", -1, &ShardStats::default());
+        });
+        let (fixture, leader, mut configured) = idle.await;
+        let load_balancer = configured.load_balancer.get_or_insert_default();
+        load_balancer.quarantine_time = quarantine_time.to_owned();
+        let before = terms(&fixture.status().await);
+        for _ in 0..2 {
+            assert!(!leader.run_round(&configured).await);
+            fixture.wait_for(is_settled).await;
+        }
+        let status = fixture.status().await;
+        assert_eq!(leaders(&status), ["s1", "s1"]);
+        assert_eq!(terms(&status), before + 2, "{quarantine_time}");
+
+        oxia_rt::sleep(Duration::from_millis(5)).await;
+        leader.run_round(&configured).await;
+        let after = terms(&fixture.status().await);
+        assert_eq!(after, before + 2 + retries, "{quarantine_time}");
         leader.close().await;
     }
 }

@@ -72,6 +72,10 @@ pub struct ShardStats {
     pub leader: Option<usize>,
     /// Whether a change of its ensemble is under way.
     pub is_changing: bool,
+    /// Whether a member hasn't caught up yet with the leader of the last election.
+    pub is_catching_up: bool,
+    /// Whether the last transfer of its leader failed, not long ago.
+    pub is_quarantined: bool,
     /// Whether it is part of a split.
     pub is_splitting: bool,
     /// Whether it could be split now.
@@ -95,8 +99,8 @@ impl ClusterStats {
     /// The snapshot of a cluster with this status and this configuration.
     ///
     /// What they don't say is for the caller to set: the data servers that are down, or were until
-    /// recently, and the overshoot of the shards, with those that can't be split for a reason of their
-    /// leader.
+    /// recently, the shards whose last transfer failed, and the overshoot of the shards, with those that
+    /// can't be split for a reason of their leader.
     #[must_use]
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
@@ -159,11 +163,12 @@ impl ClusterStats {
                     leader: leader
                         .and_then(|leader| indexes.get(leader.name_or_default()).copied()),
                     is_changing: shard.ensemble_change.is_set(),
+                    is_catching_up: !shard.ensemble_caught_up,
                     is_splitting: shard.split.is_set(),
                     is_splittable: shard.status == ShardStatus::SteadyState
                         && hash_range.max > hash_range.min
                         && shard.pending_delete_shard_nodes.is_empty(),
-                    overshoot: 0.0,
+                    ..Default::default()
                 };
                 namespace.shards.insert(*id, stats);
             }

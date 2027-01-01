@@ -96,6 +96,7 @@ fn stats_of(golden: &GoldenCluster) -> ClusterStats {
                 is_splitting: shard.splitting,
                 is_splittable: !shard.unsplittable,
                 overshoot: shard.overshoot,
+                ..Default::default()
             };
             namespace.shards.insert(id, shard);
         }

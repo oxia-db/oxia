@@ -64,6 +64,8 @@ impl Simulation {
                     status: ShardStatus::SteadyState.into(),
                     leader: ensemble[simulation.random.below(3)].clone().into(),
                     ensemble,
+                    // Its moves copy nothing
+                    ensemble_caught_up: true,
                     ..Default::default()
                 };
                 namespace.shards.insert(id, shard);
