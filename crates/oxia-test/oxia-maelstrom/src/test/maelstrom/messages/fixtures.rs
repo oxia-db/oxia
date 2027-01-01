@@ -54,6 +54,7 @@ pub(crate) async fn capture_logs(body: impl Future<Output = ()>) -> String {
     let logs = Buffer::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
+        .with_ansi(false)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()

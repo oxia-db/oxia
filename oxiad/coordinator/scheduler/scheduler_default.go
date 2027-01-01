@@ -54,20 +54,23 @@ type scheduler struct {
 	splitsCounter metric.Counter
 }
 
-func New(ctx context.Context, metadata coordmetadata.Metadata, running func(name string) bool,
+func New(ctx context.Context, metadata coordmetadata.Metadata, availability collector.Availability,
 	provider rpc.ControllerRPCProvider) Scheduler {
 	ctx, cancel := context.WithCancel(ctx)
 	p := planner.New(filter.Defaults(), tier.Defaults())
 	actions := make(chan action.Action, actionsBuffer)
 	s := &scheduler{
-		ctx:        ctx,
-		cancel:     cancel,
-		logger:     slog.With(slog.String("component", "scheduler")),
-		metadata:   metadata,
-		actions:    actions,
-		planner:    p,
-		dispatcher: dispatcher.New(ctx, running, actions),
-		collector:  collector.New(ctx, metadata, running, provider),
+		ctx:      ctx,
+		cancel:   cancel,
+		logger:   slog.With(slog.String("component", "scheduler")),
+		metadata: metadata,
+		actions:  actions,
+		planner:  p,
+		dispatcher: dispatcher.New(ctx, func(name string) bool {
+			running, _ := availability(name)
+			return running
+		}, actions),
+		collector: collector.New(ctx, metadata, availability, provider),
 		splitsCounter: metric.NewCounter("oxia_coordinator_autosplit_splits_initiated_total",
 			"Auto-splits started", "count", map[string]any{}),
 	}
@@ -120,7 +123,7 @@ func (s *scheduler) run() {
 			interval = min(interval, split.CollectionInterval)
 		}
 		now := time.Now()
-		snap, err := s.collector.Collect()
+		snap, err := s.collector.Collect(now)
 		if err != nil {
 			s.logger.Warn("Failed to read the cluster, retrying next round", slog.Any("error", err))
 			continue

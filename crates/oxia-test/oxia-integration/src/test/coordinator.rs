@@ -155,6 +155,38 @@ fn test_coordinator_elect_with_retries_waits_for_a_quorum() {
     );
 }
 
+/// What never goes through fails its seed, and doesn't hang: an election, and a server that never answers.
+#[test]
+#[should_panic(
+    expected = "no leader within 600s, the election of term 601 gave status Unavailable (service unavailable): \
+                quorum not reached: 0 of 3"
+)]
+fn test_coordinator_elect_with_retries_gives_up() {
+    crate::test("test_coordinator_elect_with_retries_gives_up", || async {
+        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        Coordinator::new(&cluster).elect_with_retries().await;
+    });
+}
+
+#[test]
+fn test_coordinator_add_follower_with_retries_gives_up() {
+    crate::test(
+        "test_coordinator_add_follower_with_retries_gives_up",
+        || async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            cluster.start_all().await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            let leader = coordinator.elect().await.unwrap();
+            let follower = (leader + 1) % cluster.len();
+            cluster.crash(follower);
+            let start = Instant::now();
+            let added = coordinator.add_follower_with_retries(follower).await;
+            assert_eq!(added.unwrap_err().code(), Code::Unavailable);
+            assert!(start.elapsed() >= RETRY_LIMIT);
+        },
+    );
+}
+
 #[test]
 fn test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term() {
     crate::test(

@@ -446,6 +446,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .without_time()
+        .with_ansi(false)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()
