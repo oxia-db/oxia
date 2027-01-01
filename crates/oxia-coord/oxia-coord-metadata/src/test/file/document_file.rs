@@ -21,7 +21,8 @@ use super::*;
 
 const DIR: &str = "dir";
 
-/// A disk with the directory of the file, which the provider makes: a crash keeps it.
+/// A disk with the directory of the file, which a crash keeps, as one that is there before the coordinator.
+/// Nobody makes the name of one that the provider makes durable, as in Go.
 async fn disk() -> SimFs {
     let fs = SimFs::new();
     fs.mkdir_all(Path::new(DIR)).await.unwrap();
