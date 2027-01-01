@@ -48,14 +48,40 @@ func TestCollectorCollectReturnsTheSnapshot(t *testing.T) {
 		},
 	}
 	// n1 doesn't answer
-	running := func(name string) bool { return name == "n0" }
+	availability := func(name string) (bool, time.Time) { return name == "n0", time.Time{} }
 
-	s, err := New(t.Context(), metadata, running, nil).Collect()
+	s, err := New(t.Context(), metadata, availability, nil).Collect(time.Now())
 
 	require.NoError(t, err)
 	assert.Equal(t, &stats.ShardStats{Ensemble: []string{"n0"}, Leader: "n0"}, s.GetShard(1))
 	assert.False(t, s.DataServers["n0"].Down)
 	assert.True(t, s.DataServers["n1"].Down)
+}
+
+// A data server that was down is recovering until it stayed up for StableTime.
+// One that never failed isn't, nor is one that is down.
+func TestCollectorCollectMarksTheRecoveringDataServers(t *testing.T) {
+	now := time.Now()
+	metadata := &fakeMetadata{dataServers: map[string]commonobject.Borrowed[*proto.DataServer]{
+		"never-failed": commonobject.Borrow(&proto.DataServer{}),
+		"recovering":   commonobject.Borrow(&proto.DataServer{}),
+		"stable":       commonobject.Borrow(&proto.DataServer{}),
+		"down":         commonobject.Borrow(&proto.DataServer{}),
+	}}
+	availability := func(name string) (bool, time.Time) {
+		return name != "down", map[string]time.Time{
+			"recovering": now.Add(-StableTime + time.Second),
+			"stable":     now.Add(-StableTime),
+			"down":       now,
+		}[name]
+	}
+
+	s, err := New(t.Context(), metadata, availability, nil).Collect(now)
+
+	require.NoError(t, err)
+	for name, dataServer := range s.DataServers {
+		assert.Equal(t, name == "recovering", dataServer.Recovering, name)
+	}
 }
 
 func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *testing.T) {
@@ -76,7 +102,7 @@ func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *test
 		},
 	}
 
-	s, err := New(t.Context(), metadata, func(string) bool { return true }, nil).Collect()
+	s, err := New(t.Context(), metadata, func(string) (bool, time.Time) { return true, time.Time{} }, nil).Collect(time.Now())
 
 	require.NoError(t, err)
 	assert.True(t, s.DataServers["removed"].Removed)
@@ -102,7 +128,7 @@ func TestCollectorCollectKeepsADrainingDataServerOfTheConfigurationRemoved(t *te
 		},
 	}
 
-	s, err := New(t.Context(), metadata, func(string) bool { return true }, nil).Collect()
+	s, err := New(t.Context(), metadata, func(string) (bool, time.Time) { return true, time.Time{} }, nil).Collect(time.Now())
 
 	require.NoError(t, err)
 	for name, removed := range map[string]bool{"new": false, "running": false, "draining": true, "drained": true} {
@@ -118,7 +144,7 @@ func TestCollectorCollectReturnsAFailedRead(t *testing.T) {
 		"statuses":             {listNamespaceStatusErr: errors.New("unavailable")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := New(t.Context(), metadata, nil, nil).Collect()
+			_, err := New(t.Context(), metadata, nil, nil).Collect(time.Now())
 			assert.Error(t, err)
 		})
 	}

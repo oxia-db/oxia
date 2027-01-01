@@ -431,6 +431,33 @@ func TestRuntimeCreateDataServerKeepsExistingController(t *testing.T) {
 	assert.Zero(t, draining.closes.Load())
 }
 
+// The scheduler gets the time from which a data server that failed is back.
+func TestRuntimeDataServerAvailability(t *testing.T) {
+	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))
+	running := newFakeDataServerController(proto.DataServerState_DATA_SERVER_STATE_RUNNING)
+	drained := newFakeDataServerController(proto.DataServerState_DATA_SERVER_STATE_DRAINED)
+	c.dataServerControllers["running"], c.dataServerControllers["drained"] = running, drained
+
+	available, _ := c.dataServerAvailability("unknown")
+	assert.False(t, available)
+	available, _ = c.dataServerAvailability("running")
+	assert.False(t, available, "before its handshake")
+
+	running.status.SetAvailable(true)
+	drained.status.SetAvailable(true)
+	available, since := c.dataServerAvailability("running")
+	assert.True(t, available)
+	assert.True(t, since.IsZero(), "it never failed")
+	available, _ = c.dataServerAvailability("drained")
+	assert.False(t, available)
+
+	running.status.SetAvailable(false)
+	running.status.SetAvailable(true)
+	available, since = c.dataServerAvailability("running")
+	assert.True(t, available)
+	assert.WithinDuration(t, time.Now(), since, time.Minute)
+}
+
 func TestRuntimeDeleteDataServerIgnoresUnknownDataServer(t *testing.T) {
 	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))
 

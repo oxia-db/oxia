@@ -14,12 +14,14 @@
 
 use oxia_coord_balancer::Tier;
 use oxia_error::Status;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
     AutoSplitConfig, ClusterStatus, DataServerState, ShardMetadata, ShardStatus,
 };
 use oxia_proto::replication::ShardStats;
 
 use super::*;
+use crate::cluster::ClusterPeriods;
 use crate::cluster::tests::fixtures::{
     Fixture, Leader, config, eventually, names, namespace, server, settle, shard, status,
     with_data_servers,
@@ -60,10 +62,21 @@ async fn idle(
     shards: &[(i64, ShardMetadata)],
     configured: &[&str],
 ) -> (Fixture, Leader, ClusterConfiguration) {
+    idle_with(names, shards, configured, |_| {}).await
+}
+
+/// The same, whose periods `change` changes.
+async fn idle_with(
+    names: &[&str],
+    shards: &[(i64, ShardMetadata)],
+    configured: &[&str],
+    change: impl FnOnce(&mut ClusterPeriods),
+) -> (Fixture, Leader, ClusterConfiguration) {
     let stored: Vec<_> = names.iter().map(|name| (*name, RUNNING)).collect();
     let status = with_data_servers(status(&[("ns", shards)]), &stored);
     let namespaces = [namespace("ns", shards.len() as u32, 2)];
-    let fixture = Fixture::serving(names, config(names, &namespaces), status).await;
+    let mut fixture = Fixture::serving(names, config(names, &namespaces), status).await;
+    change(&mut fixture.periods);
     let leader = fixture.lead_without_config().await;
     eventually(|| leader.are_available(names)).await;
     fixture.wait_for(is_settled).await;
@@ -89,6 +102,33 @@ async fn test_a_round_moves_the_leaders() {
     fixture.wait_for(is_settled).await;
     assert!(!leader.run_round(&configured).await);
     leader.close().await;
+}
+
+/// Go's TestSchedulerKeepsTheLeadersOffARecoveringDataServer: a data server that is back gets its leaders once it
+/// has been up for long enough.
+#[compio::test]
+async fn test_scheduler_keeps_the_leaders_off_a_recovering_data_server() {
+    let long = Duration::from_secs(3600);
+    for (stable, expected) in [(long, ["s1", "s1"]), (Duration::ZERO, ["s1", "s2"])] {
+        let shards = [(1, shard(&["s1", "s2"])), (2, shard(&["s1", "s2"]))];
+        let names = ["s1", "s2"];
+        let idle = idle_with(&names, &shards, &names, |periods| periods.stable = stable);
+        let (fixture, leader, configured) = idle.await;
+        for id in [1, 2] {
+            let controller = Rc::clone(&leader.shards.borrow()[&id]);
+            controller.transfer_leader("s1").await.unwrap();
+        }
+        fixture.wait_for(is_settled).await;
+        let health = &fixture.server("s2").health;
+        health.set(Ok(ServingStatus::NOT_SERVING));
+        eventually(|| !leader.are_available(&["s2"])).await;
+        health.set(Ok(ServingStatus::SERVING));
+        eventually(|| leader.are_available(&["s2"])).await;
+
+        leader.run_round(&configured).await;
+        assert_eq!(leaders(&fixture.status().await), expected, "{stable:?}");
+        leader.close().await;
+    }
 }
 
 /// Go's TestDispatcherDispatchChangesTheEnsemble and TestSchedulerPlansAroundADataServerDown: two replicas to

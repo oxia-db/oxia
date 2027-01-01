@@ -20,8 +20,8 @@ import (
 	"github.com/oxia-db/oxia/common/proto"
 )
 
-// Status is the state of a data server, whether it is available, and when
-// either last changed.
+// Status is the state of a data server, whether it is available, and since
+// when.
 //
 // A Status isn't safe for concurrent use: one goroutine at a time changes it.
 // The controller changes a copy under its mu, then publishes it, and
@@ -33,9 +33,10 @@ type Status struct {
 	// available is whether the data server answered its health checks since
 	// its last handshake. It is never stored.
 	available bool
-	// lastTransitionTime is when the status last changed: zero until it
+	// lastTransitionTime is when the availability last changed: zero until it
 	// changes after the data server joined, as a data server that never
-	// failed doesn't need to prove that it's stable.
+	// failed doesn't need to prove that it's stable. A change of the stage of
+	// the lifecycle says nothing about that, and isn't timed.
 	lastTransitionTime time.Time
 	// epoch increments on every change of the availability, so that a probe
 	// observation (a SERVING answer or a failure) obtained before a concurrent
@@ -62,8 +63,8 @@ func (s Status) IsAvailable() bool {
 	return s.available
 }
 
-// GetLastTransitionTime returns when the status last changed, or zero if it
-// didn't change since the data server joined.
+// GetLastTransitionTime returns when the availability last changed, or zero if
+// it didn't change since the data server joined.
 func (s Status) GetLastTransitionTime() time.Time {
 	return s.lastTransitionTime
 }
@@ -71,9 +72,6 @@ func (s Status) GetLastTransitionTime() time.Time {
 // Advance moves the data server to another stage of its lifecycle, keeping the
 // observations of its availability in flight.
 func (s *Status) Advance(state proto.DataServerState) {
-	if s.epoch > 0 {
-		s.lastTransitionTime = time.Now()
-	}
 	s.state = state
 }
 

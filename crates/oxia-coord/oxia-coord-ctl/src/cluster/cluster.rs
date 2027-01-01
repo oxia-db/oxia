@@ -47,6 +47,9 @@ pub struct ClusterPeriods {
     /// The first wait before what failed is tried again: a read of the metadata, or a change of the
     /// configuration that isn't applied. The next ones grow up to a minute.
     pub retry: Duration,
+    /// How long a data server that was down has to be up before the rebalancing moves leaders back to it, as
+    /// Go's `StableTime`. One that fails its health checks under load gets that load back with them.
+    pub stable: Duration,
 }
 
 impl Default for ClusterPeriods {
@@ -55,6 +58,7 @@ impl Default for ClusterPeriods {
             shard: ShardPeriods::default(),
             health_check: HealthCheckPolicy::default(),
             retry: Duration::from_secs(1),
+            stable: Duration::from_secs(5 * 60),
         }
     }
 }

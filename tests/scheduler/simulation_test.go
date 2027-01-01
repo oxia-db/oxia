@@ -146,10 +146,10 @@ func newSimulation(t *testing.T, failureRate float64) *simulation {
 		defer s.mu.Unlock()
 		return &provider.Versioned[*proto.ClusterConfiguration]{Value: s.config}, nil
 	}, nil)
-	sched := coordscheduler.New(ctx, s, func(name string) bool {
+	sched := coordscheduler.New(ctx, s, func(name string) (bool, time.Time) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.dataServer(name) != nil
+		return s.dataServer(name) != nil, time.Time{}
 	}, nil)
 	var wg sync.WaitGroup
 	wg.Go(func() {

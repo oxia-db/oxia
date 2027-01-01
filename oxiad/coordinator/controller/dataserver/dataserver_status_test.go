@@ -61,3 +61,13 @@ func TestStatusSetAvailableKeepsState(t *testing.T) {
 	// A drain doesn't discard the observations of the availability in flight
 	assert.Equal(t, epoch+2, status.epoch)
 }
+
+// Only the availability tells whether a data server is stable: a change of the
+// stage of the lifecycle isn't timed.
+func TestStatusAdvanceKeepsTheTransitionTime(t *testing.T) {
+	status := NewStatus(proto.DataServerState_DATA_SERVER_STATE_RUNNING)
+	status.SetAvailable(true)
+
+	status.Advance(proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+	assert.True(t, status.GetLastTransitionTime().IsZero())
+}

@@ -333,6 +333,21 @@ func (c *runtime) RecomputeAssignments() {
 	c.computeNewAssignments()
 }
 
+// dataServerAvailability returns whether a data server is running, and since
+// when: zero for one that never failed. One without a controller, e.g. just
+// registered, isn't, nor is one that is DRAINED.
+func (c *runtime) dataServerAvailability(name string) (bool, time.Time) {
+	c.RLock()
+	defer c.RUnlock()
+	dataServerController, found := c.dataServerControllers[name]
+	if !found {
+		return false, time.Time{}
+	}
+	status := dataServerController.GetStatus()
+	return status.IsAvailable() && status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+		status.GetLastTransitionTime()
+}
+
 func (c *runtime) findDataServerFeatures(dataServers []*proto.DataServerIdentity) map[string][]proto.Feature {
 	c.RLock()
 	defer c.RUnlock()
@@ -714,16 +729,7 @@ func New(
 
 	// The scheduler starts once the controllers are in place, and before the
 	// action worker that reads its actions
-	c.scheduler = scheduler.New(c.ctx, c.metadata, func(name string) bool {
-		c.RLock()
-		defer c.RUnlock()
-		// A data server without a controller, e.g. just registered, isn't available
-		var status dataservercontroller.Status
-		if dataServerController, found := c.dataServerControllers[name]; found {
-			status = dataServerController.GetStatus()
-		}
-		return status.IsAvailable() && status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINED
-	}, c.rpc)
+	c.scheduler = scheduler.New(c.ctx, c.metadata, c.dataServerAvailability, c.rpc)
 	c.wg.Go(func() {
 		process.DoWithLabels(c.ctx, map[string]string{
 			"component": "coordinator-action-worker",
