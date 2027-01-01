@@ -243,7 +243,7 @@ func newCluster(t *testing.T) *cluster {
 	c := &cluster{t: t, dataServers: make(map[string]*dataserver.Server),
 		identities: make(map[string]*proto.DataServerIdentity)}
 	c.configProvider = mock.NewConfigProvider(t, &proto.ClusterConfiguration{
-		LoadBalancer: &proto.LoadBalancer{ScheduleInterval: "200ms"}})
+		LoadBalancer: &proto.LoadBalancer{ScheduleInterval: "200ms", QuarantineTime: "1s"}})
 	c.runtime = mock.NewCoordinator(t, c.configProvider)
 	t.Cleanup(func() {
 		assert.NoError(t, c.runtime.Close())

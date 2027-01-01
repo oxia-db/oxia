@@ -57,5 +57,5 @@ func Check(filters []Filter, s *stats.ClusterStats, op model.Candidate) error {
 // candidate and runs them on every candidate of a round.
 func Defaults() []Filter {
 	return []Filter{Frozen{}, Replicated{}, Membership{}, Target{}, Running{}, Stable{},
-		AntiAffinity{}, Splittable{}}
+		Transferable{}, AntiAffinity{}, Splittable{}}
 }
