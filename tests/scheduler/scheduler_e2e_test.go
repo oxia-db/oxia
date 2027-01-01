@@ -59,6 +59,8 @@ func TestScheduler(t *testing.T) {
 		{"drain a removed data server", testDrain},
 		{"replace a data server", testReplace},
 		{"confirm a drained data server", testConfirmDrained},
+		{"restore a draining data server", testRestoreDraining},
+		{"restore a data server in the middle of its drain", testRestoreMidDrain},
 		{"scale out with anti-affinity", testScaleOutWithAntiAffinity},
 		{"replication factors 1 to 3", testReplicationFactors},
 		{"scale out at scale", testScaleOutAtScale},
@@ -160,6 +162,65 @@ func testConfirmDrained(t *testing.T) {
 	c.addDataServers("ds-3")
 	c.waitBalanced()
 	require.Contains(t, c.ensembleMembers(), "ds-3")
+}
+
+// A data server removed from the configuration, and put back before the end of
+// its drain, is a member again: it keeps its replicas, and takes new ones.
+func testRestoreDraining(t *testing.T) {
+	t.Helper()
+	c := newCluster(t)
+	c.addDataServers("ds-0", "ds-1", "ds-2")
+	c.createNamespace(&proto.Namespace{Name: "ns-a", InitialShardCount: 6, ReplicationFactor: 3})
+	c.waitBalanced()
+	waitState := func(expected proto.DataServerState) {
+		require.Eventually(t, func() bool {
+			state, _ := c.dataServerState("ds-2")
+			return state == expected
+		}, balanceTimeout, balanceTick)
+	}
+	// The other two can't take its replicas, so the drain doesn't end
+	putBack := c.removeFromConfiguration("ds-2")
+	waitState(proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+
+	putBack()
+	waitState(proto.DataServerState_DATA_SERVER_STATE_RUNNING)
+	c.createNamespace(&proto.Namespace{Name: "ns-b", InitialShardCount: 4, ReplicationFactor: 3})
+	c.waitBalanced("ns-a", "ns-b")
+}
+
+// A data server put back in the middle of its drain takes again replicas that
+// it had given away, while its old copies of them wait for their deletion: no
+// acknowledged write is lost.
+func testRestoreMidDrain(t *testing.T) {
+	t.Helper()
+	c := newCluster(t)
+	c.addDataServers("ds-0", "ds-1", "ds-2", "ds-3")
+	c.createNamespace(&proto.Namespace{Name: "ns-a", InitialShardCount: 24, ReplicationFactor: 3})
+	c.waitBalanced()
+	replicas := func() int {
+		count := 0
+		for _, shard := range c.status().GetNamespaces()["ns-a"].GetShards() {
+			if slices.ContainsFunc(shard.GetEnsemble(), func(member *proto.DataServerIdentity) bool {
+				return member.GetNameOrDefault() == "ds-3"
+			}) {
+				count++
+			}
+		}
+		return count
+	}
+	before := replicas()
+	writers := c.startWriters("ds-0", "ns-a")
+
+	putBack := c.removeFromConfiguration("ds-3")
+	require.Eventually(t, func() bool { return replicas() <= before/2 }, balanceTimeout, time.Millisecond)
+	putBack()
+	require.Positive(t, replicas(), "the drain ended before the data server was back")
+
+	c.waitBalanced()
+	require.Equal(t, before, replicas())
+	writers.stopAndVerify()
+	state, _ := c.dataServerState("ds-3")
+	require.Equal(t, proto.DataServerState_DATA_SERVER_STATE_RUNNING, state)
 }
 
 func testScaleOutWithAntiAffinity(t *testing.T) {
@@ -279,6 +340,22 @@ func (c *cluster) removeDataServer(name string) {
 	c.t.Helper()
 	_, err := c.runtime.Metadata().DeleteDataServer(name)
 	require.NoError(c.t, err)
+}
+
+// removeFromConfiguration removes a data server as an edit of the configuration
+// does, without the checks of the admin API, and returns the edit that puts it
+// back.
+func (c *cluster) removeFromConfiguration(name string) (putBack func()) {
+	c.t.Helper()
+	config, err := c.runtime.Metadata().GetConfig()
+	require.NoError(c.t, err)
+	before := gproto.CloneOf(config.UnsafeBorrow())
+	removed := gproto.CloneOf(before)
+	removed.Servers = slices.DeleteFunc(removed.Servers, func(server *proto.DataServerIdentity) bool {
+		return server.GetNameOrDefault() == name
+	})
+	mock.PutConfig(c.t, c.configProvider, removed)
+	return func() { mock.PutConfig(c.t, c.configProvider, before) }
 }
 
 // stopDataServer shuts a data server down.

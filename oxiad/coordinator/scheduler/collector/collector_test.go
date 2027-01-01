@@ -157,6 +157,32 @@ func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *test
 	assert.Equal(t, labels, s.DataServers["removed"].GetMetadata())
 }
 
+// A data server that left stays removed while its stored status says so, also
+// when the configuration has its name again: it is drained, and takes nothing.
+func TestCollectorCollectKeepsADrainingDataServerOfTheConfigurationRemoved(t *testing.T) {
+	stored := func(state proto.DataServerState) commonobject.Borrowed[*proto.DataServerStatus] {
+		return commonobject.Borrow(&proto.DataServerStatus{State: state})
+	}
+	metadata := &fakeMetadata{
+		dataServers: map[string]commonobject.Borrowed[*proto.DataServer]{
+			"new": commonobject.Borrow(&proto.DataServer{}), "running": commonobject.Borrow(&proto.DataServer{}),
+			"draining": commonobject.Borrow(&proto.DataServer{}), "drained": commonobject.Borrow(&proto.DataServer{}),
+		},
+		dataServerStatuses: map[string]commonobject.Borrowed[*proto.DataServerStatus]{
+			"running":  stored(proto.DataServerState_DATA_SERVER_STATE_RUNNING),
+			"draining": stored(proto.DataServerState_DATA_SERVER_STATE_DRAINING),
+			"drained":  stored(proto.DataServerState_DATA_SERVER_STATE_DRAINED),
+		},
+	}
+
+	s, err := New(t.Context(), metadata, func(string) (bool, time.Time) { return true, time.Time{} }, nil).Collect(time.Now())
+
+	require.NoError(t, err)
+	for name, removed := range map[string]bool{"new": false, "running": false, "draining": true, "drained": true} {
+		assert.Equal(t, removed, s.DataServers[name].Removed, name)
+	}
+}
+
 func TestCollectorCollectReturnsAFailedRead(t *testing.T) {
 	for name, metadata := range map[string]*fakeMetadata{
 		"data servers":         {listDataServerErr: errors.New("unavailable")},

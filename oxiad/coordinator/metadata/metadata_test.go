@@ -954,6 +954,54 @@ func TestMetadataPatchDataServerStatusCreatesMissingStatus(t *testing.T) {
 	require.Equal(t, commonproto.DataServerState_DATA_SERVER_STATE_RUNNING, statuses["s1"].UnsafeBorrow().GetState())
 }
 
+// A data server that left takes no shard, also when the configuration has its
+// name again: a namespace that needs it is refused, not accepted and never
+// placed.
+func TestMetadataReplicationFactorCountsTheDataServersThatTakeShards(t *testing.T) {
+	metadata := newTestMetadata(t, newStatusProvider(), newStoredConfigProvider(t, nil), "")
+	require.NoError(t, metadata.CreateDataServer(&commonproto.DataServer{Identity: &commonproto.DataServerIdentity{
+		Name: gproto.String("s3"), Public: "s3:6648", Internal: "s3:6649"}}))
+	setState := func(state commonproto.DataServerState) {
+		require.NoError(t, metadata.PatchDataServerStatus("s3", func(status *commonproto.DataServerStatus) (bool, error) {
+			status.State = state
+			return true, nil
+		}))
+	}
+	namespace := func(name string, replicationFactor uint32) *commonproto.Namespace {
+		return &commonproto.Namespace{Name: name, InitialShardCount: 1, ReplicationFactor: replicationFactor}
+	}
+
+	for _, state := range []commonproto.DataServerState{
+		commonproto.DataServerState_DATA_SERVER_STATE_DRAINING,
+		commonproto.DataServerState_DATA_SERVER_STATE_DRAINED,
+	} {
+		setState(state)
+		require.ErrorIs(t, metadata.CreateNamespace(namespace("a", 3)), errs.ErrFailedPrecondition)
+	}
+	require.NoError(t, metadata.CreateNamespace(namespace("a", 2)))
+	_, err := metadata.PatchNamespace(namespace("a", 3))
+	require.ErrorIs(t, err, errs.ErrFailedPrecondition)
+
+	setState(commonproto.DataServerState_DATA_SERVER_STATE_RUNNING)
+	_, err = metadata.PatchNamespace(namespace("a", 3))
+	require.NoError(t, err)
+	require.NoError(t, metadata.CreateNamespace(namespace("b", 3)))
+}
+
+// A status that can't be read fails the check of the replication factor.
+func TestMetadataCreateNamespaceReturnsTheStatusError(t *testing.T) {
+	loadErr := errors.New("status unavailable")
+	metadata := newTestMetadata(t, fakeProvider[*commonproto.ClusterStatus]{
+		Provider: newStatusProvider(),
+		load: func() (*provider.Versioned[*commonproto.ClusterStatus], error) {
+			return nil, loadErr
+		},
+	}, newStoredConfigProvider(t, nil), "")
+
+	require.ErrorIs(t, metadata.CreateNamespace(&commonproto.Namespace{Name: "a", InitialShardCount: 1,
+		ReplicationFactor: 1}), loadErr)
+}
+
 // The name of a data server that is draining or drained can't be used by
 // another one, until the drained one is deleted.
 func TestMetadataCreateDataServerRejectsNameOfLeftDataServer(t *testing.T) {

@@ -202,6 +202,18 @@ func (c *runtime) DeleteDataServer(name string) {
 	nc.Drain()
 }
 
+func (c *runtime) RestoreDataServer(name string, dataServer *proto.DataServer) (bool, error) {
+	c.RLock()
+	nc, exists := c.dataServerControllers[name]
+	c.RUnlock()
+	// The replicas are where the data server drains from: one at another
+	// address doesn't have them
+	if !exists || nc.GetDataServer().UnsafeBorrow().GetIdentity().GetInternal() != dataServer.GetIdentity().GetInternal() {
+		return false, nil
+	}
+	return nc.CancelDrain()
+}
+
 func (c *runtime) DrainedDataServer(name string) error {
 	if _, configured, err := c.metadata.GetDataServer(name); err != nil {
 		return err
@@ -670,9 +682,10 @@ func New(
 		stored := storedStatus.GetState()
 		dataServer := &proto.DataServer{Identity: node, Metadata: storedStatus.GetMetadata()}
 		// A draining data server keeps the addresses that it drains from, and
-		// its stored metadata, also when the configuration has its name again
+		// its stored metadata, also when the configuration has its name again.
+		// They are unknown once no shard references it: nothing is left there
 		if configured, found := config.UnsafeBorrow().GetDataServer(node.GetNameOrDefault()); found &&
-			stored != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
+			(stored != proto.DataServerState_DATA_SERVER_STATE_DRAINING || node.GetInternal() == "") {
 			dataServer = configured
 		}
 		nc := dataservercontroller.NewController(

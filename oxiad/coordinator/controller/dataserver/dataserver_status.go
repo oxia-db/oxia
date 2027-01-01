@@ -69,8 +69,8 @@ func (s Status) GetLastTransitionTime() time.Time {
 	return s.lastTransitionTime
 }
 
-// Advance moves the data server to the DRAINING or DRAINED stage of its
-// lifecycle, keeping the observations of its availability in flight.
+// Advance moves the data server to another stage of its lifecycle, keeping the
+// observations of its availability in flight.
 func (s *Status) Advance(state proto.DataServerState) {
 	s.state = state
 }

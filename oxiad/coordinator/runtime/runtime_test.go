@@ -370,6 +370,55 @@ func TestRuntimeCreateDataServerRejectsMissingIdentity(t *testing.T) {
 	assert.Empty(t, c.dataServerControllers)
 }
 
+// Only a data server that is back at the internal address that it drains from
+// has the replicas: another one under its name, or an unknown one, is refused.
+func TestRuntimeRestoreDataServer(t *testing.T) {
+	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))
+	draining := newFakeDataServerController(proto.DataServerState_DATA_SERVER_STATE_DRAINING)
+	draining.identity = &proto.DataServerIdentity{Name: new("s1"), Public: "s1:9091", Internal: "s1:8191"}
+	c.dataServerControllers["s1"] = draining
+
+	for name, dataServer := range map[string]*proto.DataServerIdentity{
+		"s1": {Name: new("s1"), Public: "s1:9091", Internal: "other:8191"},
+		"s2": {Name: new("s2"), Public: "s2:9091", Internal: "s2:8191"},
+	} {
+		restored, err := c.RestoreDataServer(name, &proto.DataServer{Identity: dataServer})
+		require.NoError(t, err)
+		assert.False(t, restored, name)
+	}
+	assert.Zero(t, draining.cancels.Load())
+
+	restored, err := c.RestoreDataServer("s1", &proto.DataServer{Identity: &proto.DataServerIdentity{
+		Name: new("s1"), Public: "s1-new:9091", Internal: "s1:8191"}})
+	require.NoError(t, err)
+	assert.True(t, restored)
+	assert.EqualValues(t, 1, draining.cancels.Load())
+}
+
+// The addresses that a data server drains from are unknown after a restart
+// once no shard references it. Nothing is left there, so it takes the ones of
+// the configuration that has it again, and can be restored.
+func TestRuntimeNewRestoresADrainingDataServerWithoutShards(t *testing.T) {
+	server := &proto.DataServerIdentity{Name: new("s1"), Public: "s1:9091", Internal: "s1:8191"}
+	metadata := newTestMetadata(t, &proto.ClusterConfiguration{Servers: []*proto.DataServerIdentity{server}})
+	require.NoError(t, metadata.CreateNamespaceStatus("ns", &proto.NamespaceStatus{Shards: map[int64]*proto.ShardMetadata{
+		// Not caught up: it holds back the end of the drain
+		0: {Status: proto.ShardStatusDeleting}, 1: {Status: proto.ShardStatusSteadyState},
+	}}))
+	require.NoError(t, metadata.PatchDataServerStatus("s1", func(status *proto.DataServerStatus) (bool, error) {
+		status.State = proto.DataServerState_DATA_SERVER_STATE_DRAINING
+		return true, nil
+	}))
+	r, err := New(t.Context(), metadata, func(string) rpc.ControllerRPCProvider { return rpctest.NewRpcProvider() })
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, r.Close()) })
+
+	restored, err := r.RestoreDataServer("s1", &proto.DataServer{Identity: server})
+	require.NoError(t, err)
+	assert.True(t, restored)
+	assert.Contains(t, r.ListLiveDataServer(), "s1")
+}
+
 // A data server that has a controller, also a draining one, keeps it.
 func TestRuntimeCreateDataServerKeepsExistingController(t *testing.T) {
 	c := newNamespaceTestRuntime(t, newTestMetadata(t, &proto.ClusterConfiguration{}))
@@ -1640,14 +1689,21 @@ type fakeDataServerController struct {
 	closeHook func()
 	closes    atomic.Int64
 	drains    atomic.Int64
+	cancels   atomic.Int64
+	identity  *proto.DataServerIdentity
+}
+
+func (c *fakeDataServerController) CancelDrain() (bool, error) {
+	c.cancels.Add(1)
+	return true, nil
 }
 
 func newFakeDataServerController(state proto.DataServerState) *fakeDataServerController {
 	return &fakeDataServerController{status: dataservercontroller.NewStatus(state)}
 }
 
-func (*fakeDataServerController) GetDataServer() commonobject.Borrowed[*proto.DataServer] {
-	return commonobject.Borrow(&proto.DataServer{})
+func (c *fakeDataServerController) GetDataServer() commonobject.Borrowed[*proto.DataServer] {
+	return commonobject.Borrow(&proto.DataServer{Identity: c.identity})
 }
 
 func (c *fakeDataServerController) GetStatus() dataservercontroller.Status {

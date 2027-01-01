@@ -26,6 +26,7 @@ import (
 
 	"github.com/oxia-db/oxia/common/metric"
 	"github.com/oxia-db/oxia/common/proto"
+	"github.com/oxia-db/oxia/oxiad/common/dataserver"
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model"
@@ -125,6 +126,13 @@ func (c *Collector) Collect(now time.Time) (*stats.ClusterStats, error) {
 		return nil, err
 	}
 	s := stats.New(dataServers, namespaces, statuses)
+	// One that left stays removed when the configuration has its name again,
+	// e.g. at another address: it goes on draining, and takes nothing
+	for name, status := range dataServerStatuses {
+		if dataServer, found := s.DataServers[name]; found && dataserver.IsRemoved(status.UnsafeBorrow().GetState()) {
+			dataServer.Removed = true
+		}
+	}
 	for name, dataServer := range s.DataServers {
 		running, since := c.availability(name)
 		dataServer.Down = !running
