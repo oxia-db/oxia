@@ -142,13 +142,14 @@ async fn test_factory_meter_provider_exports_roble_metrics() {
 #[compio::test]
 async fn test_factory_new_kv_rejects_empty_namespace() {
     simulate(async |factory, fs| {
+        let ops = fs.ops();
         let err = factory
             .new_kv("", 1, Some(Encoder::Natural))
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "namespace must not be empty");
         // Before anything was created
-        assert_eq!(fs.ops(), 0);
+        assert_eq!(fs.ops(), ops);
     })
     .await;
 }
@@ -156,6 +157,7 @@ async fn test_factory_new_kv_rejects_empty_namespace() {
 #[compio::test]
 async fn test_factory_rejects_invalid_namespace() {
     simulate(async |factory, fs| {
+        let ops = fs.ops();
         let err = factory
             .new_kv("../escaped-ns", 7, Some(Encoder::Hierarchical))
             .await
@@ -169,7 +171,7 @@ async fn test_factory_rejects_invalid_namespace() {
             err.to_string().contains("invalid path traversal sequence"),
             "{err}"
         );
-        assert_eq!(fs.ops(), 0);
+        assert_eq!(fs.ops(), ops);
     })
     .await;
 }

@@ -101,6 +101,11 @@ impl<F: Fs> Factory<F> {
         conversion.check_convert_db(encoder).await?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
+        // roble makes the name of the store's directory durable, but not that of the namespace's,
+        // which holds it: a power loss would take the namespace, with its stores. Also if it was
+        // there already, as whoever made it may have died before this
+        let synced = self.env.fs.sync_dir(&self.config.data_dir).await;
+        synced.map_err(failed)?;
         let mut options = Options::new().create_if_missing(true);
         if let Some(provider) = &self.config.meter_provider {
             // The labels of Go's `metric.LabelsForShard`

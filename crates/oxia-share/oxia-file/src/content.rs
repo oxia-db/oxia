@@ -58,6 +58,9 @@ async fn read_all<D: Disk>(disk: &D) -> roble::Result<Vec<u8>> {
 /// always `.name.tmp`, beside it, where Go's has a random suffix
 /// (`os.CreateTemp`). So a write truncates what one that a crash cut left.
 ///
+/// It doesn't make the name of a directory that it creates durable, nor does Go: a
+/// power loss can take the directory, with the file.
+///
 /// # Errors
 ///
 /// The first error, where Go joins those of the close and of the removal to it. A

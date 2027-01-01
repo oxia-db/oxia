@@ -72,9 +72,9 @@ impl<F: Fs> WriteBatch<'_, F> {
         self.written(deleted)
     }
 
-    /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
-    /// encodes below `upper`: roble refuses the other ranges, which Pebble
-    /// takes as nothing to delete (`docs/rust/2-architecture.md` §5).
+    /// Deletes the keys from `lower` up to `upper`: none, unless `lower`
+    /// encodes below `upper`. The batch holds such a range too, as Pebble's
+    /// does, and its checksum counts it.
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);

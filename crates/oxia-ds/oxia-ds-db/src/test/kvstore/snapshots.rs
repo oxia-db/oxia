@@ -23,7 +23,7 @@ use super::super::*;
 use super::dir_fs::{DirFs, Stop};
 use super::fixtures::*;
 use crate::kvstore::Comparison::Equal;
-use crate::kvstore::formats::{make_db_backup_path, rename_durably};
+use crate::kvstore::formats::{holds_files, make_db_backup_path, rename_durably};
 use crate::{DbError, Factory, FactoryConfig};
 
 /// A snapshot of a store replaces the store of another, as Go's
@@ -181,7 +181,7 @@ async fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
         fs.crash();
         let new = holds_snapshot(&restart()).await;
         assert_eq!(log_goes, new, "{found:?}, {stop:?} at {n}");
-        assert!(fs.list(&backup).await.unwrap().is_empty());
+        assert!(!holds_files(&fs, &backup).await.unwrap());
         fs.crash();
         assert!(!finish_install(&restart()).await, "{found:?} at {n}");
         let still_new = holds_snapshot(&restart()).await;
@@ -310,7 +310,7 @@ async fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
         let factory = cold(&factory);
         assert!(!finish_install(&factory).await);
         assert!(holds_snapshot(&factory).await);
-        assert!(fs.list(&backup).await.unwrap().is_empty());
+        assert!(!holds_files(&fs, &backup).await.unwrap());
         fs.crash();
         assert!(holds_snapshot(&cold(&factory)).await);
     })
@@ -580,7 +580,7 @@ async fn test_snapshot_loader_fails_on_filesystem_errors() {
             assert_eq!(step.is_some(), fs.ops() >= end, "{step:?} at {n}");
             fs.stop_failing();
             loader.close().await.unwrap();
-            assert!(fs.list(staged).await.unwrap().is_empty(), "{n}");
+            assert!(!holds_files(&fs, staged).await.unwrap(), "{n}");
             step
         })
         .await;
