@@ -29,10 +29,7 @@ use crate::error::ShardError;
 use crate::state::leader::quorum::{MAX_UNAPPLIED_WRITES, Proposal, ProposalWriter};
 use crate::state::leader::tests::fixtures::leader_of;
 use crate::tests::files::close_files;
-use crate::{
-    Leadership, NewFollower, Observer, Role, ShardControl, ShardLifecycle, ShardReplication,
-    ShardWriter,
-};
+use crate::{Leadership, NewFollower, Observer, Role, ShardControl, ShardLifecycle, ShardWriter};
 use oxia_ds_db::tests::{CapturedLogs, poll_now, put, puts};
 use oxia_ds_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
@@ -409,7 +406,7 @@ async fn the_log_of_a_term_that_ends_has_the_writes_in_flight() {
                     assert_eq!((head.term, head.offset), (1, 2));
                 }
                 _ => {
-                    assert_eq!(lc.truncate(1, 2).await.unwrap(), 2);
+                    assert_eq!(lc.truncate_after(1, 2).await.unwrap(), 2);
                 }
             }
             assert_ne!(lc.settled_role().await, Role::Leader, "{change}");

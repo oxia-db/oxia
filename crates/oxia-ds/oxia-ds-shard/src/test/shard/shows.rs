@@ -18,7 +18,7 @@ use oxia_ds_db::INVALID_OFFSET;
 
 use crate::director::tests::{Env, simulate};
 use crate::shard::*;
-use crate::{NewFollower, ShardControl, ShardReplication};
+use crate::{NewFollower, ShardControl};
 
 /// A shard whose files aren't open has no member here.
 #[compio::test]
@@ -47,7 +47,7 @@ async fn a_state_refuses_the_calls_that_it_does_not_take() {
                 sd.new_term(Some(1), None).await.unwrap();
             }
             if expected == Role::Follower {
-                sd.truncate(1, INVALID_OFFSET).await.unwrap();
+                sd.truncate_after(1, INVALID_OFFSET).await.unwrap();
             }
             let state = sd.current().unwrap();
             assert_eq!(state.role(), expected);

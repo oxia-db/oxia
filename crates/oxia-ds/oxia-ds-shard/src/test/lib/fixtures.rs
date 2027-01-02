@@ -21,7 +21,7 @@ use futures_util::future::LocalBoxFuture;
 use futures_util::stream::LocalBoxStream;
 use futures_util::{Stream, TryStreamExt, stream};
 use oxia_async::{CancellationToken, Tasks};
-use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
+use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
@@ -34,6 +34,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::log::tests::entry_id;
 use crate::transport::ReplicationProvider;
 use crate::{DirectorConfig, LeaderCount, Leadership, Shard, ShardLifecycle};
 use crate::{
@@ -205,6 +206,13 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             ShardError::TermInvalid { current, .. } => Ok(current),
             error => Err(error),
         }
+    }
+
+    /// Has the leader of `term` truncate the log after `offset`, whatever the terms of its entries. Returns
+    /// the offset of the last one left.
+    pub async fn truncate_after(&self, term: i64, offset: i64) -> Result<i64, ShardError> {
+        let last = self.truncate(term, entry_id(INVALID_TERM, offset)).await?;
+        Ok(last.offset)
     }
 
     pub async fn settled_role(&self) -> Role {

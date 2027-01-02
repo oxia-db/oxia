@@ -29,6 +29,9 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
     /// The last entry that `member` has in common with the leader: its log, which ended
     /// at `head`, ends there, once it is truncated if it diverges after it, which it waits for as
     /// long as `ctx` lasts. [`INVALID_OFFSET`] when only a snapshot brings the member up to date.
+    ///
+    /// The member truncates its log until the leader has its last entry: each time it drops that one at
+    /// least, and none that the leader has. A Go server does it once, by the offset alone.
     pub(super) async fn agree(
         &self,
         ctx: &CancellationToken,
@@ -51,6 +54,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             follower_commit_offset = ?commit_offset,
             "Needs truncation?"
         );
+        // One that heard of no committed entry can still have some
+        let commit_offset = commit_offset.filter(|offset| *offset != INVALID_OFFSET);
         let leader_head_offset = log.durable_offset();
         if let Some(commit_offset) = commit_offset
             && commit_offset > leader_head_offset
@@ -126,7 +131,22 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         {
             return Ok(needs_snapshot());
         }
-        self.truncate(ctx, member, target_shard, last_common).await
+        // Never past the end of its log, which it refuses
+        let is_past_end = last_common.offset > head.offset;
+        last_common.offset = last_common.offset.min(head.offset);
+        let truncated = self.truncate(ctx, member, target_shard, last_common);
+        let last = truncated.await?;
+        // Its server goes by the offset alone, as Go's, and answers with the term of the leader
+        let by_offset = last.term == self.term;
+        if by_offset && !is_past_end {
+            return Ok(last.offset);
+        }
+        if by_offset || last.offset >= head.offset {
+            let head_offset = head.offset;
+            return Err(ShardError::FollowerDiverged { head_offset });
+        }
+        // The leader may not have this one either. It is before `head`, so this ends
+        Box::pin(self.agree(ctx, member, target_shard, &last, commit_offset)).await
     }
 
     async fn truncate(
@@ -135,7 +155,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         member: &str,
         target_shard: i64,
         head: EntryId,
-    ) -> Result<i64, ShardError> {
+    ) -> Result<EntryId, ShardError> {
         let shard = &self.shard;
         let request = TruncateRequest {
             namespace: shard.namespace.as_bytes().to_vec(),
@@ -149,7 +169,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
         let truncated = ctx.run_until_cancelled(truncated);
         let truncated = self.ctx().run_until_cancelled(truncated).await;
         let head = truncated.flatten().ok_or(ShardError::Cancelled)??;
-        let head = head.head_entry_id;
+        let head = head.head_entry_id.into_option().unwrap_or_default();
         tracing::info!(
             namespace = shard.namespace,
             shard = shard.id,
@@ -159,7 +179,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
             follower_head_offset = head.offset,
             "Truncated follower"
         );
-        Ok(head.offset)
+        Ok(head)
     }
 
     /// Whether the entries of the log bring up to date a member whose database holds the
@@ -189,7 +209,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Quorum<F, R> {
 /// # Errors
 ///
 /// Those of [`Log::entry_id`].
-async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryId, ShardError> {
+pub(in crate::state) async fn highest_entry_of_term(
+    log: &Log,
+    term: i64,
+) -> Result<EntryId, ShardError> {
     let (first, last) = (log.first_offset(), log.last_offset());
     if last == INVALID_OFFSET {
         return log.entry_id(INVALID_OFFSET).await;

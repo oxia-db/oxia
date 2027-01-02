@@ -16,6 +16,7 @@
 //! [`ShardReplication`]. What a leader here sends to the other members is in [`crate::transport`].
 
 use oxia_async::Promise;
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -27,11 +28,11 @@ use crate::{Shard, ShardLifecycle, ShardReplication, SplitRange};
 /// They change the shard as the calls of the coordinator do, and are tracked as those. A snapshot loads
 /// beside them, and has the control only as it takes its place.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Shard<F, R> {
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError> {
         let truncated = self.inner.tasks.track(async {
             let _control = self.inner.control.lock().await;
             let state = self.state(None).await?;
-            let (next, truncated) = state.truncate(term, head_offset).await?;
+            let (next, truncated) = state.truncate(term, head).await?;
             self.change_state(next);
             truncated
         });

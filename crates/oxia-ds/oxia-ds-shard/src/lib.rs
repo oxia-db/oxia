@@ -58,6 +58,7 @@ use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 use tokio::sync::MutexGuard;
@@ -394,19 +395,23 @@ pub trait ShardControl: ShardRole {
 ///
 /// Nor does whoever calls it drop a call that it has begun, as those of [`ShardControl`].
 pub trait ShardReplication {
-    /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's `Truncate`,
-    /// and makes the fenced shard a follower. Returns the offset of the last entry left. A leader
-    /// of the term steps down first.
+    /// Truncates the log for the leader of `term`, to `head`: its last entry that isn't of a later term
+    /// than the last one here. The shard drops the entries after that offset, as in Go's `Truncate`, and
+    /// also those of a later term than `head`, if that has a term. The leader has none of them. Returns
+    /// the last entry left, or, if none is, the offset of the last one in the database, without a term. A
+    /// leader of the term steps down first.
+    ///
+    /// The fenced shard becomes a follower, unless the entry left is of an earlier term than `head`: the
+    /// leader may have another one there, and then truncates the shard again.
     ///
     /// # Errors
     ///
     /// - [`ShardError::StreamAlreadyOpen`]: a replication stream is open.
     /// - [`ShardError::RoleInvalid`]: the shard isn't fenced.
     /// - [`ShardError::TermInvalid`]: the term isn't the shard's.
-    /// - [`ShardError::TruncateBelowCommitOffset`]: the head is before the entries applied to the
-    ///   database.
-    /// - [`ShardError::ChangeFailed`]: the log failed.
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError>;
+    /// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries applied to the database.
+    /// - [`ShardError::ChangeFailed`]: the log failed, or ends before `head`.
+    async fn truncate(&self, term: i64, head: EntryId) -> Result<EntryId, ShardError>;
 
     /// Serves the replication stream of the leader of the shard in `term`, as Go's `AppendEntries`: the shard
     /// appends the entries that the leader sends, and acks them once durable, until the stream ends. It returns
@@ -566,8 +571,11 @@ pub(crate) trait ShardLifecycle<F: Fs + 'static, R: ReplicationProvider + 'stati
     async fn get_status(&self) -> Result<ShardStatus, ShardError>;
 
     /// As [`ShardReplication::truncate`].
-    async fn truncate(&self, term: i64, head_offset: i64)
-    -> Result<Changed<F, R, i64>, ShardError>;
+    async fn truncate(
+        &self,
+        term: i64,
+        head: EntryId,
+    ) -> Result<Changed<F, R, EntryId>, ShardError>;
 
     /// As [`ShardReplication::append_entries`].
     async fn append_entries(

@@ -26,6 +26,7 @@ use oxia_ds_shard::{
     FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardControl, ShardDirector,
     ShardReader, ShardReplication, ShardRole, ShardSession, ShardStatus, ShardWriter, SplitRange,
 };
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::sim::SimFs;
 
@@ -153,7 +154,7 @@ impl ShardControl for FakeShard {
 }
 
 impl ShardReplication for FakeShard {
-    async fn truncate(&self, _: i64, _: i64) -> Result<i64, ShardError> {
+    async fn truncate(&self, _: i64, _: EntryId) -> Result<EntryId, ShardError> {
         unimplemented!()
     }
 

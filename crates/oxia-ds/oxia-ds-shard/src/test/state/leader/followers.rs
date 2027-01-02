@@ -598,17 +598,21 @@ async fn add_follower_with_features(
 
 /// Makes the followers answer a truncation with the head `(term, offset)`.
 fn truncate_to(replication_provider: &FakeReplicationProvider, term: i64, offset: i64) {
-    *replication_provider.truncate.borrow_mut() = Box::new(move |_, _| {
-        let head = EntryId {
-            term,
-            offset,
-            ..EntryId::default()
-        };
-        Ok(TruncateResponse {
-            head_entry_id: head.into(),
-            ..TruncateResponse::default()
-        })
-    });
+    *replication_provider.truncate.borrow_mut() =
+        Box::new(move |_, _| Ok(truncated_to(term, offset)));
+}
+
+/// The answer of a follower whose last entry is that of `term` and `offset`.
+pub(super) fn truncated_to(term: i64, offset: i64) -> TruncateResponse {
+    let head = EntryId {
+        term,
+        offset,
+        ..EntryId::default()
+    };
+    TruncateResponse {
+        head_entry_id: head.into(),
+        ..TruncateResponse::default()
+    }
 }
 
 /// The followers of [`leader_with_followers`], in no order.
@@ -707,7 +711,7 @@ async fn a_call_whose_caller_is_gone_does_not_wait_for_its_turn() {
         // The next one has its turn after the first alone, which doesn't join
         *env.replication_provider.truncate.borrow_mut() = Box::new(|follower, _| match follower {
             "f2" => Err(GrpcStatus::unavailable("it is gone")),
-            _ => Ok(TruncateResponse::default()),
+            _ => Ok(truncated_to(INVALID_TERM, INVALID_OFFSET)),
         });
         env.replication_provider.answer_truncates();
         next.await.unwrap();

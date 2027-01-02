@@ -30,7 +30,7 @@ use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::transport::{GrpcReplicationProvider, ReplicationProvider};
 use crate::{
     Director, DirectorConfig, LeaderCount, Leadership, NewTermConfig, Shard, ShardControl,
-    ShardDirector, ShardReplication,
+    ShardDirector,
 };
 use oxia_stream::LocalClient;
 
@@ -44,7 +44,7 @@ pub const INVALID_NAMESPACE: &str = "../invalid";
 /// Has `sd` follow the leader of term 1, with an entry in its log.
 pub(crate) async fn follow_with_entry(sd: &Sd) {
     sd.new_term(Some(1), None).await.unwrap();
-    sd.truncate(1, INVALID_OFFSET).await.unwrap();
+    sd.truncate_after(1, INVALID_OFFSET).await.unwrap();
     let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
         let sd = sd.clone();

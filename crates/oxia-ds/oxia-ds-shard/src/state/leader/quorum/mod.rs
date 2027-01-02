@@ -41,6 +41,7 @@ mod sender;
 mod settling;
 mod votes;
 
+pub(in crate::state) use self::agree::highest_entry_of_term;
 use self::majority::majority;
 pub use self::members::{FollowerHead, NewFollower, Observer};
 pub(crate) use self::promise::Committed;

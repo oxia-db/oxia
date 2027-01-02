@@ -22,7 +22,7 @@ use oxia_ds_db::tests::{poll_now, put, puts};
 
 use super::*;
 use crate::director::tests::{Env, NAMESPACE, Sd, lead, simulate};
-use crate::{Leadership, Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{Leadership, Role, ShardControl, ShardDirector};
 
 /// `n` writes of a record each.
 fn writes(n: usize) -> impl Stream<Item = Result<WriteRequest, ShardError>> {
@@ -195,7 +195,7 @@ async fn it_takes_the_writes_up_to_the_limit() {
         assert_eq!(head().await, last);
 
         sd.new_term(Some(2), None).await.unwrap();
-        sd.truncate(2, last).await.unwrap();
+        sd.truncate_after(2, last).await.unwrap();
         let ended = stream.next().await;
         let role = Role::Leader;
         assert!(

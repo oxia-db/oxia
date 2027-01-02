@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_ds_db::{DatabaseReader, DbReader, feature};
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{EntryId, Feature};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 use tokio::sync::{Mutex, MutexGuard};
@@ -250,11 +250,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for
     async fn truncate(
         &self,
         term: i64,
-        head_offset: i64,
-    ) -> Result<Changed<F, R, i64>, ShardError> {
+        head: EntryId,
+    ) -> Result<Changed<F, R, EntryId>, ShardError> {
         check_term(term, self.term)?;
         let storage = self.close().await?;
-        Ok(truncate(&self.shard, storage, None, head_offset).await)
+        Ok(truncate(&self.shard, storage, None, &head).await)
     }
 
     async fn append_entries(

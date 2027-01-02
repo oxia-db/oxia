@@ -142,6 +142,17 @@ pub enum ShardError {
         /// The head offset of the leader.
         leader_head_offset: i64,
     },
+    /// A follower keeps its last entry, which the leader doesn't have, as its server truncates by the
+    /// offset alone, like Go's.
+    #[error(
+        "the follower keeps its last entry, which the leader doesn't have. follower-head-offset: \
+         {head_offset}: {}",
+        ProtocolError::ResourceConflict
+    )]
+    FollowerDiverged {
+        /// The offset of the last entry of the follower.
+        head_offset: i64,
+    },
     /// The replication factor has no room for another follower.
     #[error("all followers are already attached")]
     AllFollowersAttached,
@@ -320,6 +331,7 @@ impl ShardError {
             | ShardError::EnsembleFeaturesMissing { .. }
             | ShardError::FollowerFeaturesMissing { .. } => ProtocolError::UnsupportedFeatures,
             ShardError::FollowerAhead { .. }
+            | ShardError::FollowerDiverged { .. }
             | ShardError::TruncateBelowCommitOffset { .. }
             | ShardError::SnapshotOutdated { .. }
             | ShardError::StreamAlreadyOpen => ProtocolError::ResourceConflict,

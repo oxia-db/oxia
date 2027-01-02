@@ -293,7 +293,7 @@ async fn test_public_rpc_server_a_read_goes_on_across_a_change_of_role() {
         let mut replies = vec![next_reply(&mut stream).await.unwrap().unwrap()];
 
         led.new_term(Some(2), None).await.unwrap();
-        led.truncate(2, 0).await.unwrap();
+        led.truncate_after(2, 0).await.unwrap();
         assert_eq!(env.director.get(SHARD).unwrap().role(), Role::Follower);
         while let Some(reply) = next_reply(&mut stream).await {
             replies.push(reply.unwrap());

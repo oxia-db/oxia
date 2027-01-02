@@ -92,7 +92,7 @@ async fn the_calls_that_wait_for_files_that_do_not_open_try_again() {
         env.fs.fail_at(1);
         let mut leading = pin!(lc.lead(become_leader_request(1, 1, &[])));
         assert!(poll_now(leading.as_mut()).is_pending());
-        let truncating = called(&lc, async |lc| lc.truncate(1, 0).await);
+        let truncating = called(&lc, async |lc| lc.truncate_after(1, 0).await);
         let err = leading.await.unwrap_err();
         assert!(err.to_string().contains("simulated failure"), "{err}");
         let err = truncating.await.unwrap_err();
@@ -119,7 +119,7 @@ async fn a_change_that_is_refused_does_not_interrupt_the_clients() {
                     0 => new_term(&lc, 1).await.map(drop),
                     1 => new_term(&lc, 2).await.map(drop),
                     2 => become_leader(&lc, 2, 1, &[]).await,
-                    3 => lc.truncate(1, 0).await.map(drop),
+                    3 => lc.truncate_after(1, 0).await.map(drop),
                     4 => freeze(&lc, 1, true).await.map(drop),
                     5 => {
                         lc.remove_observer(&CancellationToken::new(), 3, "observer", 1)
@@ -343,7 +343,7 @@ async fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
             lc.open(None).await.map(drop),
             lc.new_term(Some(1), None).await.map(drop),
             lc.lead(become_leader_request(1, 1, &[])).await,
-            lc.truncate(1, 0).await.map(drop),
+            lc.truncate_after(1, 0).await.map(drop),
             replicated,
             installed.map(drop),
             lc.delete(1).await,
@@ -480,7 +480,7 @@ async fn a_truncation_whose_leader_is_gone_cuts_nothing_under_a_stream() {
         let (_leader, requests, replies) = LocalClient::open(1);
         let mut streaming = pin!(lc.append_until_end(2, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
-        drop(called(&lc, async |lc| lc.truncate(2, 0).await));
+        drop(called(&lc, async |lc| lc.truncate_after(2, 0).await));
         commit(&env);
         electing.await.unwrap().unwrap();
 

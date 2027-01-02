@@ -24,7 +24,7 @@ use oxia_rt::yield_now;
 use crate::director::tests::{INVALID_NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
 use crate::tests::called;
-use crate::{Role, ShardControl, ShardDirector, ShardReplication};
+use crate::{Role, ShardControl, ShardDirector};
 
 #[compio::test]
 async fn test_shards_director_delete_shard_leader() {
@@ -130,7 +130,7 @@ async fn the_calls_that_wait_for_a_deletion_are_refused() {
         let reading = sd.db().await.unwrap();
         let mut deleting = called(&sd, async |sd| sd.delete(1).await);
         let mut fencing = called(&sd, async |sd| sd.new_term(Some(2), None).await);
-        let mut truncating = called(&sd, async |sd| sd.truncate(1, 0).await);
+        let mut truncating = called(&sd, async |sd| sd.truncate_after(1, 0).await);
         assert!(poll_now(&mut deleting).is_pending());
         // It is under way
         yield_now().await;

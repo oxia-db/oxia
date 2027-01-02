@@ -25,8 +25,8 @@ use super::fixtures::{ASSIGNED, NAMESPACE, Sd, lead, simulate};
 use crate::ShardReader;
 use crate::error::ShardError;
 use crate::{
-    INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardReplication, ShardRole,
-    ShardSession, ShardWriter,
+    INVALID_OFFSET, Leadership, Role, ShardControl, ShardDirector, ShardRole, ShardSession,
+    ShardWriter,
 };
 
 /// The slot runs a shard once: it stays as its calls left it.
@@ -122,7 +122,7 @@ async fn test_shard_director_get_checks_the_role() {
         };
         shard.lead(leadership).await.unwrap();
         assert_eq!(director.get(1).unwrap().role(), Role::Leader);
-        shard.truncate(1, INVALID_OFFSET).await.unwrap();
+        shard.truncate_after(1, INVALID_OFFSET).await.unwrap();
         check(Role::Follower).await;
 
         // A closed one is here for the late calls

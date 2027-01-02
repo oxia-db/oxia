@@ -73,12 +73,12 @@ async fn test_shards_director_get_or_create_follower() {
         sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
 
         // Should fail if the term is wrong
-        let err = sd.truncate(1, 0).await.unwrap_err();
+        let err = sd.truncate_after(1, 0).await.unwrap_err();
         assert!(matches!(err, ShardError::TermInvalid { .. }), "{err}");
         assert_eq!(sd.settled_role().await, Role::Leader);
 
         // Will step down if the term is correct
-        assert_eq!(sd.truncate(2, 0).await.unwrap(), 0);
+        assert_eq!(sd.truncate_after(2, 0).await.unwrap(), 0);
         assert_eq!(
             (sd.settled_role().await, sd.term().await),
             (Role::Follower, 2)
@@ -178,7 +178,7 @@ async fn it_counts_the_shards_that_lead() {
         let deleted = lead(&env, 2, 1, None).await;
         assert_eq!(director.leaders(), 2);
 
-        sd.truncate(4, INVALID_OFFSET).await.unwrap();
+        sd.truncate_after(4, INVALID_OFFSET).await.unwrap();
         assert_eq!(director.leaders(), 1);
         lead_again(&sd, 4).await.unwrap();
         assert_eq!(director.leaders(), 2);
@@ -277,7 +277,7 @@ async fn it_ends_the_streams_of_the_clients_with_the_term() {
 
             let mut led = streams(&sd);
             assert_wait(&mut led);
-            sd.truncate(2, INVALID_OFFSET).await.unwrap();
+            sd.truncate_after(2, INVALID_OFFSET).await.unwrap();
             assert_ended(led);
             for refused in streams(&sd) {
                 let err = refused.await.unwrap_err();
@@ -336,7 +336,7 @@ async fn an_ended_stream_gives_nothing_that_was_left() {
         sd.write_and_wait(puts(vec![sequential])).await.unwrap();
 
         sd.new_term(Some(2), None).await.unwrap();
-        sd.truncate(2, 3).await.unwrap();
+        sd.truncate_after(2, 3).await.unwrap();
         for _ in 0..2 {
             let ended = notifications.next().await;
             assert!(matches!(ended, Err(ShardError::Closed)), "{ended:?}");
@@ -357,7 +357,7 @@ async fn it_ends_the_reads_of_the_clients_before_it_closes_its_database() {
             // Nothing runs it
             let mut read = sd.list(&ListRequestView::default()).await.unwrap();
             sd.new_term(Some(2), None).await.unwrap();
-            sd.truncate(2, INVALID_OFFSET).await.unwrap();
+            sd.truncate_after(2, INVALID_OFFSET).await.unwrap();
             let err = sd.reading().await.unwrap_err();
             let role = Role::Follower;
             assert!(

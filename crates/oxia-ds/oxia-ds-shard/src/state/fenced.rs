@@ -152,11 +152,11 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for
     async fn truncate(
         &self,
         term: i64,
-        head_offset: i64,
-    ) -> Result<Changed<F, R, i64>, ShardError> {
+        head: EntryId,
+    ) -> Result<Changed<F, R, EntryId>, ShardError> {
         check_term(term, self.term)?;
         let storage = self.close().await?;
-        Ok(truncate(&self.shard, storage, None, head_offset).await)
+        Ok(truncate(&self.shard, storage, None, &head).await)
     }
 
     /// The first entry of the stream makes it a follower for the others.

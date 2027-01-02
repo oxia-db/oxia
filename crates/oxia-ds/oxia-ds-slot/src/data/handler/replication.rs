@@ -63,7 +63,9 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
     /// The shard, which the server opens if no call did, truncates its log to the head of the leader:
-    /// even if the leader gives up on the call, as the service is shielded.
+    /// even if the leader gives up on the call, as the service is shielded. It answers with the last entry
+    /// left, for the leader to check that it has that one too, where Go's answers with the offset and the
+    /// term of the leader.
     async fn truncate(
         &self,
         request: Request<RequestView<TruncateRequest>>,
@@ -74,17 +76,16 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
         tracing::info!(%namespace, shard, term, "Received Truncate request");
         let truncated = async {
             let follower = self.director.get_or_create(shard, &namespace)?;
-            let head_offset = request.head_entry_id.offset;
-            follower.truncate(term, head_offset).await
+            let head = EntryId {
+                term: request.head_entry_id.term,
+                offset: request.head_entry_id.offset,
+                ..EntryId::default()
+            };
+            follower.truncate(term, head).await
         };
-        let offset = truncated.await.inspect_err(|error| {
+        let head_entry_id = truncated.await.inspect_err(|error| {
             tracing::warn!(shard, term, %error, "Truncate failed");
         })?;
-        let head_entry_id = EntryId {
-            term,
-            offset,
-            ..EntryId::default()
-        };
         let response = TruncateResponse {
             head_entry_id: head_entry_id.into(),
             ..TruncateResponse::default()

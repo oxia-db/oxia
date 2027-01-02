@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise};
 use oxia_ds_db::{Database, DatabaseReader};
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -179,8 +180,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for
     async fn truncate(
         &self,
         term: i64,
-        head_offset: i64,
-    ) -> Result<Changed<F, R, i64>, ShardError> {
+        head: EntryId,
+    ) -> Result<Changed<F, R, EntryId>, ShardError> {
         if self.is_streaming() {
             return Err(ShardError::StreamAlreadyOpen);
         }
@@ -191,7 +192,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for
         check_term(term, self.term)?;
         let storage = self.close().await?;
         let split = self.split.clone();
-        Ok(truncate(&self.shard, storage, split, head_offset).await)
+        Ok(truncate(&self.shard, storage, split, &head).await)
     }
 
     /// The stream takes the place of the one before, which ends first. One that names no range keeps the one

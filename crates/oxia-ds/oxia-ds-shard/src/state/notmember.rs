@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use oxia_async::Promise;
 use oxia_ds_db::INVALID_TERM;
+use oxia_proto::replication::EntryId;
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
@@ -92,7 +93,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for
         Ok(ShardStatus::of_member(self.role(), INVALID_TERM, log))
     }
 
-    async fn truncate(&self, _: i64, _: i64) -> Result<Changed<F, R, i64>, ShardError> {
+    async fn truncate(&self, _: i64, _: EntryId) -> Result<Changed<F, R, EntryId>, ShardError> {
         let role = Role::NotMember;
         Err(ShardError::RoleInvalid { role })
     }

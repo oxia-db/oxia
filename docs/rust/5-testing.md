@@ -288,6 +288,7 @@ the real compio. It appears in no test of theirs.
   | A leader crashes, whose followers have committed entries left to apply | The next leader applies them before it serves: its clients miss no write and no session | `tests/races.rs` |
   | A follower's acks are held back, with a long backlog | The leader reads the acks while it sends, and goes on once the connection died | `tests/races.rs` |
   | The connection to a follower breaks while its disk holds the entries | The follower serves the leader's next stream once they are durable, and catches up | `tests/races.rs` |
+  | Two servers lead in turn and reach nobody, up to two times each. Then one of them leads with the third one, and the other one comes back | The election ends, no acknowledged write is lost, and the members hold the same records | `tests/led_in_vain.rs` |
   | Clients write while a leader is fenced and its appends fail | A write that heard `NotLeader` is never read, and in no member's log | `tests/fault_wal_io.rs` |
   | Leaders crash while clients create, close and leave their sessions, and go away in the middle of a call | The shard has the sessions that are kept alive, with their records, and nothing of the others | `tests/sessions.rs` |
   | A shard splits while clients write to it, and the split starts over | The child has the records of its range, all of them and no other one | `tests/split.rs` |
