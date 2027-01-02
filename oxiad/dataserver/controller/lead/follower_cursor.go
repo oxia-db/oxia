@@ -78,6 +78,11 @@ type followerCursor struct {
 	ackOffset   atomic.Int64
 	namespace   string
 	shardId     int64
+	// needsSnapshot tells that the follower can't tail the wal until it
+	// installs a snapshot, even if the wal has every entry: it isn't a member
+	// of the shard, or a snapshot has to replace its entries. Once the cursor
+	// is started, only the goroutine of run accesses it.
+	needsSnapshot bool
 
 	backoff  backoff.BackOff
 	closed   atomic.Bool
@@ -113,7 +118,8 @@ func NewFollowerCursor( //nolint:revive
 	walObject wal.Wal,
 	db database.DB,
 	ackOffset int64,
-	advertiseCommit bool) (FollowerCursor, error) {
+	advertiseCommit bool,
+	needsSnapshot bool) (FollowerCursor, error) {
 	labels := map[string]any{
 		"namespace": namespace,
 		"shard":     shardId,
@@ -130,6 +136,7 @@ func NewFollowerCursor( //nolint:revive
 		namespace:               namespace,
 		shardId:                 shardId,
 		advertiseCommit:         advertiseCommit,
+		needsSnapshot:           needsSnapshot,
 
 		log: slog.With(
 			slog.String("component", "follower-cursor"),
@@ -267,6 +274,14 @@ func (fc *followerCursor) shouldSendSnapshot() bool {
 	ackOffset := fc.ackOffset.Load()
 	walFirstOffset := fc.wal.FirstOffset()
 
+	if fc.needsSnapshot {
+		fc.log.Info(
+			"Sending snapshot to a follower that can't tail the log",
+			slog.Int64("leader-commit-offset", fc.ackTracker.CommitOffset()),
+		)
+		return true
+	}
+
 	if ackOffset == wal.InvalidOffset && fc.ackTracker.CommitOffset() >= 0 {
 		if walFirstOffset == 0 && !fc.observer {
 			// The WAL still contains the full history: bring the follower up to
@@ -320,10 +335,12 @@ func (fc *followerCursor) run() {
 	_ = backoff.RetryNotify(fc.runOnce, fc.backoff,
 		func(err error, duration time.Duration) {
 			// If the follower reported that it's not a member (e.g. after a
-			// data clean-up and restart), reset the ack offset so that
-			// shouldSendSnapshot() will send a full snapshot on the next retry.
+			// data clean-up and restart), send it a full snapshot on the next
+			// retry: it rejects the entries until it has the term, which the
+			// snapshot holds.
 			if errors.Is(err, constant.ErrNodeIsNotMember) {
 				fc.log.Warn("Follower reported not-member status, resetting ack offset to trigger snapshot")
+				fc.needsSnapshot = true
 				fc.ackOffset.Store(wal.InvalidOffset)
 				fc.lastPushed.Store(wal.InvalidOffset)
 			}
@@ -473,6 +490,7 @@ func (fc *followerCursor) sendSnapshot() error {
 		slog.Int64("follower-ack-offset", response.AckOffset),
 	)
 	fc.ackOffset.Store(response.AckOffset)
+	fc.needsSnapshot = false
 	fc.snapshotsCompletedCounter.Inc()
 	return nil
 }

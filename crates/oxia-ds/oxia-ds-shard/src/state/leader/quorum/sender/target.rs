@@ -28,6 +28,9 @@ pub(in crate::state::leader::quorum) enum Target {
         /// Whether it gets the advances of the commit offset once it has every
         /// entry, as the term pins `FEATURE_COMMIT_ADVERTISEMENT`.
         advertise_commit: bool,
+        /// Whether it holds entries that only a snapshot takes away: it gets one before
+        /// any entry, though the log has them all.
+        needs_snapshot: bool,
     },
     /// A member of another shard that observes this one, such as a split child. It
     /// always gets the advances of the commit offset. One that holds no entry is seeded
@@ -41,6 +44,14 @@ pub(in crate::state::leader::quorum) enum Target {
 impl Target {
     pub(in crate::state::leader::quorum) fn is_observer(&self) -> bool {
         matches!(self, Target::Observer { .. })
+    }
+
+    /// Whether the member gets a snapshot, whatever the log has.
+    pub(super) fn needs_snapshot(&self) -> bool {
+        match self {
+            Target::Follower { needs_snapshot, .. } => *needs_snapshot,
+            Target::Observer { .. } => false,
+        }
     }
 }
 

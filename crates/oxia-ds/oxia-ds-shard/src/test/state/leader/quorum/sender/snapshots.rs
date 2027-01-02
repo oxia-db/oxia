@@ -112,6 +112,30 @@ async fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
     .await;
 }
 
+/// Not in the Go tests.
+#[compio::test]
+async fn test_follower_cursor_sends_the_needed_snapshot_before_any_entry() {
+    simulate(async |mut env| {
+        env.append_entries(2).await;
+        let votes = env.votes(3, 1, 0);
+
+        let fc = env.follower_needing_snapshot(&votes);
+        env.next_snapshot().await;
+        let failure = Status::new(Code::Unavailable, "unavailable");
+        env.provider.respond_snapshot(Err(failure));
+        // Sent again rather than the entries, though the log has them all
+        env.next_snapshot().await;
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: 0,
+            ..SnapshotResponse::default()
+        }));
+        assert_eq!(env.next_append().await.entry.offset, 1);
+        assert_eq!(env.provider.snapshots.borrow().len(), 2);
+        fc.close().await;
+    })
+    .await;
+}
+
 #[compio::test]
 async fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
