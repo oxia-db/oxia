@@ -33,6 +33,10 @@ type ShardSplitEventListener interface {
 	SplitComplete(parentShard int64, leftChild int64, rightChild int64)
 
 	SplitAborted(parentShard int64, leftChild int64, rightChild int64)
+
+	// SplitDeleted is called when a split ends because its namespace was
+	// deleted. The shard controllers delete the parent and the children.
+	SplitDeleted(parentShard int64)
 }
 
 type ShardAssignmentsProvider interface {

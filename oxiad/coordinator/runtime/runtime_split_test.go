@@ -23,6 +23,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -815,4 +816,82 @@ func TestRuntimeNamespaceConfigForSplitDefaultsRemovedNamespace(t *testing.T) {
 	}
 	_, err = r.namespaceConfigForSplit(constant.DefaultNamespace)
 	assert.ErrorIs(t, err, readErr)
+}
+
+// The children of a split hold data on their data servers: deleting the
+// namespace deletes them from there too, once the split controller is done.
+func TestRuntimeDeleteNamespaceDuringSplitDeletesChildren(t *testing.T) {
+	r, metadata := newInitiateSplitTestRuntime(t)
+	rpcProvider := r.rpc.(*rpctest.RpcProvider)
+	t.Cleanup(func() {
+		r.Lock()
+		controllers := maps.Clone(r.shardControllers)
+		r.Unlock()
+		for _, sc := range controllers {
+			assert.NoError(t, sc.Close())
+		}
+	})
+	loads := map[int64]*atomic.Int32{splitLeftChild: {}, splitRightChild: {}}
+	metadata.getShardStatus = func(namespace string, shard int64) (
+		commonobject.Borrowed[*proto.ShardMetadata], bool, error) {
+		shardMeta, exists, err := metadata.Metadata.GetShardStatus(namespace, shard)
+		if count, isChild := loads[shard]; isChild {
+			count.Add(1)
+		}
+		return shardMeta, exists, err
+	}
+	ensemble := func(shard int64) []*proto.DataServerIdentity {
+		shardMeta, _, err := metadata.Metadata.GetShardStatus(constant.DefaultNamespace, shard)
+		require.NoError(t, err)
+		return shardMeta.UnsafeBorrow().GetEnsemble()
+	}
+
+	rpcProvider.GetNode(splitPs1).GetStatusResponse(splitParentTerm, proto.ServingStatus_LEADER, 105, 105)
+	rpcProvider.GetNode(splitPs2).GetStatusResponse(splitParentTerm, proto.ServingStatus_FOLLOWER, 105, 105)
+	rpcProvider.GetNode(splitPs3).GetStatusResponse(splitParentTerm, proto.ServingStatus_FOLLOWER, 105, 105)
+	parentMeta, _, err := metadata.GetShardStatus(constant.DefaultNamespace, splitParentShard)
+	require.NoError(t, err)
+	r.Lock()
+	r.shardControllers[splitParentShard] = shardcontroller.NewController(constant.DefaultNamespace, splitParentShard,
+		&proto.Namespace{Name: constant.DefaultNamespace, ReplicationFactor: 3}, parentMeta.UnsafeBorrow(), r.metadata,
+		r.findDataServerFeatures, r, r.rpc, shardcontroller.DefaultPeriodicTasksInterval)
+	r.Unlock()
+	leftChild, rightChild, err := r.InitiateSplit(constant.DefaultNamespace, splitParentShard, nil)
+	require.NoError(t, err)
+	leftEnsemble, rightEnsemble := ensemble(leftChild), ensemble(rightChild)
+
+	// The split controller loads the left child once, then waits for its data
+	// servers. The other loads are the ones of the children's shard controllers:
+	// they started before the deletion, and wait for the split
+	require.Eventually(t, func() bool {
+		return len(rpcProvider.GetNode(leftEnsemble[0]).NewTermRequests) > 0 &&
+			loads[leftChild].Load() >= 2 && loads[rightChild].Load() >= 1
+	}, 10*time.Second, 10*time.Millisecond, "the split did not start")
+
+	for _, server := range slices.Concat(ensemble(splitParentShard), leftEnsemble, rightEnsemble) {
+		rpcProvider.GetNode(server).DeleteShardResponse(nil)
+	}
+	r.DeleteNamespace(constant.DefaultNamespace)
+	for _, server := range leftEnsemble {
+		rpcProvider.GetNode(server).NewTermResponse(0, 0, errors.New("node down"))
+	}
+
+	require.Eventually(t, func() bool {
+		r.RLock()
+		defer r.RUnlock()
+		return len(r.shardControllers) == 0 && len(r.splitControllers) == 0
+	}, 10*time.Second, 10*time.Millisecond, "the shards of the split were not deleted")
+	for _, shard := range []int64{splitParentShard, leftChild, rightChild} {
+		_, exists, err := metadata.GetShardStatus(constant.DefaultNamespace, shard)
+		require.NoError(t, err)
+		assert.False(t, exists, "shard %d", shard)
+	}
+	// The failed fence may have reached the left child's data servers, which
+	// then refuse a deletion in an older term
+	for _, server := range leftEnsemble {
+		rpcProvider.GetNode(server).ExpectDeleteShardRequest(t, leftChild, splitParentTerm)
+	}
+	for _, server := range rightEnsemble {
+		rpcProvider.GetNode(server).ExpectDeleteShardRequest(t, rightChild, 0)
+	}
 }
