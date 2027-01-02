@@ -60,11 +60,6 @@ const WITHOUT_MEMBER: Duration = Duration::from_secs(60);
 /// How long the coordinator may take to connect again to a data server that started again.
 const RECONNECTS: Duration = Duration::from_secs(10);
 
-/// How long the data servers may take with the deletions that are under way. One that dies in the middle of one can't
-/// delete the shard any more, as only a part of its files is left (oxia#2552): none is killed there until that is
-/// repaired.
-const DELETIONS: Duration = Duration::from_secs(1);
-
 /// Where a split is held.
 #[derive(Clone, Copy, Debug)]
 enum Point {
@@ -421,7 +416,8 @@ fn test_coordinator_dies_in_a_split() {
             // Now and then with the machine of the leader of the parent
             let with_leader = chance(0.3);
             if with_leader && matches!(point, Point::Emptied) {
-                oxia_rt::sleep(DELETIONS).await;
+                // In the middle of the deletions that are under way, or after them
+                sleep_up_to(Duration::from_millis(20)).await;
             }
             coordinators.kill(held.coordinator);
             if with_leader {
@@ -482,7 +478,8 @@ fn test_data_server_dies_in_a_split() {
                 (held.leader + 1 + below(2) as usize) % cluster.len()
             };
             if matches!(point, Point::Emptied) {
-                oxia_rt::sleep(DELETIONS).await;
+                // In the middle of the deletions that are under way, or after them
+                sleep_up_to(Duration::from_millis(20)).await;
             }
             cluster.kill(down);
             // The coordinator may hear of it first

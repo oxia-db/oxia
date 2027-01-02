@@ -654,16 +654,28 @@ async fn test_create_marker_fails_when_path_is_under_file() {
 #[compio::test]
 async fn test_check_convert_db_refuses_legacy_encoding() {
     simulate(async |factory, fs| {
-        let dir = factory.dir(NAMESPACE, 0);
-        fs.mkdir_all(&dir).await.unwrap();
-        fs.create(&dir.join("000001.sst")).await.unwrap();
-        for key_sorting in [None, Some(Encoder::Natural)] {
-            let err = factory.new_kv(NAMESPACE, 0, key_sorting).await.unwrap_err();
-            assert!(matches!(err, DbError::LegacyEncoding { .. }), "{err}");
-            assert!(
-                err.to_string().contains("has no key encoding marker"),
-                "{err}"
-            );
+        // Any of them beside the files that a deletion can leave
+        let held = [
+            "000001.sst",
+            "000002.log",
+            "CURRENT",
+            "marker.manifest.000001.MANIFEST-000001",
+        ];
+        for (shard, name) in (0..).zip(held) {
+            let dir = factory.dir(NAMESPACE, shard);
+            fs.mkdir_all(&dir).await.unwrap();
+            for name in [name, "LOCK", "MANIFEST-000001"] {
+                fs.create(&dir.join(name)).await.unwrap();
+            }
+            for key_sorting in [None, Some(Encoder::Natural)] {
+                let opened = factory.new_kv(NAMESPACE, shard, key_sorting).await;
+                let err = opened.unwrap_err();
+                assert!(matches!(err, DbError::LegacyEncoding { .. }), "{err}");
+                assert!(
+                    err.to_string().contains("has no key encoding marker"),
+                    "{err}"
+                );
+            }
         }
     })
     .await;

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of a store whose creation stops at any moment: at a failure, as the process dies, or as the machine
-//! crashes. Not in the Go tests.
+//! The tests of a store whose creation, or deletion, stops at any moment: at a failure, as the process dies, or as the
+//! machine crashes. Not in the Go tests.
 
 use oxia_key::compare::Encoder;
 use roble::Fs;
@@ -23,14 +23,26 @@ use super::fixtures::*;
 use crate::DbError;
 use crate::kvstore::formats::MARKER_FILE_NAME;
 
+/// What an open can ask for.
+const SORTINGS: [Option<Encoder>; 3] = [None, Some(Encoder::Natural), Some(Encoder::Hierarchical)];
+
 /// oxia#2631: a server that stops as it makes the store of a shard makes it at its next start, wherever it was, also if
-/// that asks for another key sorting, or for none.
+/// that asks for another key sorting, or for none. Also over what a deletion that stopped left.
 #[compio::test]
 async fn test_store_whose_creation_stopped_is_made_again() {
-    let sortings = [None, Some(Encoder::Natural), Some(Encoder::Hierarchical)];
-    for (stop, sorting) in Stop::ALL.map(|stop| sortings.map(|to| (stop, to))).concat() {
+    let cases = Stop::ALL.map(|stop| SORTINGS.map(|to| [(stop, to, false), (stop, to, true)]));
+    for (stop, sorting, was_deleted) in cases.concat().concat() {
         for n in 1.. {
             let reached = simulate_on(DirFs::default(), async |factory, fs| {
+                if was_deleted {
+                    let kv = new_kv(&factory, Encoder::Natural).await;
+                    kv.delete().await.unwrap();
+                    let dir = factory.dir(NAMESPACE, 1);
+                    for left in ["LOCK", "MANIFEST-000009"] {
+                        fs.create(&dir.join(left)).await.unwrap();
+                    }
+                    fs.sync_dir(&dir).await.unwrap();
+                }
                 let making = async {
                     let made = factory.new_kv(NAMESPACE, 1, Some(Encoder::Natural));
                     made.await?.close().await
@@ -60,6 +72,32 @@ async fn test_store_whose_creation_stopped_is_made_again() {
     }
 }
 
+/// oxia#2552: a server that stops as it deletes the store of a shard deletes it at its next start, wherever it was. As
+/// `DeleteShard` does, it opens the store first, with its key sorting, another one, or none.
+#[compio::test]
+async fn test_store_whose_deletion_stopped_is_deleted_again() {
+    for (stop, sorting) in Stop::ALL.map(|stop| SORTINGS.map(|to| (stop, to))).concat() {
+        for n in 1.. {
+            let reached = simulate_on(DirFs::default(), async |factory, fs| {
+                let kv = new_kv(&factory, Encoder::Natural).await;
+                put_keys(&kv, 1).await;
+                kv.flush().await.unwrap();
+                let (reached, _) = stop.at(n, &fs, kv.delete()).await;
+                let factory = cold(&factory);
+                let kv = factory.new_kv(NAMESPACE, 1, sorting).await;
+                let kv = kv.unwrap_or_else(|error| panic!("{stop:?} at {n}, {sorting:?}: {error}"));
+                kv.delete().await.unwrap();
+                let left = fs.list(&factory.dir(NAMESPACE, 1)).await.unwrap();
+                assert!(left.is_empty(), "{stop:?} at {n}, {sorting:?}: {left:?}");
+                reached
+            });
+            if !reached.await {
+                break;
+            }
+        }
+    }
+}
+
 /// A store that lost the marker of its MANIFEST isn't one whose creation stopped: it held records, which the member
 /// may have acknowledged. It is refused, whatever key sorting is asked for, and stays as it was, with its marker.
 #[compio::test]
@@ -75,7 +113,7 @@ async fn test_store_without_the_marker_of_its_manifest_is_refused() {
             }
         }
         let left = files_in(&fs, &dir).await;
-        for key_sorting in [None, Some(Encoder::Natural), Some(Encoder::Hierarchical)] {
+        for key_sorting in SORTINGS {
             let opened = cold(&factory).new_kv(NAMESPACE, 1, key_sorting).await;
             let error = opened.unwrap_err().to_string();
             assert!(error.contains("will not create a database"), "{error}");

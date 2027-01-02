@@ -168,6 +168,13 @@ impl<'a, F: Fs> DbConversion<'a, F> {
             .await
             .map_err(self.failed("failed to read the marker"))?
         else {
+            // The next store takes the place of one whose deletion stopped
+            if holds_no_store(fs, self.db_path)
+                .await
+                .map_err(self.failed("failed to look for the store"))?
+            {
+                return Ok(());
+            }
             return Err(DbError::LegacyEncoding {
                 dir: self.db_path.to_path_buf(),
             });
@@ -353,8 +360,8 @@ async fn copy_data<F: Fs>(
 /// The key encoding of the store in `dir`, as Go's `getKeyEncoder`:
 /// `key_sorting`, or else the one that its marker names, and the hierarchical
 /// one without a marker, as the stores before the markers have, or if the marker
-/// is empty, and alone: its creation stopped before it named one. That of a
-/// store that holds something names no encoding.
+/// is empty beside [no store](holds_no_store): the creation stopped before it
+/// named one.
 pub(super) async fn key_encoder<F: Fs>(
     fs: &F,
     dir: &Path,
@@ -370,7 +377,7 @@ pub(super) async fn key_encoder<F: Fs>(
     let Some(name) = read_marker(fs, dir).await.map_err(failed)? else {
         return Ok(Encoder::Hierarchical);
     };
-    if name.is_empty() && fs.list(dir).await.map_err(failed)?.len() == 1 {
+    if name.is_empty() && holds_no_store(fs, dir).await.map_err(failed)? {
         return Ok(Encoder::Hierarchical);
     }
     Encoder::from_name(&name).map_err(|_| DbError::UnknownKeyEncoding {
@@ -413,6 +420,17 @@ pub(super) async fn holds_files<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool
     }
 }
 
+/// Whether `dir` holds no more, beside our marker, than what a deletion that
+/// stopped can leave without it: roble removes the `LOCK` last, and just before
+/// it the MANIFEST that no marker of its own names any more.
+async fn holds_no_store<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
+    let entries = fs.list(dir).await?;
+    Ok(entries.iter().all(|entry| {
+        let name = entry.name.to_string_lossy();
+        name == MARKER_FILE_NAME || name == "LOCK" || name.starts_with("MANIFEST-")
+    }))
+}
+
 /// Marks the store in `dir` with `encoder`, unless its marker already names
 /// it.
 pub(super) async fn create_marker<F: Fs>(
@@ -436,9 +454,7 @@ pub(super) async fn create_marker<F: Fs>(
     };
     let closed = disk.close().await;
     synced?;
-    closed?;
-    // Its name too, before roble makes the store: a store without a marker is refused
-    fs.sync_dir(dir).await
+    closed
 }
 
 #[cfg(any(test, feature = "test-util"))]

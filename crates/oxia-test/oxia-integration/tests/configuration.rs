@@ -38,11 +38,6 @@ const KEYS: usize = 4;
 /// How many points a seed takes: each costs seconds, and the seeds together take them all.
 const ROUNDS: usize = 2;
 
-/// How long the data servers may take with the deletions that are under way. One that dies in the middle of one can't
-/// delete the shard any more, as only a part of its files is left (oxia#2552): none is killed there until that is
-/// repaired.
-const DELETIONS: Duration = Duration::from_secs(1);
-
 /// The namespaces that come and go together.
 const NAMESPACES: [&str; 2] = ["left", "right"];
 
@@ -173,7 +168,8 @@ async fn delete_namespaces(losses: &[Loss]) -> Vec<String> {
             lease = coordinators.leases();
             let down = chance(0.5).then(|| below(cluster.len() as u64) as usize);
             if let Some(down) = down {
-                oxia_rt::sleep(DELETIONS).await;
+                // In the middle of the deletions that are under way, or after them
+                sleep_up_to(Duration::from_millis(20)).await;
                 cluster.kill(down);
             }
             let loss = losses[below(losses.len() as u64) as usize];
