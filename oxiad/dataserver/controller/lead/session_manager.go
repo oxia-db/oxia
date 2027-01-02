@@ -557,6 +557,11 @@ func (*sessionManagerUpdateOperationCallbackS) OnDeleteWithEntry(batch kvstore.W
 		return nil
 	}
 	sessionKey := key
+	// A shadow key names the record it shadows, and it is an internal key,
+	// which a client can write: only the records of this session go with it,
+	// and a session key that holds no id has none
+	session, sessionErr := KeyToId(sessionKey)
+	ownership := features.IsFeatureEnabled(proto.Feature_FEATURE_EPHEMERAL_SESSION_OWNERSHIP)
 	// Read "index"
 	start, end := shadowKeysRange(sessionKey, features)
 	it, err := batch.KeyRangeScan(start, end)
@@ -578,10 +583,11 @@ func (*sessionManagerUpdateOperationCallbackS) OnDeleteWithEntry(batch kvstore.W
 		if err != nil {
 			return err
 		}
-		if unescapedEphemeralKey != "" {
-			if err := deleteEphemeralKey(batch, notification, unescapedEphemeralKey, features); err != nil {
-				return err
-			}
+		if unescapedEphemeralKey == "" || (ownership && sessionErr != nil) {
+			continue
+		}
+		if err := deleteEphemeralKey(batch, notification, session, unescapedEphemeralKey, features); err != nil {
+			return err
 		}
 	}
 	// The iteration also stops when a read fails
@@ -591,18 +597,27 @@ func (*sessionManagerUpdateOperationCallbackS) OnDeleteWithEntry(batch kvstore.W
 	return nil
 }
 
-// deleteEphemeralKey deletes an ephemeral key of a session that ends.
-func deleteEphemeralKey(batch kvstore.WriteBatch, notification *database.Notifications, key string,
+// deleteEphemeralKey deletes an ephemeral key of a session that ends. With
+// FEATURE_EPHEMERAL_SESSION_OWNERSHIP it deletes the record only when the
+// record is of that session, as a new leader does for the records whose
+// session is gone.
+func deleteEphemeralKey(batch kvstore.WriteBatch, notification *database.Notifications, session SessionId, key string,
 	features feature.Checker) error {
 	indexCleanup := features.IsFeatureEnabled(proto.Feature_FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
+	ownership := features.IsFeatureEnabled(proto.Feature_FEATURE_EPHEMERAL_SESSION_OWNERSHIP)
 	var se *proto.StorageEntry
-	if indexCleanup || notification.NeedsDeletedRecord() {
+	if indexCleanup || ownership || notification.NeedsDeletedRecord() {
 		// The entry of the key goes with it: read it first
 		var err error
 		if se, err = database.GetStorageEntryMetadata(batch, key); err != nil && !errors.Is(err, errs.ErrDBKeyNotFound) {
 			return err
 		}
 		defer se.ReturnToVTPool()
+	}
+	if ownership && (se == nil || se.SessionId == nil || SessionId(*se.SessionId) != session) {
+		// The record is of another session, or of none: only its shadow key,
+		// which a client can write, said that it was ephemeral
+		return nil
 	}
 	if indexCleanup && se != nil {
 		// delete the ephemeral key secondary indexes, listed in its entry
