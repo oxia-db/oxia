@@ -215,7 +215,7 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # The store of a shard's database (D1), with its metrics, which a store records
 # only when its factory is given a meter provider. From 0.4.0, whose batches take
 # a range deletion that ends before its start, as Pebble's do.
-roble = { version = "0.4.0", default-features = false, features = ["opentelemetry"] }
+roble = { version = "0.4.1", default-features = false, features = ["opentelemetry"] }
 # The limit of a process's open files, which the servers raise and tests lower, and the
 # signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
