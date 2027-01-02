@@ -168,11 +168,14 @@ impl<'a, F: Fs> DbConversion<'a, F> {
             .await
             .map_err(self.failed("failed to read the marker"))?
         else {
-            // The next store takes the place of one whose deletion stopped
-            if holds_no_store(fs, self.db_path)
-                .await
-                .map_err(self.failed("failed to look for the store"))?
-            {
+            // A deletion that stopped can leave these, which are no store: roble removes the
+            // `LOCK` last, and just before it the MANIFEST that no marker of its own names any more
+            let left = fs.list(self.db_path).await;
+            let left = left.map_err(self.failed("failed to look for the store"))?;
+            if left.iter().all(|entry| {
+                let name = entry.name.to_string_lossy();
+                name == "LOCK" || name.starts_with("MANIFEST-")
+            }) {
                 return Ok(());
             }
             return Err(DbError::LegacyEncoding {
@@ -360,8 +363,7 @@ async fn copy_data<F: Fs>(
 /// The key encoding of the store in `dir`, as Go's `getKeyEncoder`:
 /// `key_sorting`, or else the one that its marker names, and the hierarchical
 /// one without a marker, as the stores before the markers have, or if the marker
-/// is empty beside [no store](holds_no_store): the creation stopped before it
-/// named one.
+/// is empty, and no store is beside it: the creation stopped before it named one.
 pub(super) async fn key_encoder<F: Fs>(
     fs: &F,
     dir: &Path,
@@ -377,8 +379,15 @@ pub(super) async fn key_encoder<F: Fs>(
     let Some(name) = read_marker(fs, dir).await.map_err(failed)? else {
         return Ok(Encoder::Hierarchical);
     };
-    if name.is_empty() && holds_no_store(fs, dir).await.map_err(failed)? {
-        return Ok(Encoder::Hierarchical);
+    if name.is_empty() {
+        // Beside it, no more than in `check_convert_db`
+        let entries = fs.list(dir).await.map_err(failed)?;
+        if entries.iter().all(|entry| {
+            let name = entry.name.to_string_lossy();
+            name == MARKER_FILE_NAME || name == "LOCK" || name.starts_with("MANIFEST-")
+        }) {
+            return Ok(Encoder::Hierarchical);
+        }
     }
     Encoder::from_name(&name).map_err(|_| DbError::UnknownKeyEncoding {
         dir: dir.to_path_buf(),
@@ -418,17 +427,6 @@ pub(super) async fn holds_files<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-/// Whether `dir` holds no more, beside our marker, than what a deletion that
-/// stopped can leave without it: roble removes the `LOCK` last, and just before
-/// it the MANIFEST that no marker of its own names any more.
-async fn holds_no_store<F: Fs>(fs: &F, dir: &Path) -> roble::Result<bool> {
-    let entries = fs.list(dir).await?;
-    Ok(entries.iter().all(|entry| {
-        let name = entry.name.to_string_lossy();
-        name == MARKER_FILE_NAME || name == "LOCK" || name.starts_with("MANIFEST-")
-    }))
 }
 
 /// Marks the store in `dir` with `encoder`, unless its marker already names
