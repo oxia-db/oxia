@@ -16,15 +16,16 @@
 //! and of the logger, on a bare server.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
-use std::sync::Mutex;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service, SlotHandle};
 use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
-use oxia_auth::PROVIDER_OIDC;
+use oxia_auth::{AuthOptions, PROVIDER_OIDC};
 use oxia_ds_config::Config;
 use oxia_ds_shard::tests::TempDir;
 use oxia_ds_shard::transport::ReplicationProviderFactory;
@@ -32,6 +33,7 @@ use oxia_logging::configure_logger;
 use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::server::GrpcPortConfig;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use roble::FileFs;
 use socket2::{Domain, Socket, Type};
@@ -575,10 +577,6 @@ impl TestServer {
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
-        assert!(
-            format!("{:?}", public.0)
-                .starts_with(&format!("GrpcServer {{ address: {}", public.0.address))
-        );
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
         let ((data, _), ctl) = (data.bootstrap(), ctl.bootstrap());

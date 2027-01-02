@@ -30,12 +30,14 @@ use oxia_ds_shard::transport::{
     GrpcReplicationProvider, ReplicationProvider, ReplicationProviderFactory,
 };
 use oxia_ds_slot::{
-    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, GrpcServer, Lead, Manifest,
-    SharedState, ToCtl,
+    Bridge, CtlSlot, CtlSlots, DataSlot, DataSlotConfig, DataSlots, Lead, Manifest, SharedState,
+    ToCtl,
 };
 use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
+use oxia_rpc::error::GrpcServerError;
+use oxia_rpc::server::GrpcServer;
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
@@ -219,7 +221,11 @@ where
             let metrics = if metrics.is_enabled() {
                 let tls = metrics.tls.try_into_server_tls_conf()?;
                 let address = resolve_bind_address(&metrics.bind_address).await;
-                let address = address.map_err(SlotError::bind("metrics", &metrics.bind_address))?;
+                let address = address.map_err(|source| GrpcServerError::BindFailed {
+                    name: "metrics".to_owned(),
+                    bind_address: metrics.bind_address.clone(),
+                    source,
+                })?;
                 Some((address, tls))
             } else {
                 None

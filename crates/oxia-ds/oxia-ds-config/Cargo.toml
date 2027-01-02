@@ -24,11 +24,11 @@ publish.workspace = true
 
 [dependencies]
 num_cpus.workspace = true
-oxia-auth.workspace = true
 oxia-file.workspace = true
 oxia-logging.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
+oxia-rpc.workspace = true
 oxia-tls.workspace = true
 oxia-yaml.workspace = true
 serde.workspace = true
@@ -36,6 +36,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+oxia-auth.workspace = true
 oxia-ds-db = { workspace = true, features = ["test-util"] }
 serde-saphyr.workspace = true
 

@@ -40,9 +40,6 @@ fn test_error_display() {
         source: roble::Error::Io(io::Error::other("disk")),
     };
     assert_eq!(write.to_string(), "failed to write db/MANIFEST: disk");
-    let bind = SlotError::bind("public gRPC", "localhost:6648")(io::Error::other("taken"));
-    let expected = "failed to start the public gRPC server on localhost:6648: taken";
-    assert_eq!(bind.to_string(), expected);
 }
 
 #[test]

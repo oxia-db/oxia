@@ -32,6 +32,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::error::GrpcServerError;
 use oxia_rt::spawn;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
@@ -219,7 +220,7 @@ async fn test_server_start_fails_on_the_port_of_another_server() {
             assert!(
                 matches!(
                     error,
-                    DataServerError::SlotFailed(SlotError::BindFailed { .. })
+                    DataServerError::PortFailed(GrpcServerError::BindFailed { .. })
                 ),
                 "{error}"
             );

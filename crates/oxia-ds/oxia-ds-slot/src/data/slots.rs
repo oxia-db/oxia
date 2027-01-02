@@ -24,13 +24,9 @@
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
 
-use compio_tls::rustls::ServerConfig;
 use futures_util::stream;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
@@ -40,12 +36,10 @@ use grpc_compio::server::{
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_async::CancellationToken;
 use oxia_auth::oidc::http::HttpClient;
-use oxia_auth::{AuthOptions, GrpcAuthenticationDelegator, new_authentication_provider};
-use oxia_ds_config::GrpcPortConfig;
+use oxia_auth::{GrpcAuthenticationDelegator, new_authentication_provider};
 use oxia_ds_shard::Director;
 use oxia_ds_shard::transport::ReplicationProvider;
 use oxia_metrics::grpc::{GoMetrics, register_metrics};
-use oxia_net::resolve_bind_address;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
@@ -53,16 +47,17 @@ use oxia_proto::services::replication::oxia_log_replication_server::{
 };
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::{
-    MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
-    TCP_KEEPALIVE_RETRIES,
+    HANDSHAKE_TIMEOUT, KEEP_ALIVE_MIN_TIME, KEEP_ALIVE_PERMIT_WITHOUT_STREAM, MAX_GRPC_FRAME_SIZE,
+    MAX_HEADER_LIST_SIZE, MAX_PENDING_ACCEPT_RESET_STREAMS, SHUTDOWN_GRACE, TCP_KEEPALIVE_IDLE,
+    TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES, WINDOW_SIZE,
 };
+use oxia_rpc::server::GrpcServer;
 use roble::Fs;
 
 use super::handler::{ClientService, CoordinationService, ReplicationService};
 use super::{DataSlot, DataSlotConfig, SharedState};
 use crate::Bridge;
 use crate::admission::{AuthorityControl, InstanceControl};
-use crate::error::SlotError;
 use crate::initial::NoteAuthority;
 use crate::route::{ShardPlacement, find_internal_route, find_route};
 
@@ -70,70 +65,9 @@ use crate::route::{ShardPlacement, find_internal_route, find_route};
 #[path = "../test/data/slots.rs"]
 mod tests;
 
-/// The window that a stream of HTTP/2 starts with, as grpc-go's. It grows as grpc-go's too, up to
-/// 16 MiB, with what the link takes in a round trip: a client sends no more than that before it waits.
-const STREAM_WINDOW_SIZE: u32 = 65_535;
-
 /// The window of a connection of HTTP/2. A call that waits keeps its part of it, where grpc-go gives it
 /// back as the bytes come. So it has room for many of them: one doesn't hold back the others.
 const CONNECTION_WINDOW_SIZE: u32 = 16 << 20;
-
-/// How long a client has for the TLS handshake of a new connection, and then to
-/// start HTTP/2 on it, before the server closes it: grpc-go's
-/// `connectionTimeout`, which covers both.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The most often that a client may ping the server: Go's
-/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
-/// client that pings more often is sent GOAWAY `too_many_pings`.
-const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
-
-/// Whether a client may ping with no call open: Go's
-/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
-const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
-
-/// How many calls a client may cancel before the server takes them up: any number, as with grpc-go. Past
-/// `h2`'s default, 20, the server would close the connection under the client's other calls, e.g. when the
-/// deadlines of many calls pass while the slot is busy. That guards a limit on the calls open at once, and
-/// the server has none.
-const MAX_PENDING_ACCEPT_RESET_STREAMS: usize = usize::MAX;
-
-/// How long the calls that are left on a port that stops may take to end. Every shard is closed by
-/// then, and has ended its calls: what still runs only waits for its client, who may never take
-/// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
-/// that is only slow has the time to take what was sent to it, with the status of its call.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-
-/// The gRPC server of a port, as its [`GrpcPortConfig`] says: its address, looked up and found free,
-/// its TLS, loaded, and how it checks the tokens. Each data slot makes a server of its own from it.
-#[derive(Clone)]
-pub struct GrpcServer {
-    address: SocketAddr,
-    tls: Option<Arc<ServerConfig>>,
-    authentication: AuthOptions,
-}
-
-impl fmt::Debug for GrpcServer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GrpcServer")
-            .field("address", &self.address)
-            .finish_non_exhaustive()
-    }
-}
-
-impl GrpcServer {
-    /// The server of the port `name` of `config`, whose address no other server has.
-    pub async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, SlotError> {
-        let tls = config.tls.try_into_server_tls_conf()?;
-        let bind_address = &config.bind_address;
-        let address = resolve_bind_address(bind_address).await;
-        Ok(GrpcServer {
-            address: address.map_err(SlotError::bind(name, bind_address))?,
-            tls,
-            authentication: config.auth.clone(),
-        })
-    }
-}
 
 /// The data slots of a server, before they start.
 pub struct DataSlots<'a, F, R>
@@ -243,8 +177,10 @@ where
                     register_metrics(v1::SERVICE_NAME);
                     register_metrics(compat::SERVICE_NAME);
                     let mut server = Server::builder()
-                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_stream_window_size(WINDOW_SIZE)
                         .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
+                        // The window of a stream grows as grpc-go's, up to 16 MiB, with what the link takes in a
+                        // round trip: a client sends no more than that before it waits
                         .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)
                         // The pings that Go's EnforcementPolicy allows
@@ -310,7 +246,7 @@ where
                     register_metrics(oxia_log_replication_server::SERVICE_NAME);
                     // The settings of the public port
                     let mut server = Server::builder()
-                        .initial_stream_window_size(STREAM_WINDOW_SIZE)
+                        .initial_stream_window_size(WINDOW_SIZE)
                         .initial_connection_window_size(CONNECTION_WINDOW_SIZE)
                         .http2_adaptive_window(true)
                         .handshake_timeout(HANDSHAKE_TIMEOUT)

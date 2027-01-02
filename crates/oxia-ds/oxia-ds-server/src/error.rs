@@ -16,6 +16,7 @@
 
 use grpc_compio::transport;
 use oxia_ds_config::error::ConfigError;
+use oxia_rpc::error::GrpcServerError;
 use oxia_tls::TlsError;
 
 pub use oxia_ds_slot::error::SlotError;
@@ -31,6 +32,9 @@ pub enum DataServerError {
     /// The TLS of the replication, or of the metrics, can't be configured.
     #[error(transparent)]
     TlsInvalid(#[from] TlsError),
+    /// A port can't be bound, that of the metrics too, or its TLS can't be configured.
+    #[error(transparent)]
+    PortFailed(#[from] GrpcServerError),
     /// The metrics can't be served.
     #[error(transparent)]
     MetricsFailed(#[from] oxia_metrics::StartError),

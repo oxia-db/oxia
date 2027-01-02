@@ -28,6 +28,7 @@ oxia-async.workspace = true
 oxia-lifecycle.workspace = true
 oxia-metrics.workspace = true
 oxia-net.workspace = true
+oxia-rpc.workspace = true
 oxia-ds-config.workspace = true
 oxia-ds-shard.workspace = true
 oxia-ds-slot.workspace = true
@@ -48,7 +49,6 @@ oxia-ds-db = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-proto.workspace = true
-oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-ds-shard = { workspace = true, features = ["test-util"] }
 oxia-yaml.workspace = true

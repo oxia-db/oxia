@@ -14,12 +14,10 @@
 
 //! The error of the slots.
 
-use std::io;
 use std::path::PathBuf;
 
 use grpc_compio::transport;
 use oxia_error::{Code, ProtocolError, Status};
-use oxia_tls::TlsError;
 
 /// Why the slots of a server don't start, or fail once they do, and why a change of the whole server
 /// fails. A call fails with a [`Status`], which that of a change is made from.
@@ -27,19 +25,6 @@ use oxia_tls::TlsError;
 /// The name of a variant is the thing, then what went wrong with it.
 #[derive(Debug, thiserror::Error)]
 pub enum SlotError {
-    /// The TLS of a port can't be configured.
-    #[error(transparent)]
-    TlsInvalid(#[from] TlsError),
-    /// A port can't be bound, of a data slot or of the metrics.
-    #[error("failed to start the {name} server on {bind_address}: {source}")]
-    BindFailed {
-        /// The name of the port.
-        name: String,
-        /// The address, as the configuration gives it.
-        bind_address: String,
-        /// Why.
-        source: io::Error,
-    },
     /// The server closes, and changes nothing any more, as Go's `ErrResourceUnavailable`.
     #[error("{}", ProtocolError::ResourceUnavailable)]
     ServerClosing,
@@ -95,17 +80,6 @@ pub enum SlotError {
     /// A slot has stopped, and no longer answers.
     #[error("the data server has stopped")]
     SlotStopped,
-}
-
-impl SlotError {
-    /// Makes the error of the port `name`, which can't be bound to `bind_address`, from why.
-    pub fn bind(name: &str, bind_address: &str) -> impl FnOnce(io::Error) -> Self {
-        move |source| SlotError::BindFailed {
-            name: name.to_owned(),
-            bind_address: bind_address.to_owned(),
-            source,
-        }
-    }
 }
 
 impl From<SlotError> for Status {

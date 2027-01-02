@@ -16,13 +16,12 @@
 
 use std::num::NonZeroUsize;
 
+use oxia_rpc::server::GrpcPortConfig;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
-use super::GrpcPortConfig;
-
 #[cfg(test)]
-#[path = "../test/server/server.rs"]
+#[path = "test/server.rs"]
 mod tests;
 
 /// The port of the clients' calls by default.
@@ -52,7 +51,7 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    pub(crate) fn merge(&mut self, other: Self) {
+    pub(super) fn merge(&mut self, other: Self) {
         let Self {
             public,
             internal,
@@ -64,7 +63,7 @@ impl ServerConfig {
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
-    pub(crate) fn fill_defaults(&mut self) {
+    pub(super) fn fill_defaults(&mut self) {
         self.public.fill_defaults(DEFAULT_PUBLIC_PORT);
         self.internal.fill_defaults(DEFAULT_INTERNAL_PORT);
         self.cores = self.cores().get();

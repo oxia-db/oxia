@@ -23,7 +23,9 @@ mod headers;
 mod keepalive;
 mod message;
 
-pub use self::connection::{HANDSHAKE_TIMEOUT, SHUTDOWN_GRACE, WINDOW_SIZE};
+pub use self::connection::{
+    HANDSHAKE_TIMEOUT, MAX_PENDING_ACCEPT_RESET_STREAMS, SHUTDOWN_GRACE, WINDOW_SIZE,
+};
 pub use self::headers::MAX_HEADER_LIST_SIZE;
 pub use self::keepalive::{
     KEEP_ALIVE_MIN_TIME, KEEP_ALIVE_PERMIT_WITHOUT_STREAM, TCP_KEEPALIVE_IDLE,

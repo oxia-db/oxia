@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-/// The windows of HTTP/2, of a stream and of a connection, as grpc-go starts them.
+/// The window that HTTP/2 starts with, of a stream or of a connection, as grpc-go's.
 pub const WINDOW_SIZE: u32 = 65_535;
 
 /// How long a client has for the TLS handshake of a new connection, and then to
@@ -29,3 +29,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 /// ever. A client that is only slow has the time to take what was sent to it, with
 /// the status of its call.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// How many calls a client may cancel before the server takes them up: any number, as with grpc-go. Past
+/// `h2`'s default, 20, the server would close the connection under the client's other calls, e.g. when the
+/// deadlines of many calls pass while the slot is busy. That guards a limit on the calls open at once, and
+/// the servers have none.
+pub const MAX_PENDING_ACCEPT_RESET_STREAMS: usize = usize::MAX;

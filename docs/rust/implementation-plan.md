@@ -130,7 +130,6 @@ oxia-ds-slot      the slots, which send each other messages; and SlotError
 oxia-ds-config
                   Config, its defaults and its checks; DataServerConfig, with the file that
                   it comes from; InitialShards; the small sections; and ConfigError
-  server            the ports, and the cores that serve them
   storage           the logs, the databases and the notifications
   scheduler         the periodic tasks
 

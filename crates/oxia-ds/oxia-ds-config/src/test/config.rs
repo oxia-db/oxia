@@ -19,13 +19,14 @@ use std::{env, fs};
 use oxia_auth::AuthOptions;
 use oxia_logging::LogOptions;
 use oxia_metrics::MetricOptions;
+use oxia_rpc::server::GrpcPortConfig;
 use oxia_tls::TlsOptions;
 use oxia_yaml::{CodecError, Duration};
 
 use super::*;
 use crate::{
-    ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, GrpcPortConfig,
-    NotificationConfig, WalConfig,
+    ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, NotificationConfig,
+    WalConfig,
 };
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
