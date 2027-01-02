@@ -83,8 +83,8 @@ type Controller interface {
 	//     the leadership. It completes with the name of the new leader, and
 	//     fails with errs.ErrUnavailable if the election ended without
 	//     electing one, e.g. because a newer election replaced it, and with
-	//     constant.ErrResourceUnavailable if the queue was full or the
-	//     controller is closing.
+	//     constant.ErrResourceUnavailable if the queue was full, the shard is
+	//     deleted or the controller is closing.
 	//   - *action.ChangeEnsembleAction replaces a member of the ensemble of the
 	//     shard with a new election. It fails with errs.ErrInvalidArgument if
 	//     the replaced member isn't in the ensemble, or the new one already is;
@@ -92,9 +92,9 @@ type Controller interface {
 	//     leader catch up, the shard is part of a split, or the features of a
 	//     member aren't known yet; errs.ErrInvalidArgument if the
 	//     new ensemble doesn't support the features that the current one
-	//     negotiated; constant.ErrResourceUnavailable while the controller
-	//     is closing; and with the error of its election otherwise. The change
-	//     is tried once.
+	//     negotiated; constant.ErrResourceUnavailable if the shard is deleted
+	//     or the controller is closing; and with the error of its election
+	//     otherwise. The change is tried once.
 	//
 	// It doesn't wait for the action, only for room in the queue of the
 	// changes of the ensemble.
