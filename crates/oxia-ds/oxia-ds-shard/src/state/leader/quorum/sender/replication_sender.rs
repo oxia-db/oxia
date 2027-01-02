@@ -22,14 +22,15 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Instant;
 
-use buffa::Message;
+use buffa::{Message, MessageView};
+use bytes::Bytes;
 use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
 use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
 use oxia_error::{Code, ProtocolError};
 use oxia_metrics::SyncGauge;
-use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
+use oxia_proto::replication::{Append, LogEntryView, SnapshotChunk};
 use roble::Fs;
 
 use super::snapshot_metrics::SnapshotMetrics;
@@ -40,6 +41,9 @@ use crate::shard::ShardContext;
 use crate::state::leader::quorum::Voter;
 use crate::transport::ReplicationProvider;
 use crate::transport::{ReplicateClient, SendSnapshotClient};
+
+/// The key of `Append.entry`: field 2, length-delimited.
+const APPEND_ENTRY_KEY: u8 = (2 << 3) | 2;
 
 /// Leader → another member: it sends the durable entries of the log after the last ack of the member, a stream
 /// after another. A member that needs entries that the log trimmed gets a snapshot first.
@@ -337,36 +341,48 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReplicationSender<F, R> 
             };
             let commit_offset = self.committed.get();
             let append = self.append_of(read, commit_offset)?;
-            stream.send(&append).await?;
+            stream.send(append).await?;
             sent_commit_offset = commit_offset;
         }
     }
 
-    /// The message that sends the entry `read`, if any, and the commit offset.
-    fn append_of(&self, read: Option<Entry>, commit_offset: i64) -> Result<Append, ShardError> {
+    /// The encoded `Append` that sends the entry `read`, if any, and the commit offset.
+    fn append_of(&self, read: Option<Entry>, commit_offset: i64) -> Result<Bytes, ShardError> {
         let mut append = Append {
             term: self.term,
             commit_offset,
             cumulative_acks_supported: true,
             ..Append::default()
         };
-        if let Some(read) = read {
-            let entry = LogEntry::decode_from_slice(&read);
-            let entry = entry.map_err(|source| ShardError::EntryInvalid {
-                offset: to_offset(read.offset()),
-                source,
-            })?;
-            tracing::debug!(
-                namespace = self.shard.namespace,
-                shard = self.target_shard,
-                follower = self.member,
-                offset = entry.offset,
-                "Sending entries to follower"
-            );
-            append.previous_entry_crc = Some(read.meta().previous_checksum.unwrap_or_default());
-            append.entry = entry.into();
-        }
-        Ok(append)
+        let Some(read) = read else {
+            return Ok(append.encode_to_bytes());
+        };
+        let entry = LogEntryView::decode_view(&read);
+        let entry = entry.map_err(|source| ShardError::EntryInvalid {
+            offset: to_offset(read.offset()),
+            source,
+        })?;
+        tracing::debug!(
+            namespace = self.shard.namespace,
+            shard = self.target_shard,
+            follower = self.member,
+            offset = entry.offset,
+            "Sending entries to follower"
+        );
+        append.previous_entry_crc = Some(read.meta().previous_checksum.unwrap_or_default());
+        // The entry goes as the log holds it, already encoded: decoded into a `LogEntry` and
+        // encoded again, it was copied twice for each member. A field may come anywhere in a
+        // message, so it follows the others.
+        let len = append.encoded_len() as usize
+            + 1
+            + buffa::encoding::varint_len(read.len() as u64)
+            + read.len();
+        let mut message = Vec::with_capacity(len);
+        append.encode(&mut message);
+        message.push(APPEND_ENTRY_KEY);
+        buffa::encoding::encode_varint(read.len() as u64, &mut message);
+        message.extend_from_slice(&read);
+        Ok(Bytes::from(message))
     }
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {

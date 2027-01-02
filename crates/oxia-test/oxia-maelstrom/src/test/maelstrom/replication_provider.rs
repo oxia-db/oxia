@@ -243,8 +243,8 @@ async fn test_maelstrom_replicate_client_send_sends_the_appends_in_sequence() {
             ..pb::Append::default()
         };
 
-        client.send(&append(5)).await.unwrap();
-        client.send(&append(6)).await.unwrap();
+        client.send(append(5).encode_to_bytes()).await.unwrap();
+        client.send(append(6).encode_to_bytes()).await.unwrap();
 
         for (seq, line) in (0..).zip(env.buffer.lines()) {
             let (msg_type, msg, proto) = parse_request(&line).unwrap();
@@ -268,10 +268,30 @@ async fn test_maelstrom_replicate_client_send_fails_on_closed_stdout() {
     run_with(Closed, |env| async move {
         let client = env.open("n3").await;
 
-        let status = client.send(&pb::Append::default()).await.unwrap_err();
+        let status = client
+            .send(pb::Append::default().encode_to_bytes())
+            .await
+            .unwrap_err();
 
         assert_eq!(status.code(), Code::Unavailable);
         assert_eq!(client.next_seq.get(), 0);
+    })
+    .await;
+}
+
+#[compio::test]
+async fn test_maelstrom_replicate_client_send_fails_on_bytes_that_are_not_an_append() {
+    run(|env| async move {
+        let client = env.open("n3").await;
+
+        let status = client
+            .send(bytes::Bytes::from_static(&[0xff]))
+            .await
+            .unwrap_err();
+
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(client.next_seq.get(), 0);
+        assert!(env.buffer.lines().is_empty());
     })
     .await;
 }

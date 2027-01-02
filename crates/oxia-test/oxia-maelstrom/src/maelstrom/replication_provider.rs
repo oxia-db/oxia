@@ -23,6 +23,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use buffa::Message as _;
+use bytes::Bytes;
 use oxia_ds_shard::transport::{
     ReplicateClient, ReplicateStreamProvider, ReplicationProvider, TypedStream,
 };
@@ -252,8 +254,10 @@ pub struct MaelstromReplicateClient<W: io::Write> {
 }
 
 impl<W: io::Write + Send + 'static> ReplicateClient for MaelstromReplicateClient<W> {
-    async fn send(&self, append: &pb::Append) -> Result<(), Status> {
-        let append: Append = convert(append);
+    async fn send(&self, append: Bytes) -> Result<(), Status> {
+        let append = pb::Append::decode_from_slice(&append)
+            .map_err(|error| Status::new(Code::Internal, format!("an invalid Append: {error}")))?;
+        let append: Append = convert(&append);
         let output = &self.provider.output;
         let message = serde_json::to_value(&append).map(|oxia_msg| Message {
             id: 0,

@@ -16,6 +16,7 @@ use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::task::Poll;
 
+use buffa::Message;
 use oxia_error::{Code, Status};
 use oxia_proto::DEFAULT_NAMESPACE;
 use oxia_proto::replication::{EntryId, SnapshotChunk, SnapshotResponse, TruncateRequest};
@@ -38,8 +39,8 @@ async fn test_fake_replication_provider_get_replicate_stream_acks_each_entry() {
     assert_eq!(opened.namespace, DEFAULT_NAMESPACE);
     assert_eq!((opened.shard, opened.term), (3, 4));
     assert_eq!(opened.metadata, metadata);
-    stream.send(&append(7)).await.unwrap();
-    stream.send(&append(8)).await.unwrap();
+    stream.send(append(7).encode_to_bytes()).await.unwrap();
+    stream.send(append(8).encode_to_bytes()).await.unwrap();
     assert_eq!(stream.recv().await.unwrap().unwrap().offset, 7);
     assert_eq!(stream.recv().await.unwrap().unwrap().offset, 8);
     assert_eq!(provider.sent(FOLLOWER), [7, 8]);
@@ -68,7 +69,7 @@ async fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
         .get_replicate_stream(FOLLOWER, DEFAULT_NAMESPACE, 1, 1, &[])
         .await
         .unwrap();
-    stream.send(&append(2)).await.unwrap();
+    stream.send(append(2).encode_to_bytes()).await.unwrap();
     provider.reply(FOLLOWER, Ok(None));
     provider.reply(FOLLOWER, Err(Status::new(Code::Cancelled, "gone")));
     assert_eq!(stream.recv().await.unwrap().unwrap().offset, 1);
@@ -86,7 +87,11 @@ async fn test_fake_replicate_client_send_fails_from_the_hook() {
         .await
         .unwrap();
     assert_eq!(
-        stream.send(&append(1)).await.unwrap_err().code(),
+        stream
+            .send(append(1).encode_to_bytes())
+            .await
+            .unwrap_err()
+            .code(),
         Code::Aborted
     );
     assert!(provider.appends(FOLLOWER).is_empty());

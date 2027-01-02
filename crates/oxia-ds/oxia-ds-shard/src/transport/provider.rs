@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
+use bytes::Bytes;
 use grpc_compio::Request;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
@@ -59,8 +60,8 @@ impl<Req: Message, Res: Message> TypedStream<Req, Res> {
 }
 
 impl ReplicateClient for TypedStream<Append, Ack> {
-    async fn send(&self, append: &Append) -> Result<(), Status> {
-        self.send_message(append).await
+    async fn send(&self, append: Bytes) -> Result<(), Status> {
+        self.stream.send_message(append).await
     }
 
     async fn recv(&self) -> Result<Option<Ack>, Status> {

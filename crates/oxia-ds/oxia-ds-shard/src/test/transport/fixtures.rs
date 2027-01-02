@@ -17,6 +17,8 @@ use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
 use std::rc::Rc;
 
+use buffa::Message;
+use bytes::Bytes;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
@@ -304,7 +306,8 @@ pub struct FakeReplicateClient {
 }
 
 impl ReplicateClient for FakeReplicateClient {
-    async fn send(&self, append: &Append) -> Result<(), Status> {
+    async fn send(&self, append: Bytes) -> Result<(), Status> {
+        let append = &Append::decode_from_slice(&append).expect("an encoded Append");
         (self.send.borrow_mut())(append)?;
         self.appends
             .borrow_mut()
