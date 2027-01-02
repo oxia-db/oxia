@@ -439,15 +439,19 @@ pub(super) async fn create_marker<F: Fs>(
     encoder: Encoder,
 ) -> roble::Result<()> {
     fs.mkdir_all(dir).await?;
-    // Leave an up-to-date marker alone: rewriting it truncates it
-    if read_marker(fs, dir).await?.as_deref() == Some(encoder.name()) {
-        return Ok(());
-    }
+    let path = dir.join(MARKER_FILE_NAME);
+    let (disk, written) = if read_marker(fs, dir).await?.as_deref() == Some(encoder.name()) {
+        // Leave an up-to-date marker alone: rewriting it truncates it
+        (fs.open(&path, Access::ReadWrite).await?, Ok(()))
+    } else {
+        let disk = fs.create(&path).await?;
+        let name = WriteBuf::new(encoder.name().as_bytes().to_vec());
+        let (written, _) = disk.write(name, 0, Default::default()).await;
+        (disk, written)
+    };
     // Synced, unlike Go's: a crash could otherwise leave the marker empty, and
-    // a store with an empty marker only opens with a key sorting
-    let disk = fs.create(&dir.join(MARKER_FILE_NAME)).await?;
-    let name = WriteBuf::new(encoder.name().as_bytes().to_vec());
-    let (written, _) = disk.write(name, 0, Default::default()).await;
+    // a store with an empty marker only opens with a key sorting. Also one that
+    // is there, as whoever wrote it may have died before this
     let synced = match written {
         Ok(()) => disk.sync(Default::default()).await,
         Err(e) => Err(e),
