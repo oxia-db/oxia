@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_error::{Code, Status};
+use oxia_error::Code;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
 use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, ShardAssignments};
@@ -30,6 +30,7 @@ use oxia_proto::replication::{
     HandshakeResponse, HandshakeStatus, NewTermRequest, NewTermResponse, RemoveObserverRequest,
     RemoveObserverResponse,
 };
+use oxia_proto::services::decode_response;
 use oxia_rpc::client::{ClientPool, ClientStream};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_tls::ClientTlsConfig;
@@ -91,16 +92,8 @@ impl GrpcCoordinationProvider {
         let request = request.encode_to_bytes();
         // On the heap, as the type says
         let response = Box::pin(client.invoke(method, request, HeaderMap::new(), timeout));
-        decode(&response.await?)
+        Ok(decode_response(&response.await?)?)
     }
-}
-
-/// The message in `bytes`, or `Internal`, as grpc-go fails a message that doesn't decode.
-fn decode<M: Message>(bytes: &[u8]) -> Result<M, CtlError> {
-    M::decode_from_slice(bytes).map_err(|error| {
-        let message = format!("grpc: failed to unmarshal the received message: {error}");
-        Status::internal(message).into()
-    })
 }
 
 impl CoordinationProvider for GrpcCoordinationProvider {
@@ -264,6 +257,6 @@ impl HealthWatch for GrpcHealthWatch {
     async fn next_status(&self) -> Result<ServingStatus, CtlError> {
         let message = self.stream.message().await?;
         let message = message.ok_or(CtlError::StreamEnded)?;
-        Ok(serving_status(&decode(&message)?))
+        Ok(serving_status(&decode_response(&message)?))
     }
 }

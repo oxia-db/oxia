@@ -18,7 +18,7 @@ use std::net::TcpListener;
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service};
-use oxia_error::ProtocolError;
+use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{CoordinationShardAssignmentsResponse, EntryId, Feature};
 use oxia_rpc::tests::TestServer;
 
