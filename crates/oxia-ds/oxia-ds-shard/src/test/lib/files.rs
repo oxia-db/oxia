@@ -20,6 +20,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_ds_db::kvstore::tests::new_sim_fs;
 use oxia_ds_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, Term, TermConfig};
 use oxia_key::compare::Encoder;
@@ -189,7 +190,7 @@ async fn is_trimmed(log: &Log) -> bool {
 async fn test_files_flush_the_database_before_the_log_trims() {
     for fails in [false, true] {
         run("flushes", async |dir| {
-            let fs = SimFs::new();
+            let fs = new_sim_fs();
             let config = without_retention(log_config_with(&dir, SEGMENT_SIZE));
             let (shard, (log, mut db, mut commit)) =
                 open_files(fs.clone(), config, Rc::default(), 0).await;

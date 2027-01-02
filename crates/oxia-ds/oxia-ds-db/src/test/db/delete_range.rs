@@ -222,30 +222,29 @@ async fn test_db_delete_range_without_end() {
 /// A range deletion without an end over more than [`DELETE_RANGE_THRESHOLD`]
 /// keys, with the natural encoding, without
 /// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, and without notifications: its
-/// scan reads the internal keys, which decode, and Go records the range
-/// deletion from its start up to the empty key, which deletes nothing. roble
-/// refuses a range deletion whose end sorts before its start
-/// (`docs/rust/2-architecture.md` §5): the write fails, where Go applies it.
+/// scan reads the internal keys, which decode, and its batch holds the range
+/// deletion from its start up to the empty key, which deletes nothing. The
+/// checksums chain the bytes of the batches: they are those that Go's database
+/// has after the same two writes.
 #[compio::test]
 async fn test_db_delete_range_without_end_past_threshold() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
+        enable_feature(&db, Feature::FEATURE_DB_CHECKSUM);
         let keys = (0..=DELETE_RANGE_THRESHOLD).map(|i| put(format!("b{i:04}"), "v"));
         write(&mut db, &puts(keys.collect()), 0).await.unwrap();
+        assert_eq!(db.checksum(), Checksum(1_861_095_994));
 
         let request = WriteRequest {
             delete_ranges: vec![delete_range("b", "")],
             ..Default::default()
         };
-        let WriteFailure::Failed(err) = write(&mut db, &request, 1).await.unwrap_err() else {
-            panic!("the write is rejected");
-        };
-        let refused =
-            matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
-        assert!(refused, "{err}");
-        assert!(std::error::Error::source(&err).is_some());
-        assert_eq!(commit_offset(&db).await, 0);
+        let response = write(&mut db, &request, 1).await.unwrap();
+        assert_eq!(delete_range_statuses(&response), [Status::OK]);
+        assert_eq!(db.checksum(), Checksum(3_483_941_097));
+        assert_eq!(list_all(&db).await.len(), DELETE_RANGE_THRESHOLD + 1);
+        assert_eq!(commit_offset(&db).await, 1);
         db.close().await.unwrap();
     })
     .await;

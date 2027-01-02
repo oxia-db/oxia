@@ -150,12 +150,14 @@ async fn test_replace_file_fails_to_sync_the_directory() {
 
 /// A crash after any operation of a replacement leaves the file that was there
 /// before, or none, byte for byte, until the directory is synced, and the new one
-/// after. Not in the Go tests.
+/// after. The directory is there for good before. Not in the Go tests.
 #[compio::test]
 async fn test_replace_file_crash_at_each_operation() {
     for old in [None, Some(OLD)] {
         for op in 0..=SYNC_DIR {
             simulate(async |fs| {
+                fs.mkdir_all(Path::new(DIR)).await.unwrap();
+                fs.sync_dir(Path::new(".")).await.unwrap();
                 if let Some(old) = old {
                     replace_file(&fs, &path(), old.to_vec()).await.unwrap();
                 }

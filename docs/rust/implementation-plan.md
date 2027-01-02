@@ -478,8 +478,7 @@ decoding of the views (above), and the reads of a batch, which return their valu
 buffers of their own. A pass of the trimmer of the notifications deletes the batches
 past their retention, in a batch of its own, outside the checksum. It has the database
 to itself, as a write does: the replica runs one every tenth of the retention, within
-500 ms and 5 minutes, between two entries that it applies. One range deletion that Go
-writes, roble refuses ([architecture](2-architecture.md) §5). The proposals of the
+500 ms and 5 minutes, between two entries that it applies. The proposals of the
 leader are ported too, and the filters of a split child's data and notifications, and
 the database's side of the deferred split filter: its record, its steps, and the reads
 and writes that skip the records it hasn't deleted yet. The database records Go's

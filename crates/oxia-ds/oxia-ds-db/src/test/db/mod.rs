@@ -64,7 +64,7 @@ use super::records::feature_flag_key;
 use super::term::read_term;
 use super::*;
 use crate::feature::{self, Features};
-use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
+use crate::kvstore::tests::{Op, cold, kv_metric, new_sim_fs, on_disk};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};

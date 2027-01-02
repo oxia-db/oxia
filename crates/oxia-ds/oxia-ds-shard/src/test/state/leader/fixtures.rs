@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Log as Wal};
+use oxia_ds_db::kvstore::tests::new_sim_fs;
 use oxia_ds_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
@@ -275,7 +276,7 @@ pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
 
 impl Env {
     fn new() -> Self {
-        let fs = SimFs::new();
+        let fs = new_sim_fs();
         let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
             databases: databases(fs.clone(), "data"),

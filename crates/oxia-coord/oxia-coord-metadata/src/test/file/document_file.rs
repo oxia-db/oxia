@@ -21,6 +21,15 @@ use super::*;
 
 const DIR: &str = "dir";
 
+/// A disk with the directory of the file, which a crash keeps, as one that is there before the coordinator.
+/// Nobody makes the name of one that the provider makes durable, as in Go.
+async fn disk() -> SimFs {
+    let fs = SimFs::new();
+    fs.mkdir_all(Path::new(DIR)).await.unwrap();
+    fs.sync_dir(Path::new(".")).await.unwrap();
+    fs
+}
+
 fn file(fs: &SimFs) -> DocumentFile<SimFs> {
     DocumentFile::new(fs.clone(), Path::new(DIR).join("status"))
 }
@@ -55,7 +64,7 @@ async fn test_store_cut_at_each_operation() {
             // Which documents a store that failed left
             let mut left = Vec::new();
             for operation in 1.. {
-                let fs = SimFs::new();
+                let fs = disk().await;
                 let mut version = Version::Missing;
                 if old != ClusterStatus::default() {
                     version = file(&fs).store(&old, &version).await.unwrap();
@@ -224,7 +233,7 @@ async fn test_recover_cut_at_each_operation() {
     let copy = status("copy").to_yaml().unwrap();
     for is_crash in [false, true] {
         for operation in 1.. {
-            let fs = SimFs::new();
+            let fs = disk().await;
             let file = file(&fs);
             replace_file(&fs, &file.path, vec![0; copy.len()])
                 .await

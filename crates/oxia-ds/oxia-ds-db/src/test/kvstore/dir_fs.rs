@@ -16,7 +16,7 @@
 //! a snapshot.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,8 +35,15 @@ use crate::DbError;
 /// synced. It replaces a directory that holds no file, for good: a crash that
 /// keeps the rename brings none of its files back.
 ///
+/// A crash loses a directory that was made, with all that it holds, until the one
+/// that holds it is synced. Those at the top, such as the one of the data, stay.
+///
 /// The files of a renamed directory stay where they are in the simulation,
-/// which is its place, as an inode is on disk.
+/// which is its place, as an inode is on disk. So the simulation doesn't hear
+/// of the directories that are made: it would lose them by their places.
+///
+/// The renames are those of stores, which hold files only: that of a directory
+/// that holds another, or held one, panics.
 #[derive(Clone, Debug, Default)]
 pub struct DirFs {
     sim: SimFs,
@@ -51,15 +58,26 @@ struct Names {
     made: usize,
     /// The renames that a crash undoes, the oldest first.
     undurable: Vec<Rename>,
+    /// The directories that were made, and whether a crash keeps the name of each.
+    dirs: BTreeMap<PathBuf, bool>,
 }
 
-/// The rename of a directory, with the places of its two names before it.
+/// The rename of a directory, with its two names before it.
 #[derive(Debug)]
 struct Rename {
-    from: (PathBuf, PathBuf),
-    to: (PathBuf, PathBuf),
+    from: Name,
+    to: Name,
     /// Those of the directories that hold its names that aren't synced since.
     unsynced: Vec<PathBuf>,
+}
+
+/// The name of a directory, with its place, and whether a crash keeps it if the
+/// directory was made.
+#[derive(Debug)]
+struct Name {
+    path: PathBuf,
+    place: PathBuf,
+    is_durable: Option<bool>,
 }
 
 impl Names {
@@ -71,18 +89,65 @@ impl Names {
         renamed.unwrap_or_else(|| path.to_owned())
     }
 
-    fn rename(&mut self, from: &Path, to: &Path) {
-        let (from_place, to_place) = (self.place(from), self.place(to));
+    /// Leaves nothing under the name `path`.
+    fn vacate(&mut self, path: &Path) {
         self.made += 1;
         let missing = PathBuf::from(format!("missing-{}", self.made));
-        self.places.insert(from.to_owned(), missing);
-        self.places.insert(to.to_owned(), from_place.clone());
+        self.places.insert(path.to_owned(), missing);
+    }
+
+    /// The name `path` as it is now.
+    fn name(&self, path: &Path) -> Name {
+        Name {
+            path: path.to_owned(),
+            place: self.place(path),
+            is_durable: self.dirs.get(path).copied(),
+        }
+    }
+
+    fn restore(&mut self, name: Name) {
+        match name.is_durable {
+            Some(is_durable) => self.dirs.insert(name.path.clone(), is_durable),
+            None => self.dirs.remove(&name.path),
+        };
+        self.places.insert(name.path, name.place);
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) {
+        // The names in it would stay under its former one
+        let mut known = self.dirs.keys().chain(self.places.keys());
+        let inner = known.find(|dir| [from, to].iter().any(|d| dir.starts_with(d) && dir != d));
+        assert_eq!(inner, None, "a renamed directory holds another");
+        let (from_name, to_name) = (self.name(from), self.name(to));
+        self.vacate(from);
+        self.places.insert(to.to_owned(), from_name.place.clone());
+        // Whether a crash keeps it is up to the rename from here on
+        self.dirs.remove(from);
+        self.dirs.insert(to.to_owned(), true);
         let holders = [from, to].map(|name| name.parent().unwrap().to_owned());
         self.undurable.push(Rename {
-            from: (from.to_owned(), from_place),
-            to: (to.to_owned(), to_place),
+            from: from_name,
+            to: to_name,
             unsynced: holders.into(),
         });
+    }
+
+    /// Undoes the renames that aren't durable, and loses the directories whose
+    /// names aren't, with those in them.
+    fn crash(&mut self) {
+        while let Some(Rename { from, to, .. }) = self.undurable.pop() {
+            self.restore(from);
+            self.restore(to);
+        }
+        let lost = self.dirs.iter().filter(|(_, is_durable)| !**is_durable);
+        let lost: Vec<_> = lost.map(|(dir, _)| dir.clone()).collect();
+        for dir in &lost {
+            self.places.retain(|path, _| !path.starts_with(dir));
+            self.dirs.retain(|path, _| !path.starts_with(dir));
+        }
+        for dir in &lost {
+            self.vacate(dir);
+        }
     }
 }
 
@@ -122,18 +187,29 @@ impl DirFs {
         self.sim.durable(&self.place(path))
     }
 
-    /// Drops everything not made durable, as [`SimFs::crash`], and the renames
-    /// of directories too.
+    /// Drops everything not made durable, as [`SimFs::crash`], the directories
+    /// and their renames too.
     pub fn crash(&self) {
-        let mut names = self.names.borrow_mut();
-        while let Some(Rename { from, to, .. }) = names.undurable.pop() {
-            names.places.extend([from, to]);
-        }
+        self.names.borrow_mut().crash();
         self.sim.crash();
     }
 
     fn place(&self, path: &Path) -> PathBuf {
         self.names.borrow().place(path)
+    }
+
+    /// What `sim` `found` in the directory `dir`. It knows the directories by
+    /// their files: one that was made and holds none isn't missing.
+    fn found<T: Default>(&self, dir: &Path, found: roble::Result<T>) -> roble::Result<T> {
+        match found {
+            Err(roble::Error::Io(e))
+                if e.kind() == io::ErrorKind::NotFound
+                    && self.names.borrow().dirs.contains_key(dir) =>
+            {
+                Ok(T::default())
+            }
+            found => found,
+        }
     }
 }
 
@@ -160,11 +236,11 @@ impl Fs for DirFs {
             renamed => return renamed,
         }
         // No file has the name: a directory has it, if one holds files
-        if self.sim.list(&from_place).await?.is_empty() {
-            return Err(io::Error::from(io::ErrorKind::NotFound).into());
-        }
-        if !self.sim.list(&to_place).await?.is_empty() {
-            return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
+        self.sim.list(&from_place).await?;
+        match self.sim.list(&to_place).await {
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into()),
         }
         self.names.borrow_mut().rename(from, to);
         Ok(())
@@ -175,17 +251,27 @@ impl Fs for DirFs {
     }
 
     async fn list(&self, dir: &Path) -> roble::Result<Vec<DirEntry>> {
-        self.sim.list(&self.place(dir)).await
+        self.found(dir, self.sim.list(&self.place(dir)).await)
     }
 
     async fn mkdir_all(&self, dir: &Path) -> roble::Result<()> {
-        self.sim.mkdir_all(&self.place(dir)).await
+        // It makes nothing there, but counts, and can fail
+        self.sim.mkdir_all(Path::new(".")).await?;
+        let dirs = &mut self.names.borrow_mut().dirs;
+        for dir in dir.ancestors().filter(|dir| !dir.as_os_str().is_empty()) {
+            let is_top = dir.components().count() == 1;
+            dirs.entry(dir.to_owned()).or_insert(is_top);
+        }
+        Ok(())
     }
 
     async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
-        self.sim.sync_dir(&self.place(dir)).await?;
-        let undurable = &mut self.names.borrow_mut().undurable;
-        undurable.retain_mut(|rename| {
+        self.found(dir, self.sim.sync_dir(&self.place(dir)).await)?;
+        let mut names = self.names.borrow_mut();
+        for (made, is_durable) in &mut names.dirs {
+            *is_durable |= made.parent() == Some(dir);
+        }
+        names.undurable.retain_mut(|rename| {
             rename.unsynced.retain(|holder| holder != dir);
             !rename.unsynced.is_empty()
         });
@@ -251,6 +337,10 @@ async fn test_dir_fs_crash_undoes_an_unsynced_rename() {
     let (old, new) = (Path::new("a/old"), Path::new("b/new"));
     for synced in [&[][..], &["a"], &["b"], &["a", "b"]] {
         let fs = DirFs::default();
+        for dir in [old, new] {
+            fs.mkdir_all(dir).await.unwrap();
+            fs.sync_dir(dir.parent().unwrap()).await.unwrap();
+        }
         for name in ["synced", "unsynced"] {
             fs.create(&old.join(name)).await.unwrap();
             if name == "synced" {
@@ -277,6 +367,29 @@ async fn test_dir_fs_crash_undoes_an_unsynced_rename() {
     }
 }
 
+/// A crash loses a directory that was made, with the files that were synced in it,
+/// until each of those that hold it is synced.
+#[compio::test]
+async fn test_dir_fs_crash_loses_an_unsynced_directory() {
+    let dir = Path::new("a/b/c");
+    for synced in [&[][..], &["a"], &["a/b"], &["a", "a/b"]] {
+        let fs = DirFs::default();
+        fs.mkdir_all(dir).await.unwrap();
+        fs.create(&dir.join("file")).await.unwrap();
+        fs.sync_dir(dir).await.unwrap();
+        for holder in synced {
+            fs.sync_dir(Path::new(holder)).await.unwrap();
+        }
+        fs.crash();
+        let kept = if synced == ["a", "a/b"] {
+            &["file"][..]
+        } else {
+            &[]
+        };
+        assert_eq!(names(&fs, dir).await, kept, "{synced:?}");
+    }
+}
+
 /// As on disk, a directory that doesn't exist can't be renamed, nor one renamed
 /// to a directory that holds files.
 #[compio::test]
@@ -296,8 +409,23 @@ async fn test_dir_fs_rename_refuses_a_missing_or_a_full_directory() {
     assert_eq!(names(&fs, Path::new("b")).await, ["file"]);
 }
 
+/// A directory in a renamed one would stay under its former name, where a crash
+/// that loses it wouldn't find it: the rename panics.
+#[compio::test]
+#[should_panic(expected = "a renamed directory holds another")]
+async fn test_dir_fs_rename_refuses_a_directory_that_holds_another() {
+    let fs = DirFs::default();
+    fs.mkdir_all(Path::new("a/old/sub")).await.unwrap();
+    fs.create(Path::new("a/old/sub/file")).await.unwrap();
+    let _ = fs.rename(Path::new("a/old"), Path::new("b/new")).await;
+}
+
+/// The names of the files in `dir`: none if it isn't there.
 async fn names(fs: &DirFs, dir: &Path) -> Vec<String> {
-    let entries = fs.list(dir).await.unwrap();
+    let entries = match fs.list(dir).await {
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        entries => entries.unwrap(),
+    };
     entries
         .iter()
         .map(|entry| entry.name.to_string_lossy().into_owned())
