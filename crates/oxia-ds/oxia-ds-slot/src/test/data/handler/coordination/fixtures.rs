@@ -31,11 +31,14 @@ use oxia_ds_shard::transport::{
 use oxia_ds_shard::{Director, LeaderCount, Leadership, Shard, ShardControl, ShardDirector};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_proto::services::replication::oxia_coordination_server::{
+    OxiaCoordination, OxiaCoordinationServer,
+};
 use roble::sim::SimFs;
 
 use crate::data::handler::CoordinationService;
 use crate::tests::fixtures::no_routes;
+use crate::tests::local::LocalServer;
 use crate::{CtlSlot, DataSlot, DataSlotConfig, SharedState};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -79,6 +82,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .without_time()
+        .with_ansi(false)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()
@@ -98,6 +102,7 @@ pub(super) type Sd<R = GrpcReplicationProvider> = Shard<SimFs, R>;
 pub(super) struct Env<R: ReplicationProvider + 'static = GrpcReplicationProvider> {
     pub(super) fs: SimFs,
     pub(super) director: Rc<Director<SimFs, R>>,
+    slot_ctx: SlotContext<DataSlot<Director<SimFs, R>>>,
     service: CoordinationService<Director<SimFs, R>>,
     /// The directory of the logs, on the disk.
     pub(super) wal_dir: Arc<TempDir>,
@@ -121,6 +126,13 @@ impl<R: ReplicationProvider + 'static> Env<R> {
         };
         shard.lead(leadership).await.unwrap();
         shard
+    }
+
+    /// A server of the service, shielded as on the internal port, for the calls of a coordinator that goes away.
+    pub(super) async fn serve(&self) -> LocalServer {
+        let service = CoordinationService::new(self.slot_ctx.clone());
+        let service = OxiaCoordinationServer::new(service).shielded();
+        LocalServer::start(|mut server| server.add_service(service)).await
     }
 
     /// The answer of the service to a call of `path` with `message`.
@@ -190,7 +202,8 @@ pub(super) async fn simulate_with<R: ReplicationProvider + 'static>(
                 let env = Env {
                     fs: FS.take().unwrap(),
                     director: Rc::clone(&slot_ctx.local().director),
-                    service: CoordinationService::new(slot_ctx),
+                    service: CoordinationService::new(slot_ctx.clone()),
+                    slot_ctx,
                     wal_dir,
                 };
                 test(env).await;

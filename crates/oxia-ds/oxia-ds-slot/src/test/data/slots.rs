@@ -15,7 +15,8 @@
 //! The gRPC servers of the two ports, as the data slots start them, and what they count on of grpc-compio
 //! and of the logger, on a bare server.
 
-use std::net::Ipv4Addr;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 
 use bytes::Bytes;
@@ -65,6 +66,25 @@ const CALLS: [(Port, &str, &[u8]); 4] = [
     ),
 ];
 
+/// A wildcard binds IPv6 where it can take IPv4 too. Even where sockets start
+/// IPv6-only, an IPv4 client must reach both ports.
+#[compio::test]
+async fn test_each_wildcard_port_accepts_ipv4() {
+    let server = TestServer::start_on(GrpcPortConfig {
+        bind_address: "0.0.0.0:0".to_owned(),
+        ..GrpcPortConfig::default()
+    })
+    .await;
+    let addresses: [SocketAddr; 2] = server.data.local_addrs().try_into().unwrap();
+    let connected =
+        addresses.map(|addr| TcpStream::connect((Ipv4Addr::LOCALHOST, addr.port())).map(drop));
+    server.close().await;
+    assert!(
+        connected.iter().all(Result::is_ok),
+        "{addresses:?}: {connected:?}"
+    );
+}
+
 /// Each service of each port takes a message longer than the windows of HTTP/2, and than the 4 MiB that
 /// gRPC takes by default: it answers as to a short one.
 #[compio::test]
@@ -84,6 +104,32 @@ async fn test_each_port_takes_large_messages() {
         assert_ne!(short.0, Code::Internal, "{path}: {short:?}");
         let long = answer(Bytes::from([message, &large].concat())).await;
         assert_eq!(long, short, "{path}");
+    }
+    server.close().await;
+}
+
+/// Each port widens the windows of the streams for a client that fills them, as grpc-go does: what
+/// comes between a ping and its answer is what the link takes. The window of the connection is wide from
+/// the start, so that a call that waits doesn't hold back the others.
+#[compio::test]
+async fn test_each_port_widens_the_windows_of_a_fast_client() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    for port in [Public, Internal] {
+        let mut client = RawClient::connect(server.data.local_addrs()[port as usize]);
+        let widened = client.next(RawClient::WINDOW_UPDATE);
+        assert_eq!(widened, ((16_u32 << 20) - 65_535).to_be_bytes(), "{port:?}");
+        client.send(RawClient::UNKNOWN, 0, &[0; 1024]);
+        let ping = client.next(RawClient::PING);
+        for _ in 0..4 {
+            client.send(RawClient::UNKNOWN, 0, &[0; 16 << 10]);
+        }
+        client.send(RawClient::PING, RawClient::ACK, &ping);
+        // The setting 4 alone: the window that a stream starts with
+        let settings = client.next(RawClient::SETTINGS);
+        let (id, window) = settings.split_at(2);
+        assert_eq!(id, [0, 4], "{port:?}");
+        let window = u32::from_be_bytes(window.try_into().unwrap());
+        assert!(window > 2 * 65_535, "{port:?}: {window}");
     }
     server.close().await;
 }
@@ -126,6 +172,18 @@ async fn test_ports_need_a_known_authentication_provider() {
     TestServer::start_with(TlsOptions::default(), auth).await;
 }
 
+/// Each port keeps the connection of a client that cancels many calls before the server takes them up, as
+/// when their deadlines pass together: the client's other calls go on.
+#[compio::test]
+async fn test_each_port_takes_any_number_of_cancelled_calls() {
+    let server = TestServer::start(TlsOptions::default()).await;
+    for (port, path, _) in [CALLS[0], CALLS[2]] {
+        let address = server.data.local_addrs()[port as usize];
+        assert_eq!(cancel_calls(address, path, 2_000), None, "{port:?}");
+    }
+    server.close().await;
+}
+
 /// Each port takes a header longer than the 16 KiB that grpc-compio takes by default.
 #[compio::test]
 async fn test_each_port_takes_long_headers() {
@@ -165,6 +223,27 @@ async fn test_each_port_serves_calls_over_tls() {
         );
         let refused = check(None).await.unwrap_err();
         assert_eq!(refused.code(), Code::Unavailable, "{port:?}");
+    }
+    server.close().await;
+}
+
+/// Each port keeps a client whose TLS handshake is slow, for longer than the 10 s that grpc-compio gives
+/// it by default.
+#[compio::test]
+async fn test_each_port_waits_for_a_slow_tls_handshake() {
+    let files = oxia_tls::tests::TempDir::new("slow-handshake");
+    let server = TestServer::start(files.key_pair("localhost")).await;
+    let clients = [Public, Internal].map(|port| {
+        let address = server.data.local_addrs()[port as usize];
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"\x16\x03\x01").unwrap();
+        client.set_nonblocking(true).unwrap();
+        (port, client)
+    });
+    oxia_rt::sleep(Duration::from_secs(11)).await;
+    for (port, mut client) in clients {
+        let read = client.read(&mut [0]).map_err(|error| error.kind());
+        assert_eq!(read, Err(ErrorKind::WouldBlock), "{port:?}");
     }
     server.close().await;
 }
@@ -276,6 +355,66 @@ async fn test_a_server_counts_the_calls() {
         }
     }
     assert!(!gather().contains("grpc_method=\"Other\""));
+}
+
+/// Opens `calls` calls to `path` on a connection to `address`, cancels them in the same write, and pings:
+/// the error code of the GOAWAY that comes before the answer to the ping, if one does. The frames are
+/// written by hand, as a client of HTTP/2 doesn't send a call that it cancels at once.
+fn cancel_calls(address: SocketAddr, path: &str, calls: u32) -> Option<u32> {
+    const HEADERS: u8 = 0x1;
+    const RST_STREAM: u8 = 0x3;
+    const SETTINGS: u8 = 0x4;
+    const PING: u8 = 0x6;
+    const GOAWAY: u8 = 0x7;
+    const ACK: u8 = 0x1;
+    const END_HEADERS: u8 = 0x4;
+    const CANCEL: u32 = 0x8;
+
+    let mut headers = Vec::new();
+    for (name, value) in [
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":path", path),
+        (":authority", "localhost"),
+        ("content-type", "application/grpc"),
+        ("te", "trailers"),
+    ] {
+        // A literal that isn't indexed (RFC 7541, 6.2.2), whose lengths fit in 7 bits
+        headers.push(0);
+        for text in [name, value] {
+            headers.push(u8::try_from(text.len()).unwrap());
+            headers.extend(text.as_bytes());
+        }
+    }
+    let frame = |kind: u8, flags: u8, stream: u32, payload: &[u8]| {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        [&length[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+    };
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend(frame(SETTINGS, 0, 0, &[]));
+    for call in 0..calls {
+        let stream = 2 * call + 1;
+        request.extend(frame(HEADERS, END_HEADERS, stream, &headers));
+        request.extend(frame(RST_STREAM, 0, stream, &CANCEL.to_be_bytes()));
+    }
+    request.extend(frame(PING, 0, 0, &[0; 8]));
+
+    let mut connection = TcpStream::connect(address).unwrap();
+    let timeout = Some(Duration::from_secs(60));
+    connection.set_read_timeout(timeout).unwrap();
+    connection.write_all(&request).expect("it takes the calls");
+    loop {
+        let mut head = [0; 9];
+        connection.read_exact(&mut head).expect("it answers");
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; usize::try_from(length).unwrap()];
+        connection.read_exact(&mut payload).expect("it answers");
+        match (head[3], head[4]) {
+            (GOAWAY, _) => return Some(u32::from_be_bytes(payload[4..8].try_into().unwrap())),
+            (PING, flags) if flags & ACK != 0 => return None,
+            _ => {}
+        }
+    }
 }
 
 /// The value of a counter of the calls to `method`, 0 without one.
@@ -402,6 +541,15 @@ impl TestServer {
 
     /// A server whose ports have `tls`, and check the tokens of the calls as `auth` says.
     async fn start_with(tls: TlsOptions, auth: AuthOptions) -> Self {
+        Self::start_on(GrpcPortConfig {
+            bind_address: "127.0.0.1:0".to_owned(),
+            tls,
+            auth,
+        })
+        .await
+    }
+
+    async fn start_on(port: GrpcPortConfig) -> Self {
         let files = TempDir::new("ports");
         let mut config = Config::default();
         config.server.cores = 1;
@@ -409,11 +557,6 @@ impl TestServer {
         config.storage.database.dir = files.0.join("db");
         config.feature_flags.authority_validation = Some(false);
         config.fill_defaults();
-        let port = GrpcPortConfig {
-            bind_address: "127.0.0.1:0".to_owned(),
-            tls,
-            auth,
-        };
         let port = GrpcServer::new("test", &port).await.unwrap();
         let (health, calls) = (ServerBridge::new(), ServerBridge::new());
         let factory = ReplicationProviderFactory::default();
@@ -432,7 +575,10 @@ impl TestServer {
             Some((manifest, calls.clone())),
         );
         let (public, internal) = ((port.clone(), health), Some((port, calls)));
-        assert!(format!("{:?}", public.0).starts_with("GrpcServer { address: 127.0.0.1:"));
+        assert!(
+            format!("{:?}", public.0)
+                .starts_with(&format!("GrpcServer {{ address: {}", public.0.address))
+        );
         let data = DataSlots::new(ctx, slot_config, shared, &bridge, public, internal);
         assert!(format!("{data:?}").starts_with("DataSlots { config: DataSlotConfig {"));
         let ((data, _), ctl) = (data.bootstrap(), ctl.bootstrap());
@@ -455,6 +601,52 @@ impl TestServer {
         self.data.await.unwrap();
         self.ctl.shutdown();
         self.ctl.await.unwrap();
+    }
+}
+
+/// A client that sends and reads the frames of HTTP/2 itself.
+struct RawClient(TcpStream);
+
+impl RawClient {
+    const SETTINGS: u8 = 4;
+    const PING: u8 = 6;
+    const WINDOW_UPDATE: u8 = 8;
+    /// No frame of HTTP/2 is of this type: the server skips them.
+    const UNKNOWN: u8 = 0xf0;
+
+    const ACK: u8 = 1;
+
+    /// Connects, and takes the settings of the server.
+    fn connect(address: SocketAddr) -> Self {
+        let mut client = RawClient(TcpStream::connect(address).unwrap());
+        let timeout = Some(Duration::from_secs(10));
+        client.0.set_read_timeout(timeout).unwrap();
+        let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+        client.0.write_all(preface).unwrap();
+        client.send(Self::SETTINGS, 0, &[]);
+        client.next(Self::SETTINGS);
+        client.send(Self::SETTINGS, Self::ACK, &[]);
+        client
+    }
+
+    fn send(&mut self, kind: u8, flags: u8, payload: &[u8]) {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        let header = [&length[1..], &[kind, flags, 0, 0, 0, 0]].concat();
+        self.0.write_all(&[&header, payload].concat()).unwrap();
+    }
+
+    /// The payload of the next frame of the type `kind` that is no answer. The others are skipped.
+    fn next(&mut self, kind: u8) -> Vec<u8> {
+        loop {
+            let mut header = [0; 9];
+            self.0.read_exact(&mut header).unwrap();
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0; length as usize];
+            self.0.read_exact(&mut payload).unwrap();
+            if header[3..5] == [kind, 0] {
+                return payload;
+            }
+        }
     }
 }
 

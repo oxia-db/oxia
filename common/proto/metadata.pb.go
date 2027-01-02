@@ -41,8 +41,10 @@ const (
 //	RUNNING --> DRAINING --> DRAINED
 //
 // A data server removed from the configuration is DRAINING, and DRAINED once
-// no ensemble has it and every shard caught up. Whether it is reachable
-// isn't stored: only the coordinator that runs observes it.
+// no ensemble has it and every shard caught up. One that is back in the
+// configuration before that, at the same internal address, is RUNNING again.
+// Whether it is reachable isn't stored: only the coordinator that runs
+// observes it.
 type DataServerState int32
 
 const (
@@ -629,7 +631,7 @@ type LoadBalancer struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	 
 	ScheduleInterval string `protobuf:"bytes,1,opt,name=schedule_interval,json=scheduleInterval,proto3" json:"schedule_interval,omitempty" yaml:"scheduleInterval,omitempty"`
-	// Unused: kept so that a configuration that sets it still loads.
+	// How long the leader of a shard stays where it is after a transfer failed.
 	 
 	QuarantineTime string `protobuf:"bytes,2,opt,name=quarantine_time,json=quarantineTime,proto3" json:"quarantine_time,omitempty" yaml:"quarantineTime,omitempty"`
 	unknownFields  protoimpl.UnknownFields

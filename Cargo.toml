@@ -120,10 +120,10 @@ futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.14.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # Its generator of the services that the servers implement. Its default features
 # are those of prost-build, which it is made on.
-grpc-compio-build = "0.13.0"
+grpc-compio-build = "0.14.0"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
 # RustCrypto, as the crate has no ring backend, and its PEM keys, which the
@@ -213,10 +213,9 @@ serde_json = "1"
 # booleans and `1_000`, and ignore merge keys.
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 # The store of a shard's database (D1), with its metrics, which a store records
-# only when its factory is given a meter provider. From 0.3.3, for the data
-# syncs of the log, and the reads of its files into a reused buffer, and from
-# 0.3.4, for nanometer 0.2.
-roble = { version = "0.0.0-dev", default-features = false, features = ["opentelemetry"] }
+# only when its factory is given a meter provider. From 0.4.0, whose batches take
+# a range deletion that ends before its start, as Pebble's do.
+roble = { version = "0.4.0", default-features = false, features = ["opentelemetry"] }
 # The limit of a process's open files, which the servers raise and tests lower, and the
 # signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
@@ -250,8 +249,8 @@ tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-# The format of the logs (D23), which only the tests read yet. Its default
-# features add the colours, and the records of the `log` crate.
+# The format of the logs (D23). Its default features add the colours, which only
+# oxia-logging turns on, and the records of the `log` crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 # The global allocator of oxia-rs and of the tests, on every target that
 # jemalloc supports (all but MSVC's): musl's, which the image links, is slow
@@ -270,9 +269,6 @@ twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"]
 # as nanometer patches them: patching only the SDK pulls in a second copy of the
 # API crate.
 [patch.crates-io]
-# Test only, until a release of roble has it: a creation that stopped is finished beside our marker (merlimat/roble#282)
-roble = { git = "https://github.com/mattisonchao/roble", rev = "7e20365d64371bfb9d959e40bb0295d2160a47cd" }
-roble-format = { git = "https://github.com/mattisonchao/roble", rev = "7e20365d64371bfb9d959e40bb0295d2160a47cd" }
 opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 

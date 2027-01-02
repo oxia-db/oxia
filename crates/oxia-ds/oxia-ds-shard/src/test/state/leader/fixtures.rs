@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Log as Wal};
+use oxia_ds_db::kvstore::tests::new_sim_fs;
 use oxia_ds_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
@@ -39,6 +40,7 @@ use crate::director::tests::closing_well;
 use crate::error::ShardError;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
+    without_retention,
 };
 use crate::state::leader::Leader;
 use crate::tests::files::Files;
@@ -274,7 +276,7 @@ pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
 
 impl Env {
     fn new() -> Self {
-        let fs = SimFs::new();
+        let fs = new_sim_fs();
         let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
             databases: databases(fs.clone(), "data"),
@@ -289,17 +291,26 @@ impl Env {
 }
 
 impl Env {
-    /// Seeds the shard with the writes 0 to 9 in its database, of term
-    /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
-    /// before `wal_term_two_offset` of term 1, the others of term 2.
-    pub(super) async fn seed(&self, wal_first_offset: i64, wal_term_two_offset: i64, db_term: i64) {
+    /// Seeds the shard with the writes 0 to `db_offset` in its database, of
+    /// term `db_term`, and those up to 9 in its log from `wal_first_offset`,
+    /// if not -1: those before `wal_term_two_offset` of term 1, the others of
+    /// term 2.
+    pub(super) async fn seed(
+        &self,
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+        db_offset: i64,
+        db_term: i64,
+    ) {
         for offset in 0..10 {
             let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
             entry.term = if offset < wal_term_two_offset { 1 } else { 2 };
             if wal_first_offset != INVALID_OFFSET && offset >= wal_first_offset {
                 self.append(&entry).await;
             }
-            self.apply(&entry).await;
+            if offset <= db_offset {
+                self.apply(&entry).await;
+            }
         }
         self.update_term(db_term).await;
     }
@@ -309,7 +320,7 @@ impl Env {
         wal_first_offset: i64,
         wal_term_two_offset: i64,
     ) -> Lc {
-        self.seed(wal_first_offset, wal_term_two_offset, 2).await;
+        self.seed(wal_first_offset, wal_term_two_offset, 9, 2).await;
         let lc = self.open().await;
         new_term(&lc, 3).await.unwrap();
         lc
@@ -418,10 +429,18 @@ impl Env {
     }
 
     /// The environment with segments of `segment_size` in its logs: small
-    /// ones for a test that fills one, which the log trims once applied.
+    /// ones for a test that fills one.
     pub(in crate::state::leader) fn with_segment_size(self, segment_size: u64) -> Env {
         Env {
             wal: log_config_with(&self.wal_dir.0, segment_size),
+            ..self
+        }
+    }
+
+    /// The environment whose logs trim the entries once they are applied.
+    pub(in crate::state::leader) fn without_retention(self) -> Env {
+        Env {
+            wal: without_retention(self.wal),
             ..self
         }
     }

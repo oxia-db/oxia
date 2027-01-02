@@ -1594,9 +1594,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59e9963d28054ef01227f3d9062ce5c629d52972e2b6fea4d4476d70ae827019"
+checksum = "da6e297e5715cc7db914395d0a557aa2194ef1785b723ca4bef5d8f4f73aea1d"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1615,6 +1615,7 @@ dependencies = [
  "libc",
  "nix",
  "percent-encoding",
+ "pin-project-lite",
  "rustix",
  "rustls",
  "rustls-native-certs",
@@ -1630,9 +1631,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio-build"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36d0f871b2b2c78187a6a80b586eee71249693c685ec9e967f0fb9badd468a96"
+checksum = "114488dfeaf7782f7256c8086dd398b6d520880aecaa791af7a0160b3fb0fdbe"
 dependencies = [
  "prettyplease 0.3.0",
  "proc-macro2",
@@ -2326,9 +2327,9 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.31.4"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -3039,6 +3040,7 @@ name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
  "oxia-yaml",
+ "rustix",
  "serde",
  "thiserror",
  "tracing",
@@ -3113,6 +3115,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "grpc-compio",
+ "oxia-rt",
  "socket2",
 ]
 
@@ -3157,6 +3160,7 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-async",
  "oxia-auth",
  "oxia-error",
  "oxia-metrics",
@@ -3168,6 +3172,7 @@ dependencies = [
  "serde",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3866,8 +3871,9 @@ dependencies = [
 
 [[package]]
 name = "roble"
-version = "0.0.0-dev"
-source = "git+https://github.com/mattisonchao/roble?rev=7e20365d64371bfb9d959e40bb0295d2160a47cd#7e20365d64371bfb9d959e40bb0295d2160a47cd"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efbc4b228890738d880b31687d7d4cc44250046e55cae977fc5b144d7454c8d1"
 dependencies = [
  "compio",
  "libc",
@@ -3879,8 +3885,9 @@ dependencies = [
 
 [[package]]
 name = "roble-format"
-version = "0.0.0-dev"
-source = "git+https://github.com/mattisonchao/roble?rev=7e20365d64371bfb9d959e40bb0295d2160a47cd#7e20365d64371bfb9d959e40bb0295d2160a47cd"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a2aac549696c9871231667ea14b6f2f01ed9503c0273c93154d638465e7e8b9"
 dependencies = [
  "crc-fast",
  "snap",

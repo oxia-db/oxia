@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::process::Command;
+use std::fs::File;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
+
+use rustix::fs::{self, Mode, OFlags};
+use rustix::pty::{self, OpenptFlags};
 
 use super::*;
 
@@ -67,12 +72,32 @@ fn test_configure_logger_without_json_applies_level() {
     if let Some(stdout) = run_alone("test_configure_logger_without_json_applies_level") {
         assert!(stdout.contains("a warning"), "{stdout}");
         assert!(!stdout.contains(JSON_WARNING), "{stdout}");
+        // Not a terminal, so without colors
+        assert!(!stdout.contains(ESCAPE), "{stdout}");
         return;
     }
     configure_logger(Level::WARN, false);
     assert!(!tracing::enabled!(Level::INFO));
     assert!(tracing::enabled!(Level::WARN));
     tracing::warn!("a warning");
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_configure_logger_colors_the_logs_of_a_terminal() {
+    let test = "test_configure_logger_colors_the_logs_of_a_terminal";
+    let Some(mut command) = child(test) else {
+        configure_logger(Level::WARN, false);
+        tracing::warn!("a warning");
+        return;
+    };
+    let colored = run_on_terminal(command.env_remove("NO_COLOR"));
+    assert!(colored.contains("a warning"), "{colored}");
+    assert!(colored.contains("\x1b[33m WARN\x1b[0m"), "{colored}");
+
+    let plain = run_on_terminal(command.env("NO_COLOR", "1"));
+    assert!(plain.contains("a warning"), "{plain}");
+    assert!(!plain.contains(ESCAPE), "{plain}");
 }
 
 /// A logger configured again keeps its format, and takes the new level. Not in
@@ -158,23 +183,53 @@ fn debug_enabled() -> bool {
 /// tests of this binary would write to it. In that process, where the test
 /// runs, `None`.
 fn run_alone(test: &str) -> Option<String> {
-    const CHILD: &str = "OXIA_TEST_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        return None;
-    }
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::{test}");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+    let output = child(test)?.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
     Some(stdout)
 }
+
+/// The command that runs the test `test` alone, in a process of its own. In that
+/// process, `None`.
+fn child(test: &str) -> Option<Command> {
+    const CHILD: &str = "OXIA_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return None;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([name.as_str(), "--exact", "--color=never"])
+        .env(CHILD, "1");
+    Some(command)
+}
+
+/// Runs `command` with a terminal as its standard output, and returns what it
+/// wrote there once it succeeded.
+fn run_on_terminal(command: &mut Command) -> String {
+    let terminal = pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    pty::grantpt(&terminal).unwrap();
+    pty::unlockpt(&terminal).unwrap();
+    let name = pty::ptsname(&terminal, Vec::new()).unwrap();
+    let flags = OFlags::WRONLY | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let stdout = fs::open(name, flags, Mode::empty()).unwrap();
+    let mut child = command.stdout(stdout).spawn().unwrap();
+    // The command keeps its side of the terminal open, which would never end
+    command.stdout(Stdio::null());
+
+    let mut written = Vec::new();
+    // On Linux, the end is an error (EIO), after all that was written
+    let _ = File::from(terminal).read_to_end(&mut written);
+    let written = String::from_utf8_lossy(&written).into_owned();
+    assert!(child.wait().unwrap().success(), "{written}");
+    written
+}
+
+/// What starts the escape codes of a terminal, such as its colors.
+const ESCAPE: char = '\x1b';
 
 /// The message of `tracing::warn!("a warning")` as the JSON logger writes it,
 /// wherever its line starts: libtest writes the name of a test before it runs

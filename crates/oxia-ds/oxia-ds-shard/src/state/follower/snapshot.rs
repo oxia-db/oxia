@@ -13,8 +13,6 @@
 // limitations under the License.
 //! The install of the snapshot of a leader, in place of the log and the database.
 
-use std::rc::Rc;
-
 use buffa::MessageView;
 use oxia_ds_db::{Database, DatabaseReader, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::SnapshotChunkView;
@@ -24,7 +22,7 @@ use roble::Fs;
 use super::Follower;
 use crate::error::ShardError;
 use crate::shard::Storage;
-use crate::state::{ShardState, check_term};
+use crate::state::{ShardState, ShardStateInner, check_term};
 use crate::transport::ReplicationProvider;
 use crate::{Shard, ShardLifecycle, SplitRange};
 
@@ -33,7 +31,7 @@ pub(crate) struct Loaded<F: Fs + 'static, R: ReplicationProvider + 'static> {
     /// It has the files, and is to be closed whatever becomes of them.
     pub(crate) loader: SnapshotLoader<F>,
     /// The state of the shard as the snapshot came.
-    came: Rc<ShardState<F, R>>,
+    came: ShardState<F, R>,
     /// The range that it has, of the split child.
     split: Option<SplitRange>,
     /// The offset of the last entry that it holds.
@@ -67,8 +65,8 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
     split: Option<SplitRange>,
     mut requests: Requests,
 ) -> Result<Option<Loaded<F, R>>, ShardError> {
-    let (namespace, id) = (&shard.inner.namespace, shard.inner.id);
-    let databases = &shard.inner.config.databases;
+    let (namespace, id) = (&shard.inner.context.namespace, shard.inner.context.id);
+    let databases = &shard.inner.context.config.databases;
     let ctx = shard.inner.tasks.ctx();
     let (came, split) = {
         // The shard opens first: that removes every snapshot that it finds
@@ -175,7 +173,7 @@ pub(crate) async fn load<F: Fs + 'static, R: ReplicationProvider + 'static>(
 /// - [`ShardError::ChangeFailed`]: the database, the files of the snapshot, or the new log failed.
 pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     shard: &Shard<F, R>,
-    state: &Rc<ShardState<F, R>>,
+    state: &ShardState<F, R>,
     term: i64,
     loaded: &mut Loaded<F, R>,
 ) -> Result<i64, ShardError> {
@@ -190,16 +188,17 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     //
     // What a member without a term has counts for nobody, and it takes no stream: it needs the snapshot, whatever
     // that holds. No such member has applied anything, as the term is on disk before the first entry
-    let (log, offset) = (state.log(), loaded.applied_offset);
+    let log = state.log().ok_or(ShardError::NotMember)?;
+    let offset = loaded.applied_offset;
     let last = log.last_entry_id().await?;
     // A stream since, for a child of the parent: the snapshot has the records of the other child
     let has_range = split.is_none() || split == loaded.split.as_ref();
     // A term has one leader: this one doesn't give way to a snapshot
-    let leads = matches!(&**state, ShardState::Leader(_));
+    let leads = matches!(&**state, ShardStateInner::Leader(_));
     let has_term = state.term() != INVALID_TERM;
     let is_applied = has_term && log.applied_offset() > offset;
     let is_past = has_term && last.offset > offset || is_applied;
-    let is_of_leader = last.term == state.term() || state.has_followed();
+    let is_of_leader = last.term == state.term() || state.followed().is_some();
     // Then all of it is committed, and the leader has it, though it may not know yet that it is committed
     let is_all_applied = last.offset <= log.applied_offset();
     if !leads && is_past && (is_of_leader || is_all_applied) && loaded.split.is_none() {
@@ -210,8 +209,8 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         //
         // Not for a split child, whose range the install records
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.inner.context.namespace,
+            shard = shard.inner.context.id,
             term,
             snapshot_offset = offset,
             head_offset = last.offset,
@@ -219,7 +218,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         );
         return Ok(offset);
     }
-    let has_changed = !Rc::ptr_eq(state, &loaded.came);
+    let has_changed = !state.is_same(&loaded.came);
     let keeps_entries = last.offset > offset && (is_of_leader || has_changed);
     // A member whose log goes on past what it applied never needs a snapshot that holds less than that. What it
     // applied is committed, so the leader has it, and sends a snapshot without a truncation before only once it
@@ -232,6 +231,7 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
     is_whole
         .map_err(|error| ShardError::from(error).change_failed("failed to complete snapshot"))?;
 
+    let context = &shard.inner.context;
     let Storage { log, db, commit } = state.close().await?;
     // Until the snapshot is there, the shard has all that it had on disk, its log included. The open then starts
     // a new log
@@ -245,27 +245,28 @@ pub(crate) async fn swap<F: Fs + 'static, R: ReplicationProvider + 'static>(
         completed.map_err(|error| {
             ShardError::from(error).change_failed("failed to complete snapshot")
         })?;
-        let opened = shard.open_storage(None).await;
+        let opened = context.open_storage(None).await;
         opened.map_err(|error| error.change_failed("failed to initialize database"))
     };
     let storage = match replaced.await {
         Ok(storage) => storage,
         Err(error) => {
-            shard.recover(commit.heard()).await;
+            let next = context.recover(commit.heard(), state.followed()).await;
+            shard.change_state(next);
             return Err(error);
         }
     };
     let ack_offset = storage.log.applied_offset();
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.inner.context.namespace,
+        shard = shard.inner.context.id,
         term = storage.db.reader().term().number,
         snapshot_size = loaded.size,
         commit_offset = ack_offset,
         "Successfully installed snapshot"
     );
     let split = loaded.split.take();
-    shard.become_follower(Follower::new(shard, storage, split, true, None));
+    shard.change_state(Follower::new(context, storage, split, true, None).into());
     Ok(ack_offset)
 }
 
@@ -275,11 +276,11 @@ fn check_leader<F: Fs + 'static, R: ReplicationProvider + 'static>(
     state: &ShardState<F, R>,
     term: i64,
 ) -> Result<Option<&SplitRange>, ShardError> {
-    let split = match state {
-        ShardState::Follower(follower) if follower.is_streaming() => {
+    let split = match &**state {
+        ShardStateInner::Follower(follower) if follower.is_streaming() => {
             return Err(ShardError::StreamAlreadyOpen);
         }
-        ShardState::Follower(follower) => follower.split.as_ref(),
+        ShardStateInner::Follower(follower) => follower.split.as_ref(),
         _ => None,
     };
     // A member without a term takes any

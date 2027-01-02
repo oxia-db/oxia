@@ -232,6 +232,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | The tracker's mutex and condition | Plain fields of the quorum, the last entry that each member holds. Each vote counts them, and moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
+| The goroutine that trims the log | A task of the log, which tells fanwal how far it may trim (§4). |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock, and the goroutine that expires the sessions | None: the calls change the live sessions directly, on the thread of the shard, and one task expires them (§3.3). |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
@@ -258,33 +259,41 @@ the result. Here a lock is left for the changes alone, `control`, a fair mutex t
 change at a time has it, in the order in which they came, across all that it waits for: flushes, syncs
 and RPCs. The clients don't take it.
 
-**The shard decides when a call runs, and the state what it does.** Every call is a method of the shard
-(`handler/`), and each of its functions has no logic of its own: it gets the state, and makes the same call on it.
-`ShardState` has the traits of the shard, for each of its callers: the macro `enum_dispatch` passes a call on to the
-state that it is. Each state implements the calls that it takes, in its own file, and refuses the others. The
-traits refuse by default, with the role of the shard, so that only `Leader` has the calls of the clients.
+**The shard decides when a call runs, and the state what it does.** Every call is a method of the shard (`handler/`),
+and each of its functions has no logic of its own: it gets the state, and makes the same call on it. `ShardStateInner`,
+which a `ShardState` derefs to, has the traits of the clients as the shard does, and `ShardLifecycle` for the calls of
+the coordinator and of the leaders of other servers: the macro `enum_dispatch` passes a call on to the state that it
+is. Each state implements the calls that it takes, in its own file, and refuses the others. The traits refuse by
+default, with the role of the shard, so that only `Leader` has the calls of the clients.
 
-A change, of the coordinator or of a leader on another server, runs in a task of the shard, which goes on to its end
-also if the caller goes away. It takes the `control`, and then has the state, for which the files open if they
-aren't open. What several states do for a change is in one function each, in `state/state.rs`, right under the table
+A change, of the coordinator or of a leader on another server, runs on the task of its call, which goes on to its end
+also if the caller goes away: the services of the internal port are shielded. The `Tasks` of the shard track it, so that
+the close and the deletion wait for it. It takes the `control`, opens the files of the shard if they aren't open, and
+then has the state. Only the end of its slot cuts it, as a slot fails, or as the last grace of a port is over: that
+leaves on disk what a crash does.
+
+What several states do for a change is in one function each, in `state/state.rs`, right under the table
 of what each change does in each state: the checks of a new term, the fence in it, the truncation, and the start of
 a stream.
 
 **Who opens the files closes and deletes them**: the shard. It opens its `Storage`, which is the log, the database,
 and what is committed, and passes it from one state to the next. So a deletion is the shard's too, the same in every
-state.
+state. It removes the database only once the log is gone, where Go removes it all the same: the next call opens what
+a failure leaves, and a log without the database that has the entries before it would take those of a leader, and
+never apply one.
 
-**A state changes the shard itself.** It looks first whether it takes the call, and to refuse it is to return:
-nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its `Storage`
-back, still open. Whoever has that has the shard become the
-next state (`become_fenced`, `become_follower`, `become_leading`, `become_closed`), also if the change fails.
-Until then the shard keeps the one that has closed, which still tells its term and how far its log is. So
-there is always a state while the files are open, and whoever hears the answer finds the shard in the next
-one, or in a later one.
+**A change gives the shard its next state.** The state looks first whether it takes the call, and to refuse it is to
+return an error: nothing happened. Otherwise it closes (`ShardLifecycle::close`), which ends its parts and gives its
+`Storage` back, still open. It returns the next state, made of that, also if the change fails, with the answer to the
+call (`Changed`), and the shard puts it in the place of the one before, in one function (`change_state`). An install
+does the same, as it takes the place of the files. Until then the shard keeps the one that has closed, which still
+tells its term and how far its log is. So the shard always has a state, and whoever hears the answer finds it in the
+next one, or in a later one. If the close itself fails, as a part of the state panicked, the closed state stays, and
+takes no other change.
 
 A change that panics leaves the state that has closed behind. It has nothing to give out any more, so every
 later change hears that the shard is closed: the process ends then. A
-deletion leaves no state, and cancels the context of the shard, which then takes no call: a new term
+deletion leaves a `NotMember` without files, and cancels the context of the shard, which then takes no call: a new term
 that waits behind it hears so, and the coordinator, which repeats it, gets a new member, which is empty.
 
 **What doesn't take the `control`.** The calls of the clients, and those that only a leader takes, to attach a
@@ -292,18 +301,20 @@ follower, to detach an observer or to freeze the writes, go to the state that th
 while the shard changes: they leave the state where it is. The term ends them as it ends. And a snapshot loads
 without it (§3.4).
 
-What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose
-clones are the same shard: the calls, the changes and the parts of the shard hold it too, for its id,
-its namespace, its configuration, its tasks, what it shows, and its metrics.
+What the director holds is the `Shard`, which has the trait of each caller. It is a handle, whose clones are the same
+shard: the calls and the changes of the shard hold it too. The states and their parts don't. They hold its
+`ShardContext`: its id, its namespace, its configuration, its context, and its metrics. The shard has its state, and no
+state has its shard, so the two don't keep each other.
 
-A shard ends by its close, or by its deletion. It doesn't end as its last holder goes. The close cancels its
-context, waits for the change that runs and for the snapshots that load, and then closes the state and the files.
-The changes that wait for the `control` hear that the shard is closed once the one before them has ended. It leaves no
-state: a leader has its quorum, which holds the shard, so the two would keep each other for ever. The director closes
-its shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its
-grace is over, and the close of the director as the slot stops waits for those that still run. A director that is
-dropped without its close, as by a panic, has each shard forget its state, which gives back the files and the memory.
-No part of a shard asks it for a change, or closes it: a change waits for the parts, which would wait for the change.
+A shard ends by its close, or by its deletion. The close cancels its context, waits for the change that runs and for
+the snapshots that load, and then closes the state and the files. The changes that wait for the `control` hear that the
+shard is closed once the one before them has ended. It leaves a `NotMember` without files. The director closes its
+shards at the same time, each in a task of its own that goes on to its end: the slot drops its shutdown once its grace
+is over, and the close of the director as the slot stops waits for those that still run. A director that is dropped
+without its close, as by a panic, ends the context of its shards, which refuse their calls from then on. A shard that
+is dropped without a close goes with its last holder: only the shard has its tasks, whose drop ends its context, and
+with it the parts, which give back the files and the memory. No part of a shard asks it for a change, or closes it: a
+change waits for the parts, which would wait for the change.
 
 **What the terms order.** A leader calls this member only once the coordinator has had its answer to the
 new term, and each state refuses a call of another term. Every leader says its term, in the header of the stream
@@ -356,7 +367,7 @@ little as can be holds up a change:
   gives a call 30 s, which the server keeps by itself, but for the election of a split child, which has no
   limit. A later term, or a deletion, waits for it until then: a coordinator sends one election at a time. The
   shard is then fenced in the term of the election, with all of its entries, also the one that the election
-  proposed, and the later term goes on from there. An election whose caller is gone logs its failure itself.
+  proposed, and the later term goes on from there.
 
 Nothing else ends a change of the shard: one that waits has its turn also if its caller is gone. A
 truncation whose leader is gone cuts nothing under the stream of the next one, as a shard whose stream is
@@ -384,15 +395,17 @@ find the ones nobody has guarded ([testing](5-testing.md) §5).
 
 ### 3.3 The states and their parts
 
-A shard whose files are open has a state: the role that it has in its term, with all
-that belongs to it. It is one of the four values of the enum `ShardState` of
-`oxia-ds-shard`. Each is a type with a module of its own in `state`, so that what only a
+A shard always has a state: the role that it has in its term, with all that belongs to
+it. It starts as `NotMember`, without files, which the first change opens. `ShardState` of
+`oxia-ds-shard` is a handle on it, whose clones are the same state: a call that has one goes
+on with it while the shard goes to the next. Behind it is one of the four values of the enum
+`ShardStateInner`. Each is a type with a module of its own in `state`, so that what only a
 leader has, for example, is all in one place. What each change does in each state is in
 `state/state.rs`, as a table.
 
 | State | When | In `state` |
 |---|---|---|
-| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. Nothing works on them. | its files alone |
+| `NotMember` | It has no term, or its files aren't open: no change came yet, a leader called this member before the coordinator did, or the member lost its files. Nothing works on them. | its files alone, if they are open |
 | `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |
 | `Follower` | It takes the entries of the leader of its term. | `follower` |
 | `Leader` | It leads its term. It alone serves the clients. | `leader` |
@@ -402,7 +415,7 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ Shard          a shard, whose changes have its state in turn, one of:
-   ├─ NotMember   the Log and the database
+   ├─ NotMember   the Log and the database, if they are open
    ├─ Fenced      the worker
    ├─ Follower    the worker, and the ReplicationReceiver of a stream, which appends to the Log
    └─ Leader      the worker, Quorum, which appends to the Log and has a ReplicationSender for each
@@ -588,8 +601,9 @@ It refuses the snapshot if
 - if its last entry is of the term, or if it has followed the leader of the term, also if the coordinator has fenced
   it again in that term since: the leader sends the entries of earlier terms too, so their term doesn't tell;
 - if it has applied all that it has, as after a snapshot of an earlier leader, whose log is empty: what is applied is
-  committed, so each later leader has it. A new one may not know yet that it is committed, and then sends a snapshot
-  that ends before it.
+  committed, so each later leader has it. A new one may not know yet that it is committed. A Go leader then sends a
+  snapshot that ends before it, which the election waits for. One here goes by the end of its log, and sends the
+  entries after what the member has (`Quorum::agree`).
 
 It answers the offset of the snapshot, as if it had installed it. The leader sends the entries after the snapshot
 again, and gets the acks for them, which a majority can need: the leader may have lost those that it got, or have only
@@ -638,7 +652,7 @@ open: once it is closed, the cursors end, and it only tells how far it went.
 |---|---|---|---|
 | `durable_offset` | On this server's disk. | The log. | The senders, and the quorum: it is this server's vote. |
 | The commit offset, `CommitOffset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | The state of the shard, which has it beside the log: the quorum counts the members, and a worker of a stream hears it from the leader. | The worker that applies. A sender passes it on to its member. |
-| `applied_offset` | In the database. | The worker that applies. | The log, which trims up to it. |
+| `applied_offset` | In the database. | The worker that applies. | No one. The log never trims past it. |
 
 The one that a follower hears from its leader can be past what the follower holds. `CommitOffset` keeps that
 one too, from one state to the next, and a fenced member reports it, so that the next leader truncates nothing
@@ -663,12 +677,19 @@ that is committed.
   `previous_entry_crc`. The worker reads the committed entries with a cursor too,
   applies them, then moves the applied offset. fanwal serves the last entries from its
   buffer, so the follower needs no copy of its own (Go's `appendedEntries`).
-- **Trimming.** fanwal removes a sealed segment once the applied offset passes its
-  last entry, after the shard flushes its database (`before_trim`): the database
-  keeps no log of its own, so the entries leave the log only once their writes are on
-  disk. A flush that fails skips the trim, which fanwal tries again later. There is
-  no retention by time: `storage.wal.retention` is ignored, with a warning, and a
-  follower further behind than the log gets a snapshot.
+- **Trimming.** The log keeps its entries for `storage.wal.retention`, an hour by default,
+  as in Go. So a member that was away for less goes on from them. Without that, it would
+  need a snapshot of the whole database as soon as the leader has filled a segment, and
+  another one if the clients fill the next while the first is sent. A task of the log
+  (`LogTrimmer`) looks for the last entry that is past the retention, by a binary search on
+  the times that the leaders gave the entries: every 10 minutes, as Go's, or more often if
+  the retention is shorter. It goes no further than the applied offset. fanwal then
+  removes the sealed segments up to there, after the shard flushes its database
+  (`before_trim`): the database keeps no log of its own, so the entries leave the log only
+  once their writes are on disk. A flush that fails skips the trim, which fanwal tries
+  again once more entries are past the retention, or the next segment is full. The task
+  lasts as long as the log is open, across the states of the shard: a follower gets a new
+  one with each stream of its leader, which would start the wait over.
 - **Snapshots.** One that takes the place of the database makes the log void (§3.4): a
   new one starts, empty. The first entry after the snapshot starts it at its offset
   (`reset`), chained after the CRC the leader sends.
@@ -688,7 +709,9 @@ that is committed.
 - **One log per shard, as today.**
 
 **Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
-removes files.
+removes files. With fanwal 0.9, on Linux, a trim removes 60 segments in 6 ms, in which the
+log appends nothing. A log keeps a file open for each segment, and takes about 0.5 ms to
+open for each.
 
 ## 5. The database
 
@@ -758,6 +781,14 @@ and the database makes sure of it itself, whoever has it.
 there, durable and in their order, until the worker takes the next one. And an entry
 that fails to apply must hold back those after it, which through a channel would be on
 their way already.
+
+**A store that takes no change any more ends the server.** The next flush makes up for one
+that failed, unless it is the store's MANIFEST that failed: roble then refuses every change
+until the store opens again. Nothing opens it while the shard has its files open, and they
+stay open from one state to the next (§3.2): a leader would go on until its memtables are
+full, and then answer no write, while it still says that it leads. So the next flush of
+such a store panics (`kvstore::changes`), and the store opens as the server starts again.
+Go's server panics too, as soon as the MANIFEST fails: Pebble calls `Fatalf`.
 
 **The old notifications** are trimmed every tenth of their retention, within 500 ms and
 5 minutes, as in Go. The database says when the next trim is due, and its owner runs it,
@@ -894,13 +925,6 @@ bet on small shards.
   entries to count them, and its memtables to count their records.
 - The statistics of a scan, its seeks and its steps, which the test of the prefix
   iterator that seeks over the keys between its ranges counts.
-- A range deletion whose start isn't below its end, which roble's batch refuses and
-  Pebble's writes, to delete nothing. The Go database writes one from the start of a
-  range deletion without an end up to the empty key, when the range holds more than 100
-  records, with the natural encoding, without `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`
-  and with the notifications off. Until roble writes it too, such a write fails in
-  Rust with an error of the store, not as a rejected write: its entry doesn't apply,
-  where Go's does.
 
 The tests of the Go `kvstore` package pass on roble, ported, except those that wait for
 the directories, the statistics and the write-stall metrics

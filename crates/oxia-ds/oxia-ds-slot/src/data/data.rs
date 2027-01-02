@@ -90,6 +90,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationProvider + 'static> DataSlot<Directo
             log_config: LogConfig {
                 base_dir: storage.wal.dir.clone(),
                 segment_size: storage.wal.segment_size.unwrap_or(DEFAULT_SEGMENT_SIZE),
+                retention: storage.wal.retention.to_duration(),
             },
             log_buffer,
             replication_provider,

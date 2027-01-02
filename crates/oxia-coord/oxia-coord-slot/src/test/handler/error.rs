@@ -22,6 +22,7 @@ fn test_management_server_returns_metadata_errors() {
         namespace: name(),
         replication_factor: 2,
         data_servers: 1,
+        configured: 3,
     };
     let left = MetadataError::DataServerLeft {
         name: name(),
@@ -67,7 +68,7 @@ fn test_management_server_returns_metadata_errors() {
         (
             too_few,
             Code::FailedPrecondition,
-            "failed to patch namespace \"a\": namespace \"a\" has replicationFactor=2 but only 1 servers are configured",
+            "failed to patch namespace \"a\": namespace \"a\" has replicationFactor=2 but only 1 of the 3 configured servers take shards",
         ),
         (
             MetadataError::DataServerUnnamed(name()),

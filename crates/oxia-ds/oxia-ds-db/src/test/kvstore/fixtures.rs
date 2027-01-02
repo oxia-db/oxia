@@ -38,7 +38,7 @@ use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
 use crate::kvstore::Comparison::Equal;
-use crate::tests::OnDisk;
+use crate::tests::{OnDisk, poll_now};
 use crate::{DbError, Factory, FactoryConfig};
 
 /// The namespace of the stores of the tests.
@@ -56,10 +56,22 @@ pub(crate) const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchic
 pub(crate) const KEY_BEFORE_INTERNAL_REGION: &[u8] = b"\xff\xffa";
 pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 
+/// A simulated filesystem with the directory of the data, which is there before the
+/// server: a crash keeps it.
+pub fn new_sim_fs() -> SimFs {
+    let fs = SimFs::new();
+    let made = async {
+        fs.mkdir_all(&FactoryConfig::default().data_dir).await?;
+        fs.sync_dir(Path::new(".")).await
+    };
+    assert!(matches!(poll_now(made), Poll::Ready(Ok(()))));
+    fs
+}
+
 /// Runs `test` with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub(crate) async fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
-    simulate_on(SimFs::new(), test).await
+    simulate_on(new_sim_fs(), test).await
 }
 
 /// As [`simulate`], on `fs`.

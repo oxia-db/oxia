@@ -32,6 +32,11 @@ type Runtime interface {
 
 	CreateDataServer(name string, dataServer *proto.DataServer) bool
 	DeleteDataServer(name string)
+	// RestoreDataServer cancels the drain of a data server that the
+	// configuration has again, at the internal address that it drains from. It
+	// returns false if the data server left for good: it is DRAINED, or the
+	// configuration has another one under its name, at another address.
+	RestoreDataServer(name string, dataServer *proto.DataServer) (bool, error)
 	// DrainedDataServer deletes the stored status of a data server that
 	// left the configuration and is DRAINED, and drops it from the pending
 	// deletes of the shards: its name is then free. It returns

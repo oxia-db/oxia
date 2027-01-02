@@ -28,13 +28,13 @@ use super::quorum::Quorum;
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::log::Log;
-use crate::shard::Storage;
+use crate::shard::{ShardContext, Storage};
 use crate::state::apply_worker::ApplyWorker;
-use crate::state::{check_new_term, check_term, fence, follow, truncate};
+use crate::state::{Changed, check_new_term, check_term, fence, follow, truncate};
 use crate::transport::ReplicationProvider;
 use crate::{
-    FencedHead, NewFollower, NewTermConfig, Role, Shard, ShardControl, ShardLifecycle,
-    ShardReplication, ShardRole, ShardStatus, SplitRange,
+    FencedHead, NewFollower, NewTermConfig, Role, ShardLifecycle, ShardRole, ShardStatus,
+    SplitRange,
 };
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
@@ -45,7 +45,7 @@ use crate::{
 /// refuse them once it has closed, and it has no database to read any more. It doesn't keep that open: a call
 /// has a [reader](Self::db) of its own, for as long as it reads.
 pub(crate) struct Leader<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    pub(super) shard: Shard<F, R>,
+    pub(super) shard: Rc<ShardContext<F, R>>,
     pub(super) term: i64,
     pub(super) log: Log,
     /// For the writes.
@@ -107,8 +107,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.namespace,
+            shard = self.shard.id,
             follower,
             term = self.term,
             ?missing,
@@ -132,13 +132,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardRole for Leader<F, 
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Leader<F, R> {
+/// Of the coordinator's calls, those that only a leader takes don't wait for a change of the shard, which ends
+/// them with the term. Those for a member have their [turn](ShardLifecycle::joining). It steps down for what
+/// another leader of its term asks.
+impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F, R> for Leader<F, R> {
     fn term(&self) -> i64 {
         self.term
     }
 
-    fn log(&self) -> &Log {
-        &self.log
+    fn log(&self) -> Option<&Log> {
+        Some(&self.log)
     }
 
     /// The clients that come from now on hear that the shard doesn't lead. The proposals not applied yet fail,
@@ -172,23 +175,20 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardLifecycle<F> for Le
         let role = Role::Fenced;
         turn.unwrap_or(Err(ShardError::NotLeader { role }))
     }
-}
 
-/// Of the coordinator's calls, those that only a leader takes don't wait for a change of the shard, which ends
-/// them with the term. Those for a member have their [turn](ShardLifecycle::joining).
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<F, R> {
     /// It left the fence of its own term.
     async fn new_term(
         &self,
         term: Option<i64>,
         config: Option<NewTermConfig>,
-    ) -> Result<FencedHead, ShardError> {
+    ) -> Result<Changed<F, R, FencedHead>, ShardError> {
         let term = check_new_term(&self.shard, self.term, term, config.as_ref())?;
         if term == self.term {
             let role = Role::Leader;
             return Err(ShardError::RoleInvalid { role });
         }
-        fence(&self.shard, self.close().await?, term, config.as_ref()).await
+        let storage = self.close().await?;
+        Ok(fence(&self.shard, storage, term, config.as_ref(), None).await)
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
@@ -223,8 +223,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
         self.check_leads()?;
         let head_offset = self.quorum.freeze(frozen).await?;
         tracing::info!(
-            namespace = self.shard.inner.namespace,
-            shard = self.shard.inner.id,
+            namespace = self.shard.namespace,
+            shard = self.shard.id,
             frozen,
             term,
             head_offset,
@@ -246,13 +246,15 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardControl for Leader<
             stats: Some(db.stats().await),
         })
     }
-}
 
-/// It steps down for what another leader of its term asks.
-impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Leader<F, R> {
-    async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+    async fn truncate(
+        &self,
+        term: i64,
+        head_offset: i64,
+    ) -> Result<Changed<F, R, i64>, ShardError> {
         check_term(term, self.term)?;
-        truncate(&self.shard, self.close().await?, None, head_offset).await
+        let storage = self.close().await?;
+        Ok(truncate(&self.shard, storage, None, head_offset).await)
     }
 
     async fn append_entries(
@@ -261,7 +263,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ShardReplication for Lea
         split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
-    ) -> Result<Promise<Result<(), ShardError>>, ShardError> {
+    ) -> Result<Changed<F, R, Promise<Result<(), ShardError>>>, ShardError> {
         check_term(term, self.term)?;
         let storage = self.close().await?;
         Ok(follow(

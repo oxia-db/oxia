@@ -246,14 +246,16 @@ runs the shard.
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`oxia-stream`). It runs on the task of its call, and stops
-with it. What it asked of the shard goes on without it: a change is a task of the shard
-([architecture](2-architecture.md) §3.2), and a write, or the creation or the close of a
-session, is up to the loop that has it by then (§3.3 there). Only `BecomeLeader` stops, as
-in Go. A handler that has something left to do once the shard answers runs on a task of its
-own, to its end, such as that of `DeleteShard`, whose shard then leaves its slot. A stream
-that changes the shard, such as `WriteStream`, runs apart too, and two channels join it to
-its call.
+**How a handler runs** (`oxia-stream`). It runs on the task of its call. On the public
+port it stops with it, and what it asked of the shard goes on without it: a write, or the
+creation or the close of a session, is up to the loop that has it by then
+([architecture](2-architecture.md) §3.3). On the internal port, the services of the shards
+and of the coordinator are shielded: a handler goes on to its end also once its caller is
+gone. Only what waits for others ends then: the wait of an election for its followers, as
+in Go, and the wait of a member that joins, or is removed, for its turn. So a change runs
+on the task of its call too (§3.2 there), and so do `DeleteShard`, whose shard then leaves
+its slot, and `Handshake`, which writes the `MANIFEST`. A stream that changes the shard,
+such as `WriteStream`, runs apart from its call, and two channels join the two.
 
 - **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
   window fills, and the client waits. A `WriteStream` has at most Go's
@@ -266,13 +268,14 @@ its call.
   prepares nothing while the client takes its last message, so with a disk that is slow
   beside the network, a long scan doesn't overlap the two.
 
-**The windows.** A stream that waits keeps its window's worth of the connection's
-window. So the connection's window is at least the streams a connection may have open
-times a stream's window, or a few streams that wait would hold back every other shard
-on the connection. That needs a limit on the streams of a connection, which the Go
-server doesn't set (§13). Until then, the transport keeps `h2`'s windows, 65,535 bytes
-for a stream and as much for the connection, so one stream that waits holds back the
-others of its connection.
+**The windows.** A client sends a window's worth, then waits a round trip for more. The
+window of a stream starts at 65,535 bytes, and grows up to 16 MiB with what the link
+takes in a round trip, both as in Go. A stream that waits keeps its window's worth of
+the connection's window, which Go's server gives back as the bytes come. So the
+connection's window is 16 MiB: 256 streams can wait, with the window that they start
+with, before they hold back the others of the connection. For none ever to do so, it
+would have to be at least the streams that a connection may have open times a stream's
+window. That needs a limit on these streams, which the Go server doesn't set (§13).
 
 **Ending.**
 
@@ -546,8 +549,6 @@ the connection, which changes nothing on the wire at all.
    client that reaches the limit waits for a stream to end before it opens another.
    What limit is high enough for every client, and what stream window does it leave,
    with a connection's window of 2 GiB at most?
-8. **Pings more often than every 5 s.** The Go server sends away a client that pings
-   more often ([compatibility](4-compatibility.md) §1). `h2` answers pings on its own
-   and, as read in 0.4.21 and not tried, doesn't tell the transport of them, so the
-   transport doesn't do the same. Does it have to, when no client of Oxia pings that
-   often?
+8. **Pings more often than every 5 s: answered.** grpc-compio sends away a client that
+   pings more often, with `ENHANCE_YOUR_CALM`, as the Go server does
+   ([compatibility](4-compatibility.md) §1).

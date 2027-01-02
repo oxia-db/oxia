@@ -307,7 +307,8 @@ async fn test_runtime_create_namespace_fails_when_ensemble_selection_fails() {
     leader.close().await;
 }
 
-/// Only a data server that runs takes shards: not one that left, also when the configuration has it again.
+/// Only a data server that runs takes shards: not one that left, also when the configuration has another one under
+/// its name.
 #[compio::test]
 async fn test_runtime_place_shard_skips_data_servers_not_live() {
     let servers = ["drained", "draining", "running"];
@@ -321,7 +322,9 @@ async fn test_runtime_place_shard_skips_data_servers_not_live() {
         namespace("one", 1, 1),
         namespace("two", 1, 2),
     ];
-    let fixture = Fixture::new(config(&servers, &namespaces), status).await;
+    let mut configuration = config(&servers, &namespaces);
+    configuration.servers[1].internal = "other:8191".to_owned();
+    let fixture = Fixture::new(configuration, status).await;
     let leader = lead(&fixture).await;
     let status = fixture
         .wait_for(|status| status.namespaces.contains_key("one"))
@@ -365,6 +368,24 @@ async fn test_a_namespace_that_comes_back_is_created_again() {
         })
         .await;
     eventually(|| leader.shard_ids() == [10]).await;
+    leader.close().await;
+}
+
+/// The parent of a split that has ended is being deleted for as long as one of its members doesn't answer, and the
+/// namespace isn't: nothing is left to apply.
+#[compio::test]
+async fn test_a_namespace_whose_shard_was_split_is_not_being_deleted() {
+    let parent = ShardMetadata {
+        status: ShardStatus::Deleting.into(),
+        leader: None.into(),
+        ..shard(&["s1"])
+    };
+    let shards = [(0, parent), (1, shard(&["s1"])), (2, shard(&["s1"]))];
+    let status = status(&[("default", &shards)]);
+    let fixture = Fixture::new(config(&["s1"], &[namespace("default", 1, 1)]), status).await;
+    let leader = lead(&fixture).await;
+    eventually(|| leader.shard_ids() == [0, 1, 2]).await;
+    assert!(leader.reconciler.reconcile().await.unwrap());
     leader.close().await;
 }
 

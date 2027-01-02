@@ -20,6 +20,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_ds_db::kvstore::tests::new_sim_fs;
 use oxia_ds_db::tests::{CLOSE_GRACE, put, puts, write_entry};
 use oxia_ds_db::{Database, DatabaseReader, Db, Factory, Term, TermConfig};
 use oxia_key::compare::Encoder;
@@ -30,13 +31,14 @@ use crate::error::ShardError;
 use crate::log::Log;
 use crate::log::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, databases, log_buffer, log_config_with, run,
+    without_retention,
 };
 use crate::shard::Storage;
 use crate::state::CommitOffset;
-use crate::state::ShardState;
 use crate::state::apply_worker::Applier;
 use crate::state::leader::Leader;
 use crate::state::leader::quorum::Quorum;
+use crate::state::{ShardState, ShardStateInner};
 use crate::tests::new_shard;
 use crate::transport::ReplicationProvider;
 use crate::transport::tests::FakeReplicationProvider;
@@ -105,13 +107,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         &self,
         key_sorting: Option<Encoder>,
     ) -> Result<OpenFiles<F>, ShardError> {
-        let Storage { log, db, commit } = self.open_storage(key_sorting).await?;
+        let Storage { log, db, commit } = self.inner.context.open_storage(key_sorting).await?;
         Ok((log, db, commit))
     }
 
     /// Has the shard, whose files aren't open, go on with these.
     pub(crate) fn begin(&self, (log, db, commit): OpenFiles<F>) {
-        self.become_fenced(Storage { log, db, commit });
+        let storage = Storage { log, db, commit };
+        self.change_state(self.inner.context.fenced(storage, None));
     }
 
     /// Closes the state of the shard, and takes the files out of it. The shard is of no use then.
@@ -142,14 +145,14 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 }
 
 /// A state that leads.
-pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(Rc<ShardState<F, R>>);
+pub(crate) struct Leading<F: Fs + 'static, R: ReplicationProvider + 'static>(ShardState<F, R>);
 
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Deref for Leading<F, R> {
     type Target = Leader<F, R>;
 
     fn deref(&self) -> &Leader<F, R> {
         match &*self.0 {
-            ShardState::Leader(leader) => leader,
+            ShardStateInner::Leader(leader) => leader,
             _ => unreachable!("it was checked"),
         }
     }
@@ -169,14 +172,15 @@ async fn commit_segments(log: &Log, commit: &mut CommitOffset) {
     commit.commit(39);
 }
 
-/// Waits until the log has trimmed a segment, a second at most: whether it has.
+/// Waits until the log, which has no retention, has trimmed a segment, for a few passes of its trimmer at most:
+/// whether it has.
 async fn is_trimmed(log: &Log) -> bool {
     let trimmed = async {
         while log.start_offset() == 0 {
             oxia_rt::sleep(Duration::from_millis(10)).await;
         }
     };
-    let trimmed = oxia_rt::timeout(Duration::from_secs(1), trimmed).await;
+    let trimmed = oxia_rt::timeout(Duration::from_secs(3), trimmed).await;
     trimmed.is_ok()
 }
 
@@ -186,15 +190,15 @@ async fn is_trimmed(log: &Log) -> bool {
 async fn test_files_flush_the_database_before_the_log_trims() {
     for fails in [false, true] {
         run("flushes", async |dir| {
-            let fs = SimFs::new();
-            let config = log_config_with(&dir, SEGMENT_SIZE);
+            let fs = new_sim_fs();
+            let config = without_retention(log_config_with(&dir, SEGMENT_SIZE));
             let (shard, (log, mut db, mut commit)) =
                 open_files(fs.clone(), config, Rc::default(), 0).await;
             commit_segments(&log, &mut commit).await;
             if fails {
                 fs.fail_at(1);
             }
-            let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+            let mut applier = Applier::new(&shard.inner.context, 1, &log, commit.committed());
             applier.apply_up_to(&mut db, 39).await.unwrap();
             assert_eq!(is_trimmed(&log).await, !fails);
             if !fails {
@@ -215,10 +219,12 @@ async fn test_files_flush_the_database_before_the_log_trims() {
 #[compio::test]
 async fn test_files_close_the_database_while_the_log_is_open() {
     run("closes", async |dir| {
-        let (shard, (log, mut db, mut commit)) = open_in(&dir, 0).await;
+        let config = without_retention(log_config_with(&dir, SEGMENT_SIZE));
+        let (shard, (log, mut db, mut commit)) =
+            open_files(SimFs::new(), config, Rc::default(), 0).await;
         commit_segments(&log, &mut commit).await;
         let weak = db.reader().downgrade();
-        let mut applier = Applier::new(&shard, 1, &log, commit.committed());
+        let mut applier = Applier::new(&shard.inner.context, 1, &log, commit.committed());
         // The segments are trimmed only as this ends, or once the database has closed
         applier.apply_up_to(&mut db, 39).await.unwrap();
         drop(applier);

@@ -26,7 +26,7 @@ use http::HeaderMap;
 use oxia_async::Tasks;
 use oxia_ds_shard::error::ShardError;
 use oxia_ds_shard::{ShardDirector, ShardReplication, SplitRange};
-use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
+use oxia_proto::replication::{EntryId, SnapshotResponse, TruncateRequest, TruncateResponse};
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use oxia_rpc::headers::{
@@ -63,7 +63,7 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
     /// The shard, which the server opens if no call did, truncates its log to the head of the leader:
-    /// even if the leader gives up on the call.
+    /// even if the leader gives up on the call, as the service is shielded.
     async fn truncate(
         &self,
         request: Request<RequestView<TruncateRequest>>,
@@ -152,13 +152,21 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
             tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
             let installed = async {
                 let follower = director.get_or_create(shard, &namespace)?;
-                let installed = follower.install_snapshot(term, split, requests, replies);
-                installed.await
+                follower.install_snapshot(term, split, requests).await
             };
-            installed.await.map_err(|error| {
+            let installed = installed.await.inspect_err(|error| {
                 tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed");
-                error.into()
-            })
+            })?;
+            // A stream without a chunk has no answer
+            if let Some(ack_offset) = installed {
+                let response = SnapshotResponse {
+                    ack_offset,
+                    ..SnapshotResponse::default()
+                };
+                // It fails once the leader is gone
+                let _ = replies.send(response.encode_to_vec()).await;
+            }
+            Ok(())
         });
         installed.into_single().await.map(Response::new)
     }

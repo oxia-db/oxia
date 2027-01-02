@@ -17,10 +17,11 @@
 use std::rc::Rc;
 
 use fanwal::Log as Wal;
+use futures_util::future::LocalBoxFuture;
 use futures_util::stream::LocalBoxStream;
 use futures_util::{Stream, TryStreamExt, stream};
-use oxia_async::CancellationToken;
-use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM, Snapshot};
+use oxia_async::{CancellationToken, Tasks};
+use oxia_ds_db::{DatabaseReader, DbReader, INVALID_OFFSET, Snapshot};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
@@ -39,6 +40,17 @@ use crate::{
     Keys, NewTermConfig, Role, ShardControl, ShardReader, ShardReplication, ShardRole, ShardWriter,
     SplitRange,
 };
+
+/// Makes `call` to `shard` as the services do: it goes on to its end by itself, from now on, also if this is dropped.
+pub fn called<F: Fs + 'static, R: ReplicationProvider + 'static, T: 'static>(
+    shard: &Shard<F, R>,
+    call: impl AsyncFnOnce(&Shard<F, R>) -> T + 'static,
+) -> LocalBoxFuture<'static, T> {
+    let shard = shard.clone();
+    let tasks = Tasks::new(CancellationToken::new());
+    let output = tasks.run(async move { call(&shard).await });
+    Box::pin(async { output.await.expect("the call panicked") })
+}
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
@@ -132,7 +144,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
     }
 
     pub fn id(&self) -> i64 {
-        self.inner.id
+        self.inner.context.id
     }
 
     /// Waits for the changes asked for before, and opens nothing. Returns whether the files of the shard are open.
@@ -144,14 +156,17 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
             .tasks
             .run(async move { drop(shard.inner.control.lock().await) });
         let _ = settled.await;
-        self.inner.state.borrow().is_some()
+        self.inner.state.borrow().is_open()
     }
 
-    /// Leads as the slot has it: no longer than this call lasts.
+    /// Leads as the slot has it: it waits for its followers no longer than this call lasts.
     pub async fn lead(&self, leadership: Leadership) -> Result<(), ShardError> {
         let ctx = CancellationToken::new();
         let _ends_with_the_call = ctx.clone().drop_guard();
-        self.become_leader(&ctx, leadership).await
+        called(self, async move |shard| {
+            shard.become_leader(&ctx, leadership).await
+        })
+        .await
     }
 
     /// Serves the stream of a leader until it ends, with how it does.
@@ -162,8 +177,10 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let started = self.append_entries(term, split, requests, replies).await?;
-        started.await.unwrap_or(Err(ShardError::StreamEnded))
+        let started = called(self, async move |shard| {
+            shard.append_entries(term, split, requests, replies).await
+        });
+        started.await?.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
     /// The database and the log.
@@ -171,7 +188,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
         if !self.settle().await {
             return None;
         }
-        let (db, log) = self.inner.files.borrow().clone()?;
+        let (db, log) = self.inner.context.files.borrow().clone()?;
         Some((db.upgrade()?, log))
     }
 
@@ -197,11 +214,7 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> Shard<F, R> {
 
     pub async fn term(&self) -> i64 {
         self.settle().await;
-        self.inner
-            .state
-            .borrow()
-            .as_ref()
-            .map_or(INVALID_TERM, |state| state.term())
+        self.inner.state.borrow().term()
     }
 
     /// A reader of the database, which the shard then waits for as it closes it.

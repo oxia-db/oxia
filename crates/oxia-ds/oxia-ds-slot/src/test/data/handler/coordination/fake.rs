@@ -120,12 +120,22 @@ impl ShardControl for FakeShard {
         Ok(())
     }
 
-    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
+    async fn add_follower(
+        &self,
+        _: &CancellationToken,
+        new_follower: NewFollower,
+    ) -> Result<(), ShardError> {
         self.follower.replace(Some(new_follower));
         Ok(())
     }
 
-    async fn remove_observer(&self, _: i64, _: &str, _: i64) -> Result<(), ShardError> {
+    async fn remove_observer(
+        &self,
+        _: &CancellationToken,
+        _: i64,
+        _: &str,
+        _: i64,
+    ) -> Result<(), ShardError> {
         unimplemented!()
     }
 
@@ -154,6 +164,15 @@ impl ShardReplication for FakeShard {
         _: Requests,
         _: Replies,
     ) -> Result<oxia_async::Promise<Result<(), ShardError>>, ShardError> {
+        unimplemented!()
+    }
+
+    async fn install_snapshot(
+        &self,
+        _: i64,
+        _: Option<SplitRange>,
+        _: Requests,
+    ) -> Result<Option<i64>, ShardError> {
         unimplemented!()
     }
 }

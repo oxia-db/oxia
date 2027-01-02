@@ -20,6 +20,7 @@ use oxia_rt::{spawn, timeout};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::Metadata;
 use crate::kubernetes::tests::{FakeApi, Fault, config, eventually};
 
 const GET_LEASE: &str = "GET /apis/coordination.k8s.io/v1/namespaces/ns/leases/status";
@@ -465,4 +466,30 @@ async fn test_provider_does_not_lead_by_its_name() {
     provider.close().await;
     waiting.await.unwrap().unwrap_err();
     close(provider, api).await;
+}
+
+/// The `ConfigMap` of the status is there without its key, such as one that an operator made or emptied: a new
+/// coordinator finds no status in it, and can't create it either. It says so, and doesn't try without a pause.
+#[compio::test]
+async fn test_provider_status_config_map_without_its_key() {
+    let api = FakeApi::start().await;
+    api.put_config_map("config", data(1));
+    api.put_config_map("status", json!({}));
+    let ctx = CancellationToken::new();
+    let provider =
+        KubernetesProvider::try_new(ctx.clone(), api.server.clone(), &config(), "coordinator-0");
+    let metadata = Metadata::new(ctx, provider.unwrap(), "coordinator-0");
+    let led = timeout(Duration::from_secs(10), metadata.become_leader());
+    let error = led.await.expect("it ends").unwrap_err();
+    assert!(matches!(
+        error,
+        MetadataError::VersionOutdated(DocumentKind::Status)
+    ));
+    assert_eq!(api.requests("POST /api/v1/namespaces/ns/configmaps"), 2);
+
+    // Once it is deleted, the coordinator makes its own
+    api.delete_config_map("status");
+    metadata.become_leader().await.unwrap();
+    metadata.close().await;
+    api.close().await;
 }

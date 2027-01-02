@@ -58,17 +58,20 @@ pub enum MetadataError {
     /// There is no namespace of this name.
     #[error("namespace {0:?} not found")]
     NamespaceMissing(String),
-    /// A namespace has more replicas than there are data servers.
+    /// A namespace has more replicas than there are data servers that take shards.
     #[error(
-        "namespace {namespace:?} has replicationFactor={replication_factor} but only {data_servers} servers are configured"
+        "namespace {namespace:?} has replicationFactor={replication_factor} but only {data_servers} of the {configured} configured servers take shards"
     )]
     DataServersTooFew {
         /// The namespace.
         namespace: String,
         /// How many replicas it has, or would have.
         replication_factor: u32,
-        /// How many data servers the configuration has.
+        /// How many data servers of the configuration take shards: all but those that left the cluster under
+        /// their name.
         data_servers: usize,
+        /// How many data servers the configuration has.
+        configured: usize,
     },
     /// The namespace has no such shard.
     #[error("shard {id} of namespace {namespace:?} not found")]

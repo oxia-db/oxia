@@ -28,6 +28,7 @@ use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -185,7 +186,7 @@ impl Env {
         let tasks = Tasks::new(CancellationToken::new());
         let sender = ReplicationSender {
             ctx: tasks.ctx().clone(),
-            shard: self.shard.clone(),
+            shard: Rc::clone(&self.shard.inner.context),
             term: 1,
             log: self.reader.clone(),
             committed: self.committed.clone(),
@@ -220,7 +221,12 @@ impl Env {
         let mut files = Vec::new();
         for n in 1..10 {
             let dir = format!("data/snapshots/shard-{SHARD}/snapshot-{n}");
-            for entry in self.fs.list(Path::new(&dir)).await.unwrap() {
+            let entries = match self.fs.list(Path::new(&dir)).await {
+                // No snapshot took this number
+                Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+                entries => entries.unwrap(),
+            };
+            for entry in entries {
                 files.push(format!("{dir}/{}", entry.name.display()));
             }
         }

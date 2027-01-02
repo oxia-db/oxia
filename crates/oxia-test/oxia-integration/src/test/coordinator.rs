@@ -65,10 +65,6 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
 }
 
 #[test]
-#[cfg_attr(
-    compio_sim,
-    ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
-)]
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
     crate::test(
         "test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log",
@@ -83,13 +79,19 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
             for key in ["a", "b", "c"] {
                 assert_eq!(client.put(leader, key, b"v").await.unwrap(), KvStatus::OK);
             }
+            // The leader writes entries of its own too, such as the one that enables the features
+            let head = coordinator.status(leader).await.unwrap().head_offset;
             let follower = (leader + 1) % cluster.len();
-            while coordinator.status(follower).await.unwrap().head_offset < 2 {
+            while coordinator.status(follower).await.unwrap().head_offset < head {
                 oxia_rt::sleep(Duration::from_millis(100)).await;
             }
             cluster.crash(follower);
             cluster.start(follower).await.unwrap();
-            coordinator.add_follower(follower).await.unwrap();
+            // The channel to it fails fast for a while, after the dials refused while it was down
+            coordinator
+                .add_follower_with_retries(follower)
+                .await
+                .unwrap();
             let other = (leader + 2) % cluster.len();
             cluster.crash(other);
 
@@ -98,7 +100,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
             assert_eq!(put.unwrap().unwrap(), KvStatus::OK);
             let status = coordinator.status(follower).await.unwrap();
             assert_eq!(status.status, ServingStatus::FOLLOWER);
-            assert_eq!(status.head_offset, 3);
+            assert_eq!(status.head_offset, head + 1);
         },
     );
 }
@@ -151,6 +153,38 @@ fn test_coordinator_elect_with_retries_waits_for_a_quorum() {
             assert_eq!(coordinator.leader(), Some(leader));
             assert!(coordinator.term() > 1);
             assert!(coordinator.leader_serves().await);
+        },
+    );
+}
+
+/// What never goes through fails its seed, and doesn't hang: an election, and a server that never answers.
+#[test]
+#[should_panic(
+    expected = "no leader within 600s, the election of term 601 gave status Unavailable (service unavailable): \
+                quorum not reached: 0 of 3"
+)]
+fn test_coordinator_elect_with_retries_gives_up() {
+    crate::test("test_coordinator_elect_with_retries_gives_up", || async {
+        let cluster = Cluster::new(3, NonZeroUsize::MIN);
+        Coordinator::new(&cluster).elect_with_retries().await;
+    });
+}
+
+#[test]
+fn test_coordinator_add_follower_with_retries_gives_up() {
+    crate::test(
+        "test_coordinator_add_follower_with_retries_gives_up",
+        || async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            cluster.start_all().await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            let leader = coordinator.elect().await.unwrap();
+            let follower = (leader + 1) % cluster.len();
+            cluster.crash(follower);
+            let start = Instant::now();
+            let added = coordinator.add_follower_with_retries(follower).await;
+            assert_eq!(added.unwrap_err().code(), Code::Unavailable);
+            assert!(start.elapsed() >= RETRY_LIMIT);
         },
     );
 }

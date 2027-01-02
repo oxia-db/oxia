@@ -14,6 +14,7 @@
 
 use oxia_coord_balancer::Tier;
 use oxia_error::Status;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::io::oxia::proto::v1::{
     AutoSplitConfig, ClusterStatus, DataServerState, ShardMetadata, ShardStatus,
 };
@@ -60,10 +61,24 @@ async fn idle(
     shards: &[(i64, ShardMetadata)],
     configured: &[&str],
 ) -> (Fixture, Leader, ClusterConfiguration) {
+    idle_with(names, shards, configured, |_| {}).await
+}
+
+/// The same, whose fixture `change` changes before the data servers serve.
+async fn idle_with(
+    names: &[&str],
+    shards: &[(i64, ShardMetadata)],
+    configured: &[&str],
+    change: impl FnOnce(&mut Fixture),
+) -> (Fixture, Leader, ClusterConfiguration) {
     let stored: Vec<_> = names.iter().map(|name| (*name, RUNNING)).collect();
     let status = with_data_servers(status(&[("ns", shards)]), &stored);
     let namespaces = [namespace("ns", shards.len() as u32, 2)];
-    let fixture = Fixture::serving(names, config(names, &namespaces), status).await;
+    let mut fixture = Fixture::new(config(names, &namespaces), status).await;
+    change(&mut fixture);
+    for name in names {
+        fixture.serve(name);
+    }
     let leader = fixture.lead_without_config().await;
     eventually(|| leader.are_available(names)).await;
     fixture.wait_for(is_settled).await;
@@ -82,6 +97,7 @@ async fn test_a_round_moves_the_leaders() {
         let controller = Rc::clone(&leader.shards.borrow()[&id]);
         controller.transfer_leader("s1").await.unwrap();
     }
+    fixture.wait_for(is_settled).await;
     assert_eq!(leaders(&fixture.status().await), ["s1", "s1"]);
     assert!(leader.run_round(&configured).await);
     assert_eq!(leaders(&fixture.status().await), ["s1", "s2"]);
@@ -89,6 +105,69 @@ async fn test_a_round_moves_the_leaders() {
     fixture.wait_for(is_settled).await;
     assert!(!leader.run_round(&configured).await);
     leader.close().await;
+}
+
+/// Go's TestSchedulerKeepsTheLeadersOffARecoveringDataServer: a data server that is back gets its leaders once it
+/// has been up for long enough.
+#[compio::test]
+async fn test_scheduler_keeps_the_leaders_off_a_recovering_data_server() {
+    let long = Duration::from_secs(3600);
+    for (stable, expected) in [(long, ["s1", "s1"]), (Duration::ZERO, ["s1", "s2"])] {
+        let shards = [(1, shard(&["s1", "s2"])), (2, shard(&["s1", "s2"]))];
+        let names = ["s1", "s2"];
+        let idle = idle_with(&names, &shards, &names, |fixture| {
+            fixture.periods.stable = stable;
+        });
+        let (fixture, leader, configured) = idle.await;
+        for id in [1, 2] {
+            let controller = Rc::clone(&leader.shards.borrow()[&id]);
+            controller.transfer_leader("s1").await.unwrap();
+        }
+        fixture.wait_for(is_settled).await;
+        let health = &fixture.server("s2").health;
+        health.set(Ok(ServingStatus::NOT_SERVING));
+        eventually(|| !leader.are_available(&["s2"])).await;
+        health.set(Ok(ServingStatus::SERVING));
+        eventually(|| leader.are_available(&["s2"])).await;
+
+        leader.run_round(&configured).await;
+        assert_eq!(leaders(&fixture.status().await), expected, "{stable:?}");
+        leader.close().await;
+    }
+}
+
+/// Go's TestSchedulerQuarantinesAShardWhoseTransferFailed: s2 lacks an entry, so that it can't be elected. Each
+/// shard tries once, and again after its quarantine.
+#[compio::test]
+async fn test_scheduler_quarantines_a_shard_whose_transfer_failed() {
+    let terms = |status: &ClusterStatus| {
+        let shards = status.namespaces["ns"].shards.values();
+        shards.map(|shard| shard.term).sum::<i64>()
+    };
+    for (quarantine_time, retries) in [("", 0), ("1ms", 1)] {
+        let shards = [(1, shard(&["s1", "s2"])), (2, shard(&["s1", "s2"]))];
+        let names = ["s1", "s2"];
+        let idle = idle_with(&names, &shards, &names, |fixture| {
+            fixture.serve_with("s2", -1, &ShardStats::default());
+        });
+        let (fixture, leader, mut configured) = idle.await;
+        let load_balancer = configured.load_balancer.get_or_insert_default();
+        load_balancer.quarantine_time = quarantine_time.to_owned();
+        let before = terms(&fixture.status().await);
+        for _ in 0..2 {
+            assert!(!leader.run_round(&configured).await);
+            fixture.wait_for(is_settled).await;
+        }
+        let status = fixture.status().await;
+        assert_eq!(leaders(&status), ["s1", "s1"]);
+        assert_eq!(terms(&status), before + 2, "{quarantine_time}");
+
+        oxia_rt::sleep(Duration::from_millis(5)).await;
+        leader.run_round(&configured).await;
+        let after = terms(&fixture.status().await);
+        assert_eq!(after, before + 2 + retries, "{quarantine_time}");
+        leader.close().await;
+    }
 }
 
 /// Go's TestDispatcherDispatchChangesTheEnsemble and TestSchedulerPlansAroundADataServerDown: two replicas to

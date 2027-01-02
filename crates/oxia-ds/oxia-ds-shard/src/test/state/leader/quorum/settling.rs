@@ -644,9 +644,9 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     let (shard, (log, mut db, commit)) = env.open_files().await;
     record_term(&mut db, 1).await;
     let head = log.last_entry_id().await.unwrap();
-    let ctx = CancellationToken::new();
+    let (ctx, context) = (CancellationToken::new(), &shard.inner.context);
     let (quorum, durable, settling) =
-        Quorum::with_worker_held_back(ctx, &shard, 1, &log, commit, head, replication_factor);
+        Quorum::with_worker_held_back(ctx, context, 1, &log, commit, head, replication_factor);
     (quorum, durable, settling, db)
 }
 

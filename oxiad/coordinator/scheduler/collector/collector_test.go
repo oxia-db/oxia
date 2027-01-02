@@ -43,19 +43,92 @@ func TestCollectorCollectReturnsTheSnapshot(t *testing.T) {
 		},
 		statuses: map[string]commonobject.Borrowed[*proto.NamespaceStatus]{
 			"a": commonobject.Borrow(&proto.NamespaceStatus{Shards: map[int64]*proto.ShardMetadata{
-				1: {Ensemble: []*proto.DataServerIdentity{n0}, Leader: n0},
+				1: {Ensemble: []*proto.DataServerIdentity{n0}, Leader: n0, EnsembleCaughtUp: true},
 			}}),
 		},
 	}
 	// n1 doesn't answer
-	running := func(name string) bool { return name == "n0" }
+	availability := func(name string) (bool, time.Time) { return name == "n0", time.Time{} }
 
-	s, err := New(t.Context(), metadata, running, nil).Collect()
+	s, err := New(t.Context(), metadata, availability, nil).Collect(time.Now())
 
 	require.NoError(t, err)
-	assert.Equal(t, &stats.ShardStats{Ensemble: []string{"n0"}, Leader: "n0"}, s.GetShard(1))
+	assert.Equal(t, &stats.ShardStats{Ensemble: []string{"n0"}, Leader: "n0", CaughtUp: true}, s.GetShard(1))
 	assert.False(t, s.DataServers["n0"].Down)
 	assert.True(t, s.DataServers["n1"].Down)
+}
+
+// A data server that was down is recovering until it stayed up for StableTime.
+// One that never failed isn't, nor is one that is down.
+func TestCollectorCollectMarksTheRecoveringDataServers(t *testing.T) {
+	now := time.Now()
+	metadata := &fakeMetadata{dataServers: map[string]commonobject.Borrowed[*proto.DataServer]{
+		"never-failed": commonobject.Borrow(&proto.DataServer{}),
+		"recovering":   commonobject.Borrow(&proto.DataServer{}),
+		"stable":       commonobject.Borrow(&proto.DataServer{}),
+		"down":         commonobject.Borrow(&proto.DataServer{}),
+	}}
+	availability := func(name string) (bool, time.Time) {
+		return name != "down", map[string]time.Time{
+			"recovering": now.Add(-StableTime + time.Second),
+			"stable":     now.Add(-StableTime),
+			"down":       now,
+		}[name]
+	}
+
+	s, err := New(t.Context(), metadata, availability, nil).Collect(now)
+
+	require.NoError(t, err)
+	for name, dataServer := range s.DataServers {
+		assert.Equal(t, name == "recovering", dataServer.Recovering, name)
+	}
+}
+
+// A shard is quarantined until its time, then forgotten; one that is gone
+// meanwhile is skipped.
+func TestCollectorQuarantineMarksTheShardUntilItsTime(t *testing.T) {
+	now := time.Now()
+	metadata := &fakeMetadata{statuses: map[string]commonobject.Borrowed[*proto.NamespaceStatus]{
+		"a": commonobject.Borrow(&proto.NamespaceStatus{Shards: map[int64]*proto.ShardMetadata{1: {}, 2: {}}}),
+	}}
+	c := New(t.Context(), metadata, nil, nil)
+	c.Quarantine(1, now.Add(time.Minute))
+	c.Quarantine(3, now.Add(time.Minute))
+
+	s, err := c.Collect(now.Add(time.Minute - time.Second))
+	require.NoError(t, err)
+	assert.True(t, s.GetShard(1).Quarantined)
+	assert.False(t, s.GetShard(2).Quarantined)
+
+	s, err = c.Collect(now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.False(t, s.GetShard(1).Quarantined)
+	assert.Empty(t, c.quarantines)
+}
+
+// A shard catches up from an action until its ensemble caught up. One that no
+// action elected isn't marked, e.g. a child of a split, whose status doesn't
+// tell; one that is gone is forgotten.
+func TestCollectorSetElectedMarksTheShardUntilItCaughtUp(t *testing.T) {
+	shards := map[int64]*proto.ShardMetadata{1: {}, 2: {}}
+	metadata := &fakeMetadata{statuses: map[string]commonobject.Borrowed[*proto.NamespaceStatus]{
+		"a": commonobject.Borrow(&proto.NamespaceStatus{Shards: shards}),
+	}}
+	c := New(t.Context(), metadata, nil, nil)
+	c.SetElected(1)
+	c.SetElected(3)
+
+	s, err := c.Collect(time.Now())
+	require.NoError(t, err)
+	assert.True(t, s.GetShard(1).CatchingUp)
+	assert.False(t, s.GetShard(2).CatchingUp)
+	assert.Equal(t, map[int64]bool{1: true}, c.elected)
+
+	shards[1].EnsembleCaughtUp = true
+	s, err = c.Collect(time.Now())
+	require.NoError(t, err)
+	assert.False(t, s.GetShard(1).CatchingUp)
+	assert.Empty(t, c.elected)
 }
 
 func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *testing.T) {
@@ -76,12 +149,38 @@ func TestCollectorCollectTakesTheLabelsOfARemovedDataServerFromItsStatus(t *test
 		},
 	}
 
-	s, err := New(t.Context(), metadata, func(string) bool { return true }, nil).Collect()
+	s, err := New(t.Context(), metadata, func(string) (bool, time.Time) { return true, time.Time{} }, nil).Collect(time.Now())
 
 	require.NoError(t, err)
 	assert.True(t, s.DataServers["removed"].Removed)
 	assert.Equal(t, removed, s.DataServers["removed"].GetIdentity())
 	assert.Equal(t, labels, s.DataServers["removed"].GetMetadata())
+}
+
+// A data server that left stays removed while its stored status says so, also
+// when the configuration has its name again: it is drained, and takes nothing.
+func TestCollectorCollectKeepsADrainingDataServerOfTheConfigurationRemoved(t *testing.T) {
+	stored := func(state proto.DataServerState) commonobject.Borrowed[*proto.DataServerStatus] {
+		return commonobject.Borrow(&proto.DataServerStatus{State: state})
+	}
+	metadata := &fakeMetadata{
+		dataServers: map[string]commonobject.Borrowed[*proto.DataServer]{
+			"new": commonobject.Borrow(&proto.DataServer{}), "running": commonobject.Borrow(&proto.DataServer{}),
+			"draining": commonobject.Borrow(&proto.DataServer{}), "drained": commonobject.Borrow(&proto.DataServer{}),
+		},
+		dataServerStatuses: map[string]commonobject.Borrowed[*proto.DataServerStatus]{
+			"running":  stored(proto.DataServerState_DATA_SERVER_STATE_RUNNING),
+			"draining": stored(proto.DataServerState_DATA_SERVER_STATE_DRAINING),
+			"drained":  stored(proto.DataServerState_DATA_SERVER_STATE_DRAINED),
+		},
+	}
+
+	s, err := New(t.Context(), metadata, func(string) (bool, time.Time) { return true, time.Time{} }, nil).Collect(time.Now())
+
+	require.NoError(t, err)
+	for name, removed := range map[string]bool{"new": false, "running": false, "draining": true, "drained": true} {
+		assert.Equal(t, removed, s.DataServers[name].Removed, name)
+	}
 }
 
 func TestCollectorCollectReturnsAFailedRead(t *testing.T) {
@@ -92,7 +191,7 @@ func TestCollectorCollectReturnsAFailedRead(t *testing.T) {
 		"statuses":             {listNamespaceStatusErr: errors.New("unavailable")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := New(t.Context(), metadata, nil, nil).Collect()
+			_, err := New(t.Context(), metadata, nil, nil).Collect(time.Now())
 			assert.Error(t, err)
 		})
 	}

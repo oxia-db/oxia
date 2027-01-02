@@ -56,6 +56,6 @@ func Check(filters []Filter, s *stats.ClusterStats, op model.Candidate) error {
 // the cheapest first, since the planner stops at the first one that rejects a
 // candidate and runs them on every candidate of a round.
 func Defaults() []Filter {
-	return []Filter{Frozen{}, Replicated{}, Membership{}, Target{}, Running{},
-		AntiAffinity{}, Splittable{}}
+	return []Filter{Frozen{}, Replicated{}, Membership{}, Target{}, Running{}, Stable{},
+		Transferable{}, AntiAffinity{}, Splittable{}}
 }

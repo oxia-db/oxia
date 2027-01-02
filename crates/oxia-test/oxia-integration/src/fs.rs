@@ -14,6 +14,8 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use compio::fs::{File, OpenOptions};
 use roble::{Access, DirEntry, Disk, DiskUsage, FileDisk, FileFs, Fs, ReadBuf, WriteBuf};
@@ -21,6 +23,9 @@ use roble::{Access, DirEntry, Disk, DiskUsage, FileDisk, FileFs, Fs, ReadBuf, Wr
 #[cfg(test)]
 #[path = "test/fs.rs"]
 mod tests;
+
+/// What a server that `fails` panics with.
+const BUG: &str = "a bug of a change, which a scenario asked for";
 
 /// roble's [`FileFs`], as a server of the cluster runs it, on its machine's
 /// disk of compio-sim.
@@ -36,9 +41,14 @@ mod tests;
 /// lock is compio's lock of an open file, which compio-sim keeps as `flock`
 /// does: a second open of a server's directory fails as on a real disk, and
 /// the lock goes with the process that holds it.
+///
+/// A server that opens a store once its `fails` is set panics there, as by a bug of a change of a shard: this ends its
+/// slot.
 // TODO: remove it with the F of DataServer: https://github.com/mattisonchao/compio-sim/issues/343
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SimFileFs;
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SimFileFs {
+    pub(crate) fails: Arc<AtomicBool>,
+}
 
 /// A [`FileDisk`] of [`SimFileFs`], which never opens its file again for a
 /// walk: [`FileDisk`] does that through `/proc`, around compio.
@@ -107,6 +117,7 @@ impl Fs for SimFileFs {
     }
 
     async fn lock(&self, path: &Path) -> roble::Result<File> {
+        assert!(!self.fails.load(Ordering::Relaxed), "{BUG}");
         let file = OpenOptions::new()
             .read(true)
             .write(true)

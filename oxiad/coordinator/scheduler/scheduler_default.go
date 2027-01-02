@@ -29,6 +29,7 @@ import (
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/collector"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/dispatcher"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model"
+	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/model/stats"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner/filter"
 	"github.com/oxia-db/oxia/oxiad/coordinator/scheduler/planner/tier"
@@ -54,20 +55,23 @@ type scheduler struct {
 	splitsCounter metric.Counter
 }
 
-func New(ctx context.Context, metadata coordmetadata.Metadata, running func(name string) bool,
+func New(ctx context.Context, metadata coordmetadata.Metadata, availability collector.Availability,
 	provider rpc.ControllerRPCProvider) Scheduler {
 	ctx, cancel := context.WithCancel(ctx)
 	p := planner.New(filter.Defaults(), tier.Defaults())
 	actions := make(chan action.Action, actionsBuffer)
 	s := &scheduler{
-		ctx:        ctx,
-		cancel:     cancel,
-		logger:     slog.With(slog.String("component", "scheduler")),
-		metadata:   metadata,
-		actions:    actions,
-		planner:    p,
-		dispatcher: dispatcher.New(ctx, running, actions),
-		collector:  collector.New(ctx, metadata, running, provider),
+		ctx:      ctx,
+		cancel:   cancel,
+		logger:   slog.With(slog.String("component", "scheduler")),
+		metadata: metadata,
+		actions:  actions,
+		planner:  p,
+		dispatcher: dispatcher.New(ctx, func(name string) bool {
+			running, _ := availability(name)
+			return running
+		}, actions),
+		collector: collector.New(ctx, metadata, availability, provider),
 		splitsCounter: metric.NewCounter("oxia_coordinator_autosplit_splits_initiated_total",
 			"Auto-splits started", "count", map[string]any{}),
 	}
@@ -120,7 +124,7 @@ func (s *scheduler) run() {
 			interval = min(interval, split.CollectionInterval)
 		}
 		now := time.Now()
-		snap, err := s.collector.Collect()
+		snap, err := s.collector.Collect(now)
 		if err != nil {
 			s.logger.Warn("Failed to read the cluster, retrying next round", slog.Any("error", err))
 			continue
@@ -135,19 +139,7 @@ func (s *scheduler) run() {
 		for _, replica := range blocked {
 			s.logger.Warn("A replica on a removed data server is blocked", slog.Any("replica", replica))
 		}
-		succeeded := true
-		for _, result := range s.dispatcher.Dispatch(snap, actions) {
-			_, splitting := result.Action.(*action.SplitAction)
-			switch {
-			case result.Err != nil:
-				s.logger.Warn("An action failed", slog.Any("action", result.Action), slog.Any("error", result.Err))
-				succeeded = false
-			case splitting:
-				s.collector.SetLastSplit(now)
-				s.splitsCounter.Inc()
-			default:
-			}
-		}
+		succeeded := s.dispatch(snap, actions, now, cluster.GetLoadBalancer().GetQuarantineTimeDurationOrDefault())
 		// The next round plans on the snapshot that these actions leave, right
 		// away if all of them succeeded: a failed one waits the interval, or
 		// the next round would retry it in a busy loop
@@ -155,4 +147,41 @@ func (s *scheduler) run() {
 			interval = 0
 		}
 	}
+}
+
+// dispatch sends the actions of the round that started at now, waits for them,
+// and reports whether they all succeeded. The leader of a shard then stays
+// until its members caught up, and for the quarantine time after its transfer
+// failed. An action that wasn't sent ran no election, and leaves the shard as
+// it was.
+func (s *scheduler) dispatch(snap *stats.ClusterStats, actions []action.Action, now time.Time,
+	quarantine time.Duration) bool {
+	succeeded := true
+	for _, result := range s.dispatcher.Dispatch(snap, actions) {
+		if result.Err != nil {
+			s.logger.Warn("An action failed", slog.Any("action", result.Action), slog.Any("error", result.Err))
+			succeeded = false
+		}
+		if !result.Sent {
+			continue
+		}
+		switch result.Action.(type) {
+		case *action.ChangeEnsembleAction:
+			s.collector.SetElected(result.Action.GetShard())
+		case *action.ElectionAction:
+			s.collector.SetElected(result.Action.GetShard())
+			// Each attempt is an election, and nothing in the metadata tells
+			// the next plan that this one failed
+			if result.Err != nil {
+				s.collector.Quarantine(result.Action.GetShard(), time.Now().Add(quarantine))
+			}
+		default:
+			// A split
+			if result.Err == nil {
+				s.collector.SetLastSplit(now)
+				s.splitsCounter.Inc()
+			}
+		}
+	}
+	return succeeded
 }

@@ -27,8 +27,8 @@ use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rt::spawn;
 
 use super::fixtures::{
-    DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free, assert_ready, bind, boot,
-    config, connect, coordinate, health, new_server, new_server_with, new_term_request,
+    DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, TRUNCATE, WATCH, are_free, assert_ready,
+    bind, boot, config, connect, coordinate, health, new_server, new_server_with, new_term_request,
     panic_on_logs, ports, run_alone, standalone, start, wait_free,
 };
 use crate::{CancellationToken, DataServer};
@@ -137,7 +137,10 @@ async fn test_server_end_ends_the_follower_of_its_file() {
     std::fs::create_dir_all(&logs).unwrap();
     let logs = logs.join("server.log");
     let writer = Arc::new(File::create(&logs).unwrap());
-    let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(writer)
+        .finish();
     tracing::subscriber::set_global_default(subscriber).unwrap();
     let changes = || {
         let logs = std::fs::read_to_string(&logs).unwrap();
@@ -249,7 +252,6 @@ async fn test_server_close_reports_a_slot_that_panics_meanwhile() {
 /// that goes on, and that the test has to itself, for the logs of its threads.
 #[compio::test]
 async fn test_server_panics_when_a_slot_does() {
-    const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
     let dir = DataDir::for_child("slots-failed");
     if run_alone(module_path!(), "test_server_panics_when_a_slot_does", &dir) {
         return;

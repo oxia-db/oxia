@@ -88,11 +88,11 @@ async fn test_runtime_new_starts_controllers_of_stored_data_servers() {
     leader.close().await;
 }
 
-/// It has nothing to do with another data server that joins under its name, whether or not a shard still has
-/// it.
+/// While a shard has it, it has nothing to do with another data server that joins under its name. Nothing is left on it
+/// otherwise, and nobody knows where it was: it is taken for that one.
 #[compio::test]
 async fn test_runtime_new_keeps_addresses_and_metadata_of_draining_data_server_added_again() {
-    for (shards, expected) in [(vec![(0, shard(&["s1"]))], "s1:8191"), (vec![], "")] {
+    for (shards, expected) in [(vec![(0, shard(&["s1"]))], "s1:8191"), (vec![], "new:8191")] {
         let status = with_data_servers(status(&[("ns", &shards)]), &[("s1", DRAINING)]);
         let mut config = config(&["s1"], &[namespace("ns", 1, 1)]);
         config.servers[0].internal = "new:8191".to_owned();
@@ -135,6 +135,42 @@ async fn test_the_children_of_a_split_have_no_controller() {
     eventually(|| !leader.states().is_empty()).await;
     assert_eq!(leader.shard_ids(), [1]);
     leader.close().await;
+}
+
+/// Go's coordinator leaves the children behind as it deletes a namespace in the middle of a split, in steady state
+/// or being deleted. The one that takes over may be this one, where no controller of their parent drives them.
+#[compio::test]
+async fn test_children_of_a_split_without_parent_are_deleted() {
+    for left in [ShardStatus::SteadyState, ShardStatus::Deleting] {
+        let child = ShardMetadata {
+            status: left.into(),
+            split: SplitMetadata {
+                parent_shard_id: 1,
+                ..Default::default()
+            }
+            .into(),
+            ..shard(&["s1"])
+        };
+        let status = status(&[("ns", &[(2, child.clone()), (3, child)])]);
+        let fixture = Fixture::serving(&["s1"], config(&["s1"], &[]), status.clone()).await;
+        let leader = fixture.lead_without_config().await;
+        if left == ShardStatus::SteadyState {
+            // As the reconciler, once it reads that the configuration doesn't have the namespace
+            eventually(|| leader.shard_ids() == [2, 3]).await;
+            let deleted = leader.metadata.delete_namespace_status("ns").await;
+            deleted.unwrap();
+            leader.delete_namespace(&status.namespaces["ns"]);
+        }
+        fixture
+            .wait_for(|status| status.namespaces.is_empty())
+            .await;
+        let deletions = fixture.server("s1").delete_shard.take_requests();
+        let mut deleted: Vec<_> = deletions.iter().map(|request| request.shard).collect();
+        deleted.sort_unstable();
+        assert_eq!(deleted, [2, 3], "{left:?}");
+        eventually(|| leader.shard_ids().is_empty()).await;
+        leader.close().await;
+    }
 }
 
 /// A data server that the coordinator doesn't have isn't one whose features aren't known yet.

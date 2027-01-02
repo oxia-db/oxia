@@ -70,7 +70,7 @@ func (d *dispatcher) Dispatch(s *stats.ClusterStats, actions []action.Action) []
 			err = fmt.Errorf("%w: the election chose %v over %q", errs.ErrFailedPrecondition, result,
 				election.PreferredLeader)
 		}
-		results = append(results, model.Result{Action: ac, Err: err})
+		results = append(results, model.Result{Action: ac, Sent: true, Err: err})
 	}
 	if failed != nil {
 		results = append(results, *failed)

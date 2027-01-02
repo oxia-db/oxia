@@ -410,9 +410,9 @@ impl<F: Fs> Kv<F> {
         Ok(None)
     }
 
-    /// Writes what the memtable holds to a table.
+    /// Writes what the memtable holds to a table. Panics if the store takes no change any more.
     pub(crate) async fn flush(&self) -> Result<(), DbError> {
-        self.db.flush().await?;
+        super::changes::changed(&self.dir, self.db.flush().await)?;
         Ok(())
     }
 

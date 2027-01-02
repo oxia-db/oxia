@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
+use std::time::Instant;
 
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Tasks, Watch};
@@ -56,10 +57,14 @@ pub struct DataServerController<P: MetadataProvider, C: CoordinationProvider> {
 
     /// Running, draining or drained.
     pub(super) state: Cell<DataServerState>,
+    /// Whether `finish_drain` runs.
+    pub(super) is_finishing_drain: Cell<bool>,
     /// Whether the data server answers, since its last handshake.
     pub(super) is_available: Cell<bool>,
     /// How many times that changed: what was observed before the last change counts for nothing.
     pub(super) epoch: Cell<u64>,
+    /// When the data server last came back, unless it never failed.
+    pub(super) back_since: Cell<Option<Instant>>,
     /// Wakes those that wait for the next change.
     pub(super) availability_changed: Notify,
     pub(super) is_handshaking: Cell<bool>,
@@ -102,8 +107,10 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
             policy,
             tasks: Tasks::new(ctx),
             state: Cell::new(DataServerState::DATA_SERVER_STATE_RUNNING),
+            is_finishing_drain: Cell::new(false),
             is_available: Cell::new(false),
             epoch: Cell::new(0),
+            back_since: Cell::new(None),
             availability_changed: Notify::new(),
             is_handshaking: Cell::new(false),
             features: RefCell::default(),
@@ -156,6 +163,13 @@ impl<P: MetadataProvider, C: CoordinationProvider> DataServerController<P, C> {
     #[must_use]
     pub fn is_available(&self) -> bool {
         self.is_available.get()
+    }
+
+    /// When the data server last became available again after it failed. `None` if it never failed since the
+    /// controller started: its first handshake says nothing about how stable it is.
+    #[must_use]
+    pub fn back_since(&self) -> Option<Instant> {
+        self.back_since.get()
     }
 
     /// The features that the data server supports, as its last handshake said: none before the first.

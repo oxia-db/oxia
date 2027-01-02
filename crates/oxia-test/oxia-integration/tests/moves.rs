@@ -25,7 +25,9 @@ use oxia_integration::{
     Cluster, Coordinators, Loss, Method, Step, Workload, is_steady, namespace, scenario,
 };
 use oxia_proto::DEFAULT_NAMESPACE;
-use oxia_proto::io::oxia::proto::v1::{ClusterStatus, DataServerState, ShardMetadata};
+use oxia_proto::io::oxia::proto::v1::{
+    ClusterStatus, DataServerIdentity, DataServerState, ShardMetadata,
+};
 
 /// How long each thing that a scenario waits for may take: a lease of 15 s expires first, and a data server that is
 /// back is tried again after a minute at most.
@@ -178,6 +180,15 @@ fn test_overtaken_drain() {
     });
 }
 
+/// A data server leaves the configuration, and is back in it before its drain ends, at any point of the move of its
+/// shards, while the coordinator loses the leadership: it stays, and gets shards again.
+#[test]
+fn test_data_server_is_back_before_the_end_of_its_drain() {
+    let points = [&DRAIN[..1], &CHANGE[..5]].concat();
+    let run = move || bring_back_data_servers(points.clone());
+    scenario("test_data_server_is_back_before_the_end_of_its_drain", run);
+}
+
 /// The data servers move to other addresses, one after the other, while clients write, and the coordinator can die on
 /// the way: the members of each shard and the coordinator know the new one in the end.
 #[test]
@@ -305,6 +316,76 @@ async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> 
             spare = leaves;
         }
         Ok::<_, String>(())
+    };
+    let mut failures = Vec::new();
+    failures.extend(workload.during(moves).await.err());
+    failures.extend(coordinators.verify(&workload, LIMIT).await);
+    failures
+}
+
+/// Removes a data server, and puts it back as the coordinator is at one of `points`, [`ROUNDS`] times. The coordinator
+/// can lose the leadership there.
+async fn bring_back_data_servers(points: Vec<Point>) -> Vec<String> {
+    let cluster = Cluster::for_coordinators(4);
+    cluster.start_all().await.expect("the servers start");
+    let coordinators = Coordinators::new(&cluster, 2).await;
+    // A shard that every data server has keeps a drain from ending, after which none could come back
+    let everywhere = namespace("everywhere", 1, cluster.len() as u32);
+    coordinators
+        .configure(|config| {
+            config.namespaces.push(namespace(DEFAULT_NAMESPACE, 4, 3));
+            config.namespaces.push(everywhere);
+        })
+        .await;
+    coordinators.start_all().await;
+    let workload = Workload::new(&cluster, DEFAULT_NAMESPACE, KEYS);
+    let moves = async {
+        let mut lease = 0;
+        for _ in 0..ROUNDS {
+            let point = points[below(points.len() as u64) as usize];
+            let leader = coordinators.wait_leader(lease, LIMIT).await?;
+            let steady = coordinators.wait_status(LIMIT, "a leader of each shard", is_steady);
+            steady.await?;
+            workload.wait_for_puts(LIMIT).await?;
+
+            let leaves = coordinators.data_server(below(cluster.len() as u64) as usize);
+            let name = leaves.name_or_default().to_owned();
+            let (at, before) = (name.clone(), coordinators.status().await);
+            let hold = coordinators.hold(leader, move |step| point.is_at(step, &at, &before));
+            let is_other = |server: &DataServerIdentity| server.name_or_default() != name;
+            coordinators
+                .configure(|config| config.servers.retain(is_other))
+                .await;
+            let reached = hold.reached(LIMIT).await;
+            reached.map_err(|failure| format!("{point:?}: {failure}"))?;
+            coordinators
+                .configure(|config| config.servers.push(leaves))
+                .await;
+            let losses = [Loss::Killed, Loss::Paused, Loss::Misled];
+            let loss = losses.get(below(losses.len() as u64 + 1) as usize);
+            match loss {
+                Some(loss) => {
+                    lease = coordinators.leases();
+                    coordinators.lose(leader, hold, *loss, LIMIT).await?;
+                }
+                None => drop(hold),
+            }
+
+            let is_back = |status: &ClusterStatus| {
+                let has_shard = |(_, shard): (i64, &ShardMetadata)| {
+                    let mut members = shard.ensemble.iter();
+                    members.any(|member| member.name_or_default() == name)
+                };
+                // More than the one that never left
+                state_of(status, &name) == Some(DataServerState::DATA_SERVER_STATE_RUNNING)
+                    && shards(status).filter(|shard| has_shard(*shard)).count() > 1
+                    && is_steady(status)
+            };
+            let back = coordinators.wait_status(LIMIT, "the data server", is_back);
+            back.await
+                .map_err(|failure| format!("{loss:?} at {point:?}: {failure}"))?;
+        }
+        workload.wait_for_puts(LIMIT).await
     };
     let mut failures = Vec::new();
     failures.extend(workload.during(moves).await.err());

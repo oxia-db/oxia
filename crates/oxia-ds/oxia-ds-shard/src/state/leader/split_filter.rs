@@ -53,8 +53,8 @@ pub(super) async fn filter_split_child<F: Fs + 'static, R: ReplicationProvider +
         // Only the members that support the feature can apply the steps: the child of a
         // split holds the records of its parent only when the term of the parent pins it
         tracing::error!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term,
             ?feature,
             "The shard holds records outside its hash range, but can't delete them without the feature"
@@ -63,8 +63,8 @@ pub(super) async fn filter_split_child<F: Fs + 'static, R: ReplicationProvider +
     }
     if quorum.held(offset).await.is_err() {
         tracing::info!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             term,
             "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
         );
@@ -83,8 +83,8 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationProvider + 'st
 ) {
     let (shard, term) = (quorum.shard(), quorum.term());
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.namespace,
+        shard = shard.id,
         term,
         "Deleting the records outside the hash range of the shard, held since its split"
     );
@@ -99,8 +99,8 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationProvider + 'st
         let retry_after = waits.next().unwrap_or_default();
         if !quorum.ctx().is_cancelled() {
             tracing::warn!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 %error,
                 ?retry_after,
@@ -110,8 +110,8 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationProvider + 'st
         let sleep = oxia_rt::sleep(retry_after);
         if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             tracing::info!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 term,
                 "Stopped deleting the records outside the hash range of the shard"
             );
@@ -119,8 +119,8 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationProvider + 'st
         }
     }
     tracing::info!(
-        namespace = shard.inner.namespace,
-        shard = shard.inner.id,
+        namespace = shard.namespace,
+        shard = shard.id,
         term,
         "Deleted the records outside the hash range of the shard"
     );

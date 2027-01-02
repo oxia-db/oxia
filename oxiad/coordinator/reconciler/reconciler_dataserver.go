@@ -45,17 +45,19 @@ func (r *dataServerReconciler) Reconcile(_ context.Context, snapshot *proto.Clus
 	// stale holds the data servers whose stored status lacks their state, or
 	// their metadata as the configuration has it
 	var stale []*proto.DataServer
+	var restoreErrs error
 
 	for _, dataServer := range snapshot.ListDataServers() {
 		serverName := dataServer.GetNameOrDefault()
-		// A data server that left the cluster can't join it again under the
-		// same name until its drain is confirmed: it isn't reconciled, and
-		// keeps draining
-		state := statuses[serverName].UnsafeBorrow().GetState()
-		live, found := r.runtime.GetLiveDataServerStatus(serverName)
-		if found && !dataserver.IsRemoved(state) {
-			state = live.GetState()
+		state, found, restoreErr := r.restore(dataServer, statuses[serverName].UnsafeBorrow().GetState())
+		if restoreErr != nil {
+			// Left as it is to the retry, not drained again below
+			restoreErrs = multierr.Append(restoreErrs, restoreErr)
+			desired.Add(serverName)
+			continue
 		}
+		// One that left for good can't join under the same name until its
+		// drain is confirmed: it isn't reconciled
 		if dataserver.IsRemoved(state) {
 			slog.Warn("Rejecting a data server of the configuration that was removed",
 				slog.String("data-server", serverName), slog.String("state", state.String()))
@@ -82,7 +84,7 @@ func (r *dataServerReconciler) Reconcile(_ context.Context, snapshot *proto.Clus
 
 	r.runtime.RefreshShardControllers()
 
-	err = multierr.Append(err, r.deleteConfirmedDrained(snapshot))
+	err = multierr.Combine(err, restoreErrs, r.deleteConfirmedDrained(snapshot))
 	for _, dataServer := range stale {
 		err = multierr.Append(err, r.runtime.Metadata().PatchDataServerStatus(dataServer.GetNameOrDefault(),
 			func(status *proto.DataServerStatus) (bool, error) {
@@ -101,6 +103,28 @@ func (r *dataServerReconciler) Reconcile(_ context.Context, snapshot *proto.Clus
 			}))
 	}
 	return err
+}
+
+// restore returns the state of a data server of the configuration, stored in a
+// state, and whether the runtime has it. One that left the cluster, and is back
+// before the end of its drain, stays in it: its drain is canceled. One that is
+// DRAINED, or that is back at another address, left for good.
+func (r *dataServerReconciler) restore(dataServer *proto.DataServer, stored proto.DataServerState) (
+	state proto.DataServerState, found bool, err error) {
+	name := dataServer.GetNameOrDefault()
+	live, found := r.runtime.GetLiveDataServerStatus(name)
+	state = stored
+	if found && !dataserver.IsRemoved(stored) {
+		state = live.GetState()
+	}
+	if state != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
+		return state, found, nil
+	}
+	restored, err := r.runtime.RestoreDataServer(name, dataServer)
+	if restored {
+		state = proto.DataServerState_DATA_SERVER_STATE_RUNNING
+	}
+	return state, found, err
 }
 
 // deleteConfirmedDrained forgets the data servers whose drain the

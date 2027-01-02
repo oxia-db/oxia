@@ -379,11 +379,11 @@ impl Calls {
             ..self.0.clone()
         };
         let started = Rc::new(Notify::new());
-        let layer = Started(Rc::clone(&started));
+        let interceptor = Started(Rc::clone(&started));
         let server = LocalServer::start(|mut server| {
             server
                 .add_service(OxiaClientServer::new(service))
-                .layer(layer)
+                .interceptor(interceptor)
         });
         let server = server.await;
         let mut sent = HeaderMap::new();
@@ -446,6 +446,7 @@ pub(super) async fn capture_logs(body: impl Future<Output = ()>) -> Vec<String> 
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .without_time()
+        .with_ansi(false)
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()

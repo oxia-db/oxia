@@ -18,7 +18,9 @@ use std::rc::Rc;
 
 use oxia_coord_metadata::MetadataProvider;
 use oxia_coord_metadata::error::MetadataError;
-use oxia_proto::io::oxia::proto::v1::{DataServerIdentity, DataServerState, NamespaceStatus};
+use oxia_proto::io::oxia::proto::v1::{
+    DataServerIdentity, DataServerState, NamespaceStatus, ShardMetadata,
+};
 use tracing::info;
 
 use super::Cluster;
@@ -46,10 +48,9 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
             let stored = status.data_servers.get(&name);
             let is_draining = stored
                 .is_some_and(|stored| stored.state == DataServerState::DATA_SERVER_STATE_DRAINING);
-            // That of a data server that no shard has isn't stored. One that drains has nothing to do with
-            // another one that joins under its name
+            // That of a data server that no shard has isn't stored. One that drains keeps the addresses that it
+            // drains from: another one may join under its name
             if identity.internal.is_empty()
-                && !is_draining
                 && let Some(registered) = config.data_server(&name)
             {
                 identity = registered.identity.into_option().unwrap_or_default();
@@ -89,6 +90,27 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
     pub fn drain_data_server(&self, name: &str) {
         if let Some(controller) = self.data_servers.borrow().get(name) {
             controller.drain();
+        }
+    }
+
+    /// Cancels the drain of the data server `identity`, which the configuration has again, as Go's
+    /// `RestoreDataServer`. It says whether the data server runs: false if it left for good, as it is drained, or
+    /// as the configuration has it at another internal address, where its replicas aren't.
+    ///
+    /// # Errors
+    ///
+    /// It can't be stored. It is for the caller to call it again.
+    pub async fn restore_data_server(
+        &self,
+        identity: &DataServerIdentity,
+    ) -> Result<bool, MetadataError> {
+        let name = identity.name_or_default();
+        let controller = self.data_servers.borrow().get(name).cloned();
+        match controller {
+            Some(controller) if controller.identity().internal == identity.internal => {
+                controller.cancel_drain().await
+            }
+            _ => Ok(false),
         }
     }
 
@@ -142,11 +164,16 @@ impl<P: MetadataProvider, C: CoordinationProvider> Cluster<P, C> {
 
     /// Starts the controllers of the shards of the namespace `name` that have none, as Go's
     /// `initShardControllers`. The children of a split get theirs once it ends: the controller of their parent
-    /// drives them until then.
+    /// drives them until then. They have no parent any more where Go's coordinator deleted their namespace in the
+    /// middle of the split, and left them behind.
     pub fn start_shards(self: &Rc<Self>, name: &str, namespace: &NamespaceStatus) {
+        let has_parent = |id, child: &ShardMetadata| {
+            let parent = namespace.shards.get(&child.split.parent_shard_id);
+            parent.is_some_and(|parent| parent.split.child_shard_ids.contains(&id))
+        };
         let mut shards = self.shards.borrow_mut();
         for (&id, shard) in &namespace.shards {
-            if shard.is_split_child() || shards.contains_key(&id) {
+            if (shard.is_split_child() && has_parent(id, shard)) || shards.contains_key(&id) {
                 continue;
             }
             let controller = ShardController::new(

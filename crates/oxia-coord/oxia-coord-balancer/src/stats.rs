@@ -28,7 +28,7 @@ mod tests;
 /// The data servers and the shards of a cluster at one moment, as Go's `ClusterStats`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClusterStats {
-    /// The data servers of the configuration, and the removed ones that still have a replica, in the
+    /// The data servers of the configuration, and those that left it and still have a replica, in the
     /// order of their names. A shard refers to one by its index here.
     pub data_servers: Vec<DataServerStats>,
     /// The namespaces, by name.
@@ -44,10 +44,13 @@ pub struct DataServerStats {
     pub identity: DataServerIdentity,
     /// Its labels, which the anti-affinities compare.
     pub labels: BTreeMap<String, String>,
-    /// Whether it left the configuration, and its replicas have to move to others.
+    /// Whether it left the cluster, and its replicas have to move to others. The configuration may have
+    /// another one under its name.
     pub is_removed: bool,
     /// Whether it is down, so that no move that needs it is planned.
     pub is_down: bool,
+    /// Whether it was down until recently, so that it takes no leader yet.
+    pub is_recovering: bool,
 }
 
 /// A namespace.
@@ -70,6 +73,10 @@ pub struct ShardStats {
     pub leader: Option<usize>,
     /// Whether a change of its ensemble is under way.
     pub is_changing: bool,
+    /// Whether a member hasn't caught up yet with the leader of the last election.
+    pub is_catching_up: bool,
+    /// Whether the last transfer of its leader failed, not long ago.
+    pub is_quarantined: bool,
     /// Whether it is part of a split.
     pub is_splitting: bool,
     /// Whether it could be split now.
@@ -92,14 +99,21 @@ pub(crate) struct ShardRef<'a> {
 impl ClusterStats {
     /// The snapshot of a cluster with this status and this configuration.
     ///
-    /// What they don't say is for the caller to set: the data servers that are down, and the overshoot
-    /// of the shards, with those that can't be split for a reason of their leader.
+    /// What they don't say is for the caller to set: the data servers that are down, or were until
+    /// recently, the shards whose last transfer failed, and the overshoot of the shards, with those that
+    /// can't be split for a reason of their leader.
     #[must_use]
     pub fn new(status: &ClusterStatus, configuration: &ClusterConfiguration) -> Self {
         let mut data_servers = BTreeMap::new();
         for server in &configuration.servers {
             let name = server.name_or_default();
-            let metadata = configuration.server_metadata.get(name);
+            // It goes on draining, with the labels that its replicas have
+            let is_removed = status.has_left(name);
+            let metadata = if is_removed {
+                status.data_servers[name].metadata.as_option()
+            } else {
+                configuration.server_metadata.get(name)
+            };
             let data_server = DataServerStats {
                 name: name.to_owned(),
                 identity: DataServerIdentity {
@@ -107,6 +121,7 @@ impl ClusterStats {
                     ..server.clone()
                 },
                 labels: metadata.map_or_default(|metadata| metadata.labels.clone()),
+                is_removed,
                 ..Default::default()
             };
             data_servers.insert(name, data_server);
@@ -127,7 +142,7 @@ impl ClusterStats {
                         identity: member.clone(),
                         labels: stored.map_or_default(|stored| stored.metadata.labels.clone()),
                         is_removed: true,
-                        is_down: false,
+                        ..Default::default()
                     }
                 });
             }
@@ -156,11 +171,12 @@ impl ClusterStats {
                     leader: leader
                         .and_then(|leader| indexes.get(leader.name_or_default()).copied()),
                     is_changing: shard.ensemble_change.is_set(),
+                    is_catching_up: !shard.ensemble_caught_up,
                     is_splitting: shard.split.is_set(),
                     is_splittable: shard.status == ShardStatus::SteadyState
                         && hash_range.max > hash_range.min
                         && shard.pending_delete_shard_nodes.is_empty(),
-                    overshoot: 0.0,
+                    ..Default::default()
                 };
                 namespace.shards.insert(*id, stats);
             }
@@ -172,8 +188,8 @@ impl ClusterStats {
         }
     }
 
-    /// The data servers of the configuration: only these get a replica or a leader, as what a removed
-    /// one gets would have to move again.
+    /// The data servers that didn't leave: only these get a replica or a leader, as what a removed one gets
+    /// would have to move again.
     pub(crate) fn configured(&self) -> impl Iterator<Item = usize> {
         (0..self.data_servers.len()).filter(|&index| !self.data_servers[index].is_removed)
     }

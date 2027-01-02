@@ -70,9 +70,53 @@ func TestDataServerReconcilerReconcileStoresTheMetadataOfDataServers(t *testing.
 	assert.Equal(t, zone("z2"), runtime.metadata.status.GetDataServers()["s1"].GetMetadata())
 }
 
-// A data server that left the cluster, stored DRAINING or DRAINED, or only
-// draining in the runtime yet, isn't reconciled when the configuration has it
-// again.
+// A data server that is back in the configuration before the end of its drain
+// stays in the cluster, whether its drain is stored or not yet.
+func TestDataServerReconcilerReconcileRestoresDrainingDataServers(t *testing.T) {
+	runtime := namespaceRuntimeForErrors()
+	runtime.metadata.status.DataServers = map[string]*proto.DataServerStatus{
+		"stored":  {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING},
+		"leaving": {State: proto.DataServerState_DATA_SERVER_STATE_RUNNING},
+	}
+	runtime.dataServerStatus = map[string]*proto.DataServerStatus{
+		"stored":  {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING},
+		"leaving": {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING},
+	}
+	runtime.restorable = map[string]error{"stored": nil, "leaving": nil}
+	reconciler := &dataServerReconciler{runtime: runtime}
+
+	require.NoError(t, reconciler.Reconcile(t.Context(), dataServersConfig("stored", "leaving")))
+
+	assert.Empty(t, runtime.drainedDataServers)
+	assert.Equal(t, map[string]proto.DataServerState{
+		"stored":  proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+		"leaving": proto.DataServerState_DATA_SERVER_STATE_RUNNING,
+	}, storedDataServerStates(runtime))
+}
+
+// A restore that fails fails the pass, which is retried, and isn't taken for a
+// data server to drain. The others are still reconciled.
+func TestDataServerReconcilerReconcileReturnsRestoreErrors(t *testing.T) {
+	runtime := namespaceRuntimeForErrors()
+	restoreErr := errors.New("store unavailable")
+	runtime.metadata.status.DataServers = map[string]*proto.DataServerStatus{
+		"back": {State: proto.DataServerState_DATA_SERVER_STATE_DRAINING},
+	}
+	runtime.dataServerStatus = map[string]*proto.DataServerStatus{
+		"back": {State: proto.DataServerState_DATA_SERVER_STATE_RUNNING},
+	}
+	runtime.restorable = map[string]error{"back": restoreErr}
+	reconciler := &dataServerReconciler{runtime: runtime}
+
+	require.ErrorIs(t, reconciler.Reconcile(t.Context(), dataServersConfig("back", "new")), restoreErr)
+
+	assert.Empty(t, runtime.drainedDataServers)
+	assert.Equal(t, []string{"new"}, runtime.createdDataServers)
+	assert.Equal(t, proto.DataServerState_DATA_SERVER_STATE_RUNNING, storedDataServerStates(runtime)["new"])
+}
+
+// A data server that left the cluster for good, DRAINED or replaced by one at
+// another address, isn't reconciled when the configuration has its name again.
 func TestDataServerReconcilerReconcileRejectsRemovedDataServers(t *testing.T) {
 	runtime := namespaceRuntimeForErrors()
 	runtime.metadata.status.DataServers = map[string]*proto.DataServerStatus{

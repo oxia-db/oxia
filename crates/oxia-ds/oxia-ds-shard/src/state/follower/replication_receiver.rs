@@ -29,9 +29,9 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_stream::{Replies, Requests};
 use roble::Fs;
 
-use crate::Shard;
 use crate::error::ShardError;
 use crate::log::Log;
+use crate::shard::ShardContext;
 use crate::state::CommitOffset;
 use crate::transport::ReplicationProvider;
 
@@ -50,7 +50,7 @@ impl ReplicationReceiver {
     /// Has a task take the entries of `stream`, of the leader of `term`, in the context `ctx`.
     pub(super) fn new<F: Fs + 'static, R: ReplicationProvider + 'static>(
         ctx: CancellationToken,
-        shard: Shard<F, R>,
+        shard: Rc<ShardContext<F, R>>,
         term: i64,
         log: Log,
         commit: CommitOffset,
@@ -97,7 +97,7 @@ impl ReplicationReceiver {
 
 /// What the worker has.
 struct ReceiverTask<F: Fs + 'static, R: ReplicationProvider + 'static> {
-    shard: Shard<F, R>,
+    shard: Rc<ShardContext<F, R>>,
     /// The term of the shard, which is that of the leader.
     term: i64,
     log: Log,
@@ -182,8 +182,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReceiverTask<F, R> {
     /// holds already gets its ack again.
     async fn append(&mut self, message: &[u8]) -> Result<(), ShardError> {
         let request = AppendView::decode_view(message).map_err(ShardError::MessageInvalid)?;
-        let shard = self.shard.clone();
-        let _timer = shard.inner.append_latency.timer();
+        let shard = Rc::clone(&self.shard);
+        let _timer = shard.append_latency.timer();
         if request.term != self.term {
             let (term, current) = (request.term, self.term);
             return Err(ShardError::TermInvalid { term, current });
@@ -192,16 +192,16 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReceiverTask<F, R> {
         self.commit.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 commit_offset = request.commit_offset,
                 "Received commit-offset advertisement"
             );
             return Ok(());
         };
         tracing::debug!(
-            namespace = shard.inner.namespace,
-            shard = shard.inner.id,
+            namespace = shard.namespace,
+            shard = shard.id,
             commit_offset = request.commit_offset,
             offset = entry.offset,
             "Add entry"
@@ -211,8 +211,8 @@ impl<F: Fs + 'static, R: ReplicationProvider + 'static> ReceiverTask<F, R> {
         let next = self.log.next_offset();
         if entry.offset < next {
             tracing::debug!(
-                namespace = shard.inner.namespace,
-                shard = shard.inner.id,
+                namespace = shard.namespace,
+                shard = shard.id,
                 commit_offset = request.commit_offset,
                 offset = entry.offset,
                 "Ignoring duplicated entry"

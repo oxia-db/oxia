@@ -34,6 +34,23 @@ fn test_load_balancer_schedule_interval_duration() {
     }
 }
 
+#[test]
+fn test_load_balancer_quarantine_time_duration() {
+    let cases: [Case; 4] = [
+        ("", Duration::from_secs(300)),
+        ("2m", Duration::from_secs(120)),
+        ("x", Duration::from_secs(300)),
+        ("0s", Duration::from_secs(300)),
+    ];
+    for (quarantine_time, or_default) in cases {
+        let load_balancer = LoadBalancer {
+            quarantine_time: quarantine_time.to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(load_balancer.quarantine_time_or_default(), or_default);
+    }
+}
+
 /// Go's TestAutoSplitConfig_StabilizationPeriod, and its `_Default`.
 #[test]
 fn test_auto_split_config_stabilization_period() {

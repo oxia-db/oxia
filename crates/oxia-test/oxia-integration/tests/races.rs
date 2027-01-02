@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::below;
+use oxia_error::Code;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, check_members,
     costly_scenario, counter, join, join_all, scenario, wait_caught_up, wait_until,
@@ -400,7 +401,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_follows",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::new(3, cores);
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -469,15 +470,17 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_follows() {
 }
 
 /// A member has all the entries from a snapshot, and none in its log. Its leader dies, and the only other member,
-/// which has the entries in its log, starts again: it has forgotten which are committed, leads the next term, and
-/// sends a snapshot that holds less than the member has. It can't commit without the member, whose acks it needs for
-/// entries that the member has applied. The shard has a leader again without the one that died, and loses nothing.
+/// which has the entries in its log, starts again: it has forgotten which are committed, and a snapshot of its
+/// database would hold less than the member has. It leads the next term, with the entries of its log alone: it can't
+/// commit without the member, and doesn't make it wait for a snapshot. The shard has a leader again without the one
+/// that died, and loses nothing.
 #[test]
 fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
     costly_scenario(
         "test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead",
         || async move {
-            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let cores = NonZeroUsize::new(2).expect("2 is not 0");
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -518,6 +521,13 @@ fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
             cluster.kill(first);
             cluster.kill(next);
             cluster.start(next).await.expect("the next leader starts");
+            // The coordinator connects to it again after a while, and an election calls it once
+            let answers = async || {
+                let status = coordinator.check_status(next).await;
+                !status.is_err_and(|status| status.code() == Code::Unavailable)
+            };
+            let answered = wait_until(CATCH_UP, "the next leader", answers).await;
+            answered.expect("the coordinator connects");
             // Alone, it opens the shard, which tells what it knows, and no leader is elected
             net::partition(cluster.machine(member), Group::outside());
             let alone = coordinator.elect().await;
@@ -538,8 +548,8 @@ fn test_member_with_more_than_the_snapshot_of_the_next_leader_has_it_lead() {
                 failures.push(format!("no leader within {CATCH_UP:?}"));
                 return failures;
             };
-            if leader != next || counter(SNAPSHOTS) == snapshots {
-                failures.push(format!("server {leader} leads, without a snapshot"));
+            if leader != next || counter(SNAPSHOTS) > snapshots {
+                failures.push(format!("server {leader} leads, after a snapshot"));
             }
             let written = client.write(leader, "after", b"a").await;
             history.record("after", b"a", &written);
@@ -567,7 +577,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
         || async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::new(3, cores);
+            let cluster = Cluster::with_short_retention(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();

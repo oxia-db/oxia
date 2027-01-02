@@ -204,6 +204,12 @@ What the ported tests define (D5). Some things worth knowing beforehand:
 - **Its periods are part of how a cluster behaves**: health every 2 s with three
   failures to declare a server down, 30 s for an RPC, a 100 ms grace after a quorum is
   fenced, a scheduler round every 30 s, 5 minutes for a split.
+- **A data server that was down takes no leader back for 5 minutes**, unless an election after a
+  failure chooses it. One that fails its health checks under load would get that load back with
+  its leaders, and fail again.
+- **A leader isn't moved while a member of its shard catches up**: only a member that has every
+  entry can be elected, and the election would stop the copy to one that hasn't. After a move
+  that failed, the leader stays for `loadBalancer.quarantineTime`, 5 minutes by default.
 - **A data server that restarts at once** can answer its next probe, and leads nothing any
   more. So once it answers again after its health watch broke, or after a probe failed, each
   shard that it leads asks it for its status, and elects if it doesn't lead the term that is
@@ -213,6 +219,9 @@ What the ported tests define (D5). Some things worth knowing beforehand:
   it leads asks it, and elects if it doesn't answer that it leads. One that is only overloaded
   answers, and keeps its shards. Go's coordinator doesn't yet: the shard stays without a
   leader.
+- **The deletion of a shard starts with its leader.** A leader opens its stream again to a member
+  that is deleted before it, which creates an empty copy there, and nothing in the status tells of
+  it any more. Go's coordinator doesn't yet: it deletes the members in the order of the status.
 - **A split takes Go's steps**, and either coordinator goes on with what the other one
   stored. The steps and what ends each of them are in the docs of
   `oxia-coord-ctl/src/shard/split`. Some things differ from Go, by design:
@@ -454,7 +463,9 @@ shard's, so each has to look out for the other.
   it is by then. So the parent can elect a leader between two steps, and the split goes on
   from the new term.
 - **The parent owns its two children** until the split ends. Only then does the `Cluster`
-  make a controller for each, which has nothing to wait for.
+  make a controller for each, which has nothing to wait for. Two whose parent is gone get theirs
+  as the coordinator starts to lead, and are deleted: Go's leaves them behind when it deletes a
+  namespace in the middle of a split (oxia#2359).
 - **What the status stores of a split is as Go stores it**, so that a coordinator of
   either language goes on with a split that the other one started.
 - **The writes to the parent wait** from the freeze until a child leads: 0.1 to 0.6 s in
@@ -472,7 +483,9 @@ They share one connection per data server, of the same pool as the replication's
 difference: this pool doesn't watch the health of the server, and never holds a call back
 for it. The coordinator is the one who judges it, and it tells a server that closes
 (`NOT_SERVING`, so its shards get other leaders at once) from one that is only slow (three
-probes in a row).
+probes in a row). Both pools drop a connection on which the server answers no call
+([compatibility](4-compatibility.md) §1), without which the probes would never reach a
+server that is well behind it.
 
 ### 5.8 Kubernetes, over plain HTTP
 
@@ -559,7 +572,8 @@ work, so the times say how large, and not how exact.
   coordinators, with the leadership moved 11 times between the two languages, a data server
   drained, and four killed.
 - **A data server that was drained can't come back** under its old name, in either language:
-  the coordinator refuses it, and logs so.
+  the coordinator refuses it, and logs so. One that is back in the configuration before its
+  drain ends, at the same internal address, runs again and keeps the replicas that it still has.
 
 **1,000 shards** on 3 data servers, whose status has 758 KB (970 KB as Go writes it, near the
 1 MiB that a ConfigMap may have), with one data server killed:

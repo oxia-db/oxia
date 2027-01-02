@@ -294,8 +294,9 @@ async fn test_create_marker_leaves_up_to_date_marker_alone() {
     simulate(async |_, fs| {
         let dir = Path::new("data/default/shard-0");
         create_marker(&fs, dir, Encoder::Natural).await.unwrap();
-        fs.sync_dir(dir).await.unwrap();
-
+        for synced in dir.ancestors().take(3) {
+            fs.sync_dir(synced).await.unwrap();
+        }
         create_marker(&fs, dir, Encoder::Natural).await.unwrap();
         fs.crash();
         let marker = read_marker(&fs, dir).await.unwrap();

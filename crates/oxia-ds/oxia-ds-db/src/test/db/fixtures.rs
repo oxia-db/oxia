@@ -187,7 +187,7 @@ pub async fn simulate_stores<T>(use_wal: bool, test: impl AsyncFnOnce(Stores) ->
 impl Stores {
     /// The stores on a new simulated filesystem.
     pub fn new(use_wal: bool) -> Self {
-        let fs = SimFs::new();
+        let fs = new_sim_fs();
         let config = FactoryConfig {
             cache_size_mb: 1,
             close_grace: CLOSE_GRACE,

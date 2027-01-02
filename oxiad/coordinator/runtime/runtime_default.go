@@ -202,6 +202,18 @@ func (c *runtime) DeleteDataServer(name string) {
 	nc.Drain()
 }
 
+func (c *runtime) RestoreDataServer(name string, dataServer *proto.DataServer) (bool, error) {
+	c.RLock()
+	nc, exists := c.dataServerControllers[name]
+	c.RUnlock()
+	// The replicas are where the data server drains from: one at another
+	// address doesn't have them
+	if !exists || nc.GetDataServer().UnsafeBorrow().GetIdentity().GetInternal() != dataServer.GetIdentity().GetInternal() {
+		return false, nil
+	}
+	return nc.CancelDrain()
+}
+
 func (c *runtime) DrainedDataServer(name string) error {
 	if _, configured, err := c.metadata.GetDataServer(name); err != nil {
 		return err
@@ -319,6 +331,21 @@ func (c *runtime) RecomputeAssignments() {
 	c.Lock()
 	defer c.Unlock()
 	c.computeNewAssignments()
+}
+
+// dataServerAvailability returns whether a data server is running, and since
+// when: zero for one that never failed. One without a controller, e.g. just
+// registered, isn't, nor is one that is DRAINED.
+func (c *runtime) dataServerAvailability(name string) (bool, time.Time) {
+	c.RLock()
+	defer c.RUnlock()
+	dataServerController, found := c.dataServerControllers[name]
+	if !found {
+		return false, time.Time{}
+	}
+	status := dataServerController.GetStatus()
+	return status.IsAvailable() && status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINED,
+		status.GetLastTransitionTime()
 }
 
 func (c *runtime) findDataServerFeatures(dataServers []*proto.DataServerIdentity) map[string][]proto.Feature {
@@ -655,9 +682,10 @@ func New(
 		stored := storedStatus.GetState()
 		dataServer := &proto.DataServer{Identity: node, Metadata: storedStatus.GetMetadata()}
 		// A draining data server keeps the addresses that it drains from, and
-		// its stored metadata, also when the configuration has its name again
+		// its stored metadata, also when the configuration has its name again.
+		// They are unknown once no shard references it: nothing is left there
 		if configured, found := config.UnsafeBorrow().GetDataServer(node.GetNameOrDefault()); found &&
-			stored != proto.DataServerState_DATA_SERVER_STATE_DRAINING {
+			(stored != proto.DataServerState_DATA_SERVER_STATE_DRAINING || node.GetInternal() == "") {
 			dataServer = configured
 		}
 		nc := dataservercontroller.NewController(
@@ -701,16 +729,7 @@ func New(
 
 	// The scheduler starts once the controllers are in place, and before the
 	// action worker that reads its actions
-	c.scheduler = scheduler.New(c.ctx, c.metadata, func(name string) bool {
-		c.RLock()
-		defer c.RUnlock()
-		// A data server without a controller, e.g. just registered, isn't available
-		var status dataservercontroller.Status
-		if dataServerController, found := c.dataServerControllers[name]; found {
-			status = dataServerController.GetStatus()
-		}
-		return status.IsAvailable() && status.GetState() != proto.DataServerState_DATA_SERVER_STATE_DRAINED
-	}, c.rpc)
+	c.scheduler = scheduler.New(c.ctx, c.metadata, c.dataServerAvailability, c.rpc)
 	c.wg.Go(func() {
 		process.DoWithLabels(c.ctx, map[string]string{
 			"component": "coordinator-action-worker",

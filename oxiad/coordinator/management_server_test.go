@@ -100,6 +100,8 @@ func (*testRuntime) CreateDataServer(string, *proto.DataServer) bool { return fa
 
 func (*testRuntime) DeleteDataServer(string) {}
 
+func (*testRuntime) RestoreDataServer(string, *proto.DataServer) (bool, error) { return false, nil }
+
 func (r *testRuntime) DrainedDataServer(name string) error {
 	if r.drainedDataServer != nil {
 		return r.drainedDataServer(name)

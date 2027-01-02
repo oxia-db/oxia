@@ -23,6 +23,7 @@ use oxia_ds_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_rt::{JoinHandle, spawn, yield_now};
 
 use crate::shard::*;
+use crate::tests::called;
 
 use crate::state::leader::become_leader;
 use crate::state::leader::tests::{
@@ -88,9 +89,9 @@ async fn a_later_term_waits_for_an_election_until_its_caller_is_gone() {
     for waits in [Waits::Truncation, Waits::Acks] {
         simulate(async |env| {
             let (lc, electing, caller) = electing(&env, waits).await;
-            let mut fencing = pin!(new_term(&lc, 3));
-            let mut deleting = pin!(lc.delete(3));
-            let both = async { tokio::join!(biased; fencing.as_mut(), deleting.as_mut()) };
+            let mut fencing = called(&lc, async |lc| new_term(lc, 3).await);
+            let mut deleting = called(&lc, async |lc| lc.delete(3).await);
+            let both = async { tokio::join!(biased; &mut fencing, &mut deleting) };
             let ended = oxia_rt::timeout(Duration::from_millis(50), both).await;
             ended.expect_err("they don't wait for the election");
             // The others still see the shard, as it was
@@ -133,10 +134,10 @@ async fn a_close_ends_an_election_and_the_changes_behind_it() {
                 } else {
                     electing(&env, waits).await
                 };
-                let mut fencing = pin!(new_term(&lc, 3));
-                let mut deleting = pin!(lc.delete(3));
-                assert!(poll_now(fencing.as_mut()).is_pending());
-                assert!(poll_now(deleting.as_mut()).is_pending());
+                let mut fencing = called(&lc, async |lc| new_term(lc, 3).await);
+                let mut deleting = called(&lc, async |lc| lc.delete(3).await);
+                assert!(poll_now(&mut fencing).is_pending());
+                assert!(poll_now(&mut deleting).is_pending());
 
                 let closing = async {
                     if by_director {
@@ -236,23 +237,25 @@ async fn a_snapshot_that_never_comes_holds_up_no_change() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
-        let (_dead, requests, replies) = LocalClient::open(1);
-        let mut first = pin!(lc.install_snapshot(1, None, requests, replies));
-        assert!(poll_now(first.as_mut()).is_pending());
+        let (_dead, requests, _) = LocalClient::open(1);
+        let mut first = called(&lc, async move |lc| {
+            lc.install_snapshot(1, None, requests).await
+        });
+        assert!(poll_now(&mut first).is_pending());
         yield_now().await;
 
         let others = async {
-            let (last, requests, replies) = LocalClient::open(1);
+            let (last, requests, _) = LocalClient::open(1);
             // The leader ends the stream of the second without a chunk
             last.finish().await;
-            let second = lc.install_snapshot(1, None, requests, replies);
+            let second = lc.install_snapshot(1, None, requests);
             second.await.unwrap();
             lc.truncate(1, INVALID_OFFSET).await.unwrap();
             assert_eq!(new_term(&lc, 2).await.unwrap().term, 2);
         };
         let others = oxia_rt::timeout(Duration::from_secs(10), others).await;
         others.expect("they wait for the first");
-        assert!(poll_now(first.as_mut()).is_pending());
+        assert!(poll_now(&mut first).is_pending());
 
         lc.close().await;
         let err = first.await.unwrap_err();
@@ -305,7 +308,9 @@ async fn an_election_whose_caller_is_gone_before_it_commits_leaves_the_shard_as_
             let caller = CancellationToken::new();
             caller.cancel();
             let leadership = become_leader_request(2, 1, &[]);
-            let elected = become_leader(&caller, &lc, storage, &leadership).await;
+            let elected = become_leader(&caller, &lc.inner.context, storage, &leadership, None);
+            let (next, elected) = elected.await.ok().unwrap();
+            lc.change_state(next);
             let err = elected.unwrap_err();
             assert!(matches!(err, ShardError::Cancelled), "{err}");
         }

@@ -15,6 +15,8 @@
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
@@ -109,6 +111,19 @@ impl Cluster {
         }
     }
 
+    /// A cluster as [`new`](Self::new) makes, whose logs keep their entries for 10 s, and not for an hour: a member that
+    /// was away for longer needs a snapshot, once the leader has filled a segment.
+    ///
+    /// # Panics
+    ///
+    /// Outside a simulation of compio-sim's.
+    #[must_use]
+    pub fn with_short_retention(servers: usize, cores: NonZeroUsize) -> Cluster {
+        Cluster::with_config(servers, cores, |config| {
+            config.storage.wal.retention = "10s".parse().expect("it is a duration");
+        })
+    }
+
     /// A cluster for the real [`Coordinators`](crate::Coordinators): `servers` stopped servers of one core each, whose
     /// logs have segments of 1 MiB, and not 64.
     ///
@@ -191,7 +206,10 @@ impl Cluster {
         let config = self.config();
         let start = self.servers[i].start(self.cores, [PUBLIC_PORT, INTERNAL_PORT], |ctx| {
             let replication = ReplicationProviderFactory::default();
-            DataServer::with_providers(ctx, config, SimFileFs, replication)
+            let fs = SimFileFs {
+                fails: Arc::clone(&self.servers[i].fails),
+            };
+            DataServer::with_providers(ctx, config, fs, replication)
         });
         start.await
     }
@@ -240,6 +258,13 @@ impl Cluster {
     /// wrote, synced or not, as the page cache of a machine that stays up does.
     pub fn kill(&self, i: usize) {
         self.servers[i].kill();
+    }
+
+    /// Has a slot of server `i` fail as it opens the next store, of a shard that is new to it. The other calls go
+    /// on for seconds then, the changes of the shards with them. The server is to be [killed](Self::kill) before that,
+    /// as a binary ends at once: this cuts them where they are.
+    pub fn fail_a_slot(&self, i: usize) {
+        self.servers[i].fails.store(true, Ordering::Relaxed);
     }
 
     fn config(&self) -> Config {

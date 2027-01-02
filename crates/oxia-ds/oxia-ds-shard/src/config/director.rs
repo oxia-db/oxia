@@ -28,7 +28,7 @@ use crate::{LeaderCount, LogConfig};
 pub struct DirectorConfig<F: Fs, R> {
     /// Opens the databases of the shards.
     pub databases: Rc<Factory<F>>,
-    /// Where the logs of the shards are, and the size of their segments.
+    /// Where the logs of the shards are, and what they keep.
     pub log_config: LogConfig,
     /// The cache of the entries of the logs, one for the slot.
     pub log_buffer: Buffer,
