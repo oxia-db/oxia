@@ -58,6 +58,8 @@ async fn test_store_whose_creation_stopped_is_made_again() {
                 );
                 put_keys(&kv, 1).await;
                 kv.close().await.unwrap();
+                // It has nothing left to lose, also in a directory that the first server left
+                fs.crash();
                 // As its marker says, whose encoding the keys then have
                 let kv = cold(&factory).new_kv(NAMESPACE, 1, None).await.unwrap();
                 assert_eq!(kv.encoder(), encoder);
