@@ -315,7 +315,8 @@ that either implementation finishes what the other left.
 That file is the first that a new store gets, and the `marker.manifest.*` of Pebble's the last. If the creation stops in
 between, by the death of the process or a crash, the next open of the Rust server finishes it, and converts the empty
 store if it asks for another encoding by then. A store that has lost its `marker.manifest.*`, but has a table, is refused,
-and stays as it is. A deletion can stop too: the next open of the Rust server takes the directory for an empty one once
+and stays as it is, as long as its `marker.format-version.*` is left. Without both, roble still makes a new, empty one in
+its place. A deletion can stop too: the next open of the Rust server takes the directory for an empty one once
 no more is left than its `LOCK` and a `MANIFEST-*`.
 
 Each open syncs the directory of the namespace, which roble does, as Pebble, and `<db>`,
