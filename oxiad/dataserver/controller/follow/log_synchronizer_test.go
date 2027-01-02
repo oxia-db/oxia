@@ -293,6 +293,61 @@ func TestLogSynchronizer_KeepsTheWalCrcOfTheEntries(t *testing.T) {
 	assert.NoError(t, reader.Close())
 }
 
+// A duplicated Append carries the commit offset of the leader like any other:
+// after a reconnection the leader re-sends the entries it has no ack for, and
+// every one of them is a duplicate until it reaches the head of the follower's
+// wal. Dropping their commit offset leaves the state applier behind the log,
+// and an idle shard has no further Append to carry it.
+func TestLogSynchronizerSyncTakesTheCommitOffsetOfADuplicatedEntry(t *testing.T) {
+	w := &stubWal{}
+	w.appended.Store(2)
+	w.synced.Store(2)
+
+	lastAppendedOffset := &atomic.Int64{}
+	lastAppendedOffset.Store(2)
+	advertisedCommitOffset := &atomic.Int64{}
+	advertisedCommitOffset.Store(wal.InvalidOffset)
+
+	stateApplierCond := make(chan struct{}, 1)
+	stream := rpc.NewMockServerReplicateStream()
+	ls := NewLogSynchronizer(LogSynchronizerParams{
+		Log:                    slog.Default(),
+		Namespace:              "test",
+		ShardId:                0,
+		Term:                   1,
+		Wal:                    w,
+		AdvertisedCommitOffset: advertisedCommitOffset,
+		LastAppendedOffset:     lastAppendedOffset,
+		WriteLatencyHisto: metric.NewLatencyHistogram("oxia_test_duplicate_commit_offset",
+			"test", map[string]any{}),
+		StateApplierCond: stateApplierCond,
+		Stream:           stream,
+		OnAppend:         func() {},
+	})
+	defer func() {
+		// Unblock the appender goroutine's Recv before closing
+		stream.Cancel()
+		ls.Close()
+	}()
+
+	stream.AddRequest(&proto.Append{
+		Term:                    1,
+		Entry:                   &proto.LogEntry{Term: 1, Offset: 2},
+		CommitOffset:            2,
+		CumulativeAcksSupported: true,
+	})
+
+	assert.EqualValues(t, 2, stream.GetResponse().Offset)
+	assert.EqualValues(t, 2, advertisedCommitOffset.Load())
+
+	// The state applier gets woken up (through the syncer)
+	select {
+	case <-stateApplierCond:
+	case <-time.After(10 * time.Second):
+		t.Fatal("state applier was not woken up")
+	}
+}
+
 // A nil request ends the stream, like its end.
 func TestLogSynchronizerSyncEndsOnNilRequest(t *testing.T) {
 	w := &stubWal{}
