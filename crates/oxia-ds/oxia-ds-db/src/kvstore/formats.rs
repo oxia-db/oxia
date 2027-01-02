@@ -168,6 +168,16 @@ impl<'a, F: Fs> DbConversion<'a, F> {
             .await
             .map_err(self.failed("failed to read the marker"))?
         else {
+            // A deletion that stopped can leave these, which are no store: roble removes the
+            // `LOCK` last, and just before it the MANIFEST that no marker of its own names any more
+            let left = fs.list(self.db_path).await;
+            let left = left.map_err(self.failed("failed to look for the store"))?;
+            if left.iter().all(|entry| {
+                let name = entry.name.to_string_lossy();
+                name == "LOCK" || name.starts_with("MANIFEST-")
+            }) {
+                return Ok(());
+            }
             return Err(DbError::LegacyEncoding {
                 dir: self.db_path.to_path_buf(),
             });
@@ -190,7 +200,9 @@ impl<'a, F: Fs> DbConversion<'a, F> {
 
     async fn convert_db(&self, old_encoder: Encoder, new_encoder: Encoder) -> Result<(), DbError> {
         let start_time = Instant::now();
-        let old_db = roble::open_with(self.env, self.db_path, self.options())
+        // One whose creation stopped is finished first: roble refuses one that has lost what it held
+        let options = self.options().create_if_missing(true);
+        let old_db = roble::open_with(self.env, self.db_path, options)
             .await
             .map_err(self.failed("failed to open old database"))?;
         // The old store is closed on a failure too: a leaked one would keep its
@@ -350,7 +362,8 @@ async fn copy_data<F: Fs>(
 
 /// The key encoding of the store in `dir`, as Go's `getKeyEncoder`:
 /// `key_sorting`, or else the one that its marker names, and the hierarchical
-/// one without a marker, as the stores before the markers have.
+/// one without a marker, as the stores before the markers have, or if the marker
+/// is empty, and no store is beside it: the creation stopped before it named one.
 pub(super) async fn key_encoder<F: Fs>(
     fs: &F,
     dir: &Path,
@@ -359,13 +372,23 @@ pub(super) async fn key_encoder<F: Fs>(
     if let Some(encoder) = key_sorting {
         return Ok(encoder);
     }
-    let marker = read_marker(fs, dir).await.map_err(|source| DbError::Open {
+    let failed = |source| DbError::Open {
         dir: dir.to_path_buf(),
         source,
-    })?;
-    let Some(name) = marker else {
+    };
+    let Some(name) = read_marker(fs, dir).await.map_err(failed)? else {
         return Ok(Encoder::Hierarchical);
     };
+    if name.is_empty() {
+        // Beside it, no more than in `check_convert_db`
+        let entries = fs.list(dir).await.map_err(failed)?;
+        if entries.iter().all(|entry| {
+            let name = entry.name.to_string_lossy();
+            name == MARKER_FILE_NAME || name == "LOCK" || name.starts_with("MANIFEST-")
+        }) {
+            return Ok(Encoder::Hierarchical);
+        }
+    }
     Encoder::from_name(&name).map_err(|_| DbError::UnknownKeyEncoding {
         dir: dir.to_path_buf(),
         name,
@@ -414,15 +437,19 @@ pub(super) async fn create_marker<F: Fs>(
     encoder: Encoder,
 ) -> roble::Result<()> {
     fs.mkdir_all(dir).await?;
-    // Leave an up-to-date marker alone: rewriting it truncates it
-    if read_marker(fs, dir).await?.as_deref() == Some(encoder.name()) {
-        return Ok(());
-    }
+    let path = dir.join(MARKER_FILE_NAME);
+    let (disk, written) = if read_marker(fs, dir).await?.as_deref() == Some(encoder.name()) {
+        // Leave an up-to-date marker alone: rewriting it truncates it
+        (fs.open(&path, Access::ReadWrite).await?, Ok(()))
+    } else {
+        let disk = fs.create(&path).await?;
+        let name = WriteBuf::new(encoder.name().as_bytes().to_vec());
+        let (written, _) = disk.write(name, 0, Default::default()).await;
+        (disk, written)
+    };
     // Synced, unlike Go's: a crash could otherwise leave the marker empty, and
-    // a store with an empty marker only opens with a key sorting
-    let disk = fs.create(&dir.join(MARKER_FILE_NAME)).await?;
-    let name = WriteBuf::new(encoder.name().as_bytes().to_vec());
-    let (written, _) = disk.write(name, 0, Default::default()).await;
+    // a store with an empty marker only opens with a key sorting. Also one that
+    // is there, as whoever wrote it may have died before this
     let synced = match written {
         Ok(()) => disk.sync(Default::default()).await,
         Err(e) => Err(e),

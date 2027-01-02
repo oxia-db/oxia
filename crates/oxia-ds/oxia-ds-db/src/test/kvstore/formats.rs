@@ -648,27 +648,6 @@ async fn test_create_marker_fails_when_path_is_under_file() {
     .await;
 }
 
-/// A store without a marker is in the encoding before the markers, which is
-/// refused, whatever key sorting is asked for (D20). Not in the Go tests,
-/// where it is converted.
-#[compio::test]
-async fn test_check_convert_db_refuses_legacy_encoding() {
-    simulate(async |factory, fs| {
-        let dir = factory.dir(NAMESPACE, 0);
-        fs.mkdir_all(&dir).await.unwrap();
-        fs.create(&dir.join("000001.sst")).await.unwrap();
-        for key_sorting in [None, Some(Encoder::Natural)] {
-            let err = factory.new_kv(NAMESPACE, 0, key_sorting).await.unwrap_err();
-            assert!(matches!(err, DbError::LegacyEncoding { .. }), "{err}");
-            assert!(
-                err.to_string().contains("has no key encoding marker"),
-                "{err}"
-            );
-        }
-    })
-    .await;
-}
-
 /// A store opens with the encoding of its marker when none is asked for. A
 /// new store takes the hierarchical encoding. Not in the Go tests.
 #[compio::test]

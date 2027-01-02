@@ -38,11 +38,6 @@ const KEYS: usize = 4;
 /// How many points a seed takes: each costs seconds, and the seeds together take them all.
 const ROUNDS: usize = 2;
 
-/// How long the data servers may take to make the shards that they get, and to delete those that they had. One that dies
-/// in the middle of it can't open the shard any more (oxia#2631), nor delete it (oxia#2552): none is killed there until
-/// both are repaired.
-const FILES: Duration = Duration::from_secs(1);
-
 /// The annotation of the configuration that confirms the drain of a data server, whose name is free from then on.
 const CONFIRMED: &str = "confirmed-drained-data-servers";
 
@@ -290,7 +285,8 @@ async fn replace_data_servers(points: &[Point], losses: &[Loss]) -> Vec<String> 
             lease = coordinators.leases();
             let down = [Some(joins), Some(leaves), None][below(3) as usize];
             if let Some(down) = down {
-                oxia_rt::sleep(FILES).await;
+                // As it makes the shards that it gets, or deletes those that it had, or after that
+                sleep_up_to(Duration::from_millis(20)).await;
                 cluster.kill(down);
             }
             let loss = losses[below(losses.len() as u64) as usize];
